@@ -1113,6 +1113,77 @@ static bool evidence_old_drop(void)
 	       evidence_after(again, array_size(again), only_drop, false);
 }
 
+/* The rows of a closed port, by who put them. What the looks of the device 7 show in turn. */
+static bool evidence_old_closed(void)
+{
+	enum { FAILS, NOTHING, CLOSED, PUTS, OVER, ANOTHER };
+	static const struct {
+		int events[5];
+		unsigned int count;
+		bool old;
+	} rows[] = {
+		{ { CLOSED }, 1, true },
+		/* the first look that tells something is the first, whenever it comes */
+		{ { FAILS, CLOSED }, 2, true },
+		{ { FAILS, OVER, FAILS, CLOSED }, 4, true },
+		{ { OVER, CLOSED }, 2, true },
+		{ { CLOSED, OVER }, 2, true },
+		{ { CLOSED, OVER, CLOSED }, 3, true },
+		{ { CLOSED, FAILS, OVER }, 3, true },
+		{ { CLOSED, NOTHING, OVER, CLOSED }, 4, false },
+		{ { NOTHING, PUTS, CLOSED }, 3, false },
+		{ { NOTHING, OVER, PUTS, CLOSED }, 4, false },
+		/* what it adds beside those that it found changes nothing */
+		{ { CLOSED, PUTS, CLOSED, OVER }, 4, true },
+		/* the device ended, and another one got its number */
+		{ { CLOSED, FAILS, ANOTHER, FAILS }, 4, false },
+	};
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(rows); i++) {
+		struct zebra_tc_look closed = { .ifindex = 7, .place = ZEBRA_TC_PLACE_CLSACT };
+		struct zebra_tc_look nothing = closed;
+		struct zebra_tc_look fails = { .ifindex = 7, .error = EIO };
+		struct zevpn_dp_evidence e = {};
+		struct zebra_tc_own own;
+		int64_t record = 1;
+		bool old;
+
+		zebra_tc_own_make_vlan(&own, ZEBRA_TC_ROW_ACCEPT, IN, 10);
+		look_shows(&closed, (struct zebra_tc_seen){ .key = own.key,
+							    .kind = own.kind,
+							    .content = own.content });
+		for (unsigned int j = 0; j < rows[i].count; j++) {
+			struct zevpn_dp_evidence_event event = { .ifindex = 7 };
+
+			if (rows[i].events[j] == ANOTHER) {
+				event.kind = ZEVPN_DP_EVIDENCE_ENDED;
+				zevpn_dp_evidence_step(&e, &event);
+				record++;
+				continue;
+			}
+			event.record = record;
+			event.kind = ZEVPN_DP_EVIDENCE_LISTED;
+			zevpn_dp_evidence_step(&e, &event);
+			event.kind = rows[i].events[j] == PUTS	 ? ZEVPN_DP_EVIDENCE_PUT
+				     : rows[i].events[j] == OVER ? ZEVPN_DP_EVIDENCE_START_OVER
+								 : ZEVPN_DP_EVIDENCE_LOOK;
+			event.own = &own;
+			event.look = rows[i].events[j] == CLOSED    ? &closed
+				     : rows[i].events[j] == NOTHING ? &nothing
+								    : &fails;
+			zevpn_dp_evidence_step(&e, &event);
+		}
+		old = zevpn_dp_was_closed(&e, 7);
+		if (old != rows[i].old)
+			printf("  row %zu: %s\n", i, old ? "of an earlier zebra" : "of nobody");
+		ok = ok && old == rows[i].old;
+		zebra_tc_look_fini(&closed);
+		darr_free(e.devs);
+	}
+	return ok;
+}
+
 /* The look was sent to the device before. */
 static bool evidence_another_device(void)
 {
@@ -2443,6 +2514,42 @@ static bool plan_closed_waits(void)
 	return plan_is(&unread,
 		       "del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out") &&
 	       ok;
+}
+
+/* A closed port of a bridge that is one domain, whose EVI is open: it needs no row. */
+static struct scene scene_whole_open(void)
+{
+	struct scene s = scene_bare();
+
+	close_port(&s);
+	s.es.vlans.answers = s.es.vlans.evis = (struct zebra_tc_vlans){};
+	s.es.vlans.whole_open = true;
+	return s;
+}
+
+static bool plan_whole_open(void)
+{
+	struct scene opens = scene_whole_open(), filtered = scene_whole_open(),
+		     rest = scene_whole_open(), closes = scene_whole_open(),
+		     asked = scene_whole_open();
+	bool ok;
+
+	show_closed(&opens);
+	ok = plan_is(&opens,
+		     "del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out");
+	/* the bridge had VLANs a moment ago */
+	show_closed(&filtered);
+	show_open(&filtered, 10);
+	ok = plan_is(&filtered,
+		     "del port tagged-drop in, del port all-drop in, del port tagged-drop out, del port all-drop out, vlans port in -10 out -10") &&
+	     ok;
+	ok = plan_is(&rest, "") && ok;
+	closes.es.vlans.whole_open = false;
+	ok = plan_is(&closes, CLOSES) && ok;
+	/* in doubt nothing opens */
+	show_closed(&asked);
+	asked.es.vlans.doubt = ZEVPN_ROWS_DOUBT_ASKED;
+	return plan_is(&asked, "") && ok;
 }
 
 /* The answers of the EVIs differ: the drop of today, with accepts in front. */
@@ -3850,6 +3957,7 @@ static const char *const reason_names[ZEVPN_DP_REASON_MAX] = {
 	[ZEVPN_DP_REASON_SHARED_BLOCK] = "shared-block",
 	[ZEVPN_DP_REASON_UNKNOWN_ATTRIBUTE] = "unknown-attribute",
 	[ZEVPN_DP_REASON_CHANGED] = "changed",
+	[ZEVPN_DP_REASON_STAYS_CLOSED] = "stays-closed",
 };
 
 /* "not-enforced: missing port 23 error 28 held, changed port" */
@@ -4002,6 +4110,97 @@ static void verdict_of(struct zevpn_dp_verdict *verdict, const struct scene *s)
 			v.looks[i].others_count = 0;
 	zevpn_dp_verdict(verdict, &v.view, &v.ess[0], s->now);
 	darr_free(v.evidence.devs);
+}
+
+/* ---- no VLAN is open at a port ---- */
+
+/* The scene, which goes with it. */
+static bool shut_is(struct scene *s, ifindex_t ifindex, bool want)
+{
+	struct seen_by v;
+	bool shut;
+
+	scene_enter(s);
+	view_make(&v, s);
+	/* a pass that has not ended */
+	if (s->loop.phase == ZEVPN_DP_LOOKING)
+		v.pass = (struct zevpn_dp_pass){};
+	shut = zevpn_dp_shut(&v.view, ifindex, s->now);
+	darr_free(v.evidence.devs);
+	scene_fini(s);
+	return shut == want;
+}
+
+/* All VLANs of the port are to be closed, and have the rows for it. */
+static struct scene scene_shut(void)
+{
+	struct scene s = scene_bare();
+
+	close_port(&s);
+	memset(&s.es.vlans.answers, 0, sizeof(s.es.vlans.answers));
+	show_closed(&s);
+	return s;
+}
+
+static bool port_shut(void)
+{
+	struct scene s = scene_shut();
+	bool ok = shut_is(&s, PORT, true);
+
+	s = scene_shut();
+	s.es.vlans.answers = vids(10, 10, 10);
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_shut();
+	s.es.vlans.whole_open = true;
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_shut();
+	show_open(&s, 10);
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_shut();
+	s.es.changes = s.es.changes_began + 1;
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_shut();
+	look_of(&s, PORT)->error = EIO;
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_bare();
+	close_port(&s);
+	memset(&s.es.vlans.answers, 0, sizeof(s.es.vlans.answers));
+	return shut_is(&s, PORT, false) && ok;
+}
+
+/* A port that was closed and whose segment is all-active now, or that has none. */
+static bool port_left(void)
+{
+	struct scene s = scene_right();
+	bool ok = shut_is(&s, PORT, true);
+
+	s = scene_right();
+	show_closed(&s);
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_right();
+	show_open(&s, 10);
+	ok = shut_is(&s, PORT, false) && ok;
+	s = scene_right();
+	s.es.changes = s.es.changes_began + 1;
+	ok = shut_is(&s, PORT, false) && ok;
+
+	s = scene_right();
+	ok = shut_is(&s, ACC, true) && ok;
+	s = scene_right();
+	show_accept(&s, ACC, ZEBRA_TC_VLANS_IN, 10);
+	ok = shut_is(&s, ACC, false) && ok;
+	s = scene_right();
+	look_of(&s, ACC)->error = EIO;
+	ok = shut_is(&s, ACC, false) && ok;
+	s = scene_right();
+	s.evidence.qdiscs = ZEVPN_DP_QDISCS_FAILED;
+	ok = shut_is(&s, ACC, false) && ok;
+	s = scene_right();
+	s.loop.phase = ZEVPN_DP_LOOKING;
+	ok = shut_is(&s, ACC, false) && ok;
+	/* no pass asks a device that can have no filter */
+	s = scene_right();
+	return shut_is(&s, ACC + 100, true) && ok;
 }
 
 /* The scene, which goes with it, is told as want. */
@@ -4174,6 +4373,35 @@ static bool told_unsupported(void)
 }
 
 /* A sub-interface of the port in a bridge: its frames pass the port's filters by. */
+/* A closed port in no bridge and a sub-interface in one: no EVI opens its VLAN. */
+static bool told_stays_closed(void)
+{
+	static const char *const want[] = {
+		"enforced: stays-closed acc br",
+		/* the kernel tells no VLANs of a port that is in no bridge */
+		"enforced: stays-closed acc br",
+		"in-progress: vlans-asked port, stays-closed acc br",
+	};
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(want); i++) {
+		struct scene s = scene_bare();
+
+		close_port(&s);
+		show_closed(&s);
+		s.es.vlans.answers = s.es.vlans.evis = (struct zebra_tc_vlans){};
+		s.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+		s.devs[ACC - BR].lower = PORT;
+		if (i) {
+			s.es.vlans.port_seen = false;
+			s.es.vlans.doubt = ZEVPN_ROWS_DOUBT_ASKED;
+		}
+		s.devs[PORT - BR].bridge_known = i != 2;
+		ok = told_as(&s, want[i]) && ok;
+	}
+	return ok;
+}
+
 static bool told_on_top(void)
 {
 	struct scene tagged = scene_bare(), deep = scene_bare(), no_vxlan = scene_bare(),
@@ -4209,6 +4437,7 @@ static bool told_on_top(void)
 	bypass.devs[ACC - BR].lower = PORT;
 	bypass.es.role.reason = ZEVPN_ROLE_BYPASS;
 	ok = told_as(&bypass, "not-enforced: bypass port, on-top acc br") && ok;
+	ok = told_stays_closed() && ok;
 	/* the device beneath has no record: it can be one on the port */
 	gap.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
 	gap.devs[ACC - BR].lower = BR + DEVS;
@@ -4310,10 +4539,20 @@ static bool world_told(const struct zevpn_dp_view *view, const struct zevpn_dp_e
 	struct zevpn_dp_verdict verdict;
 
 	zevpn_dp_verdict(&verdict, view, es, 1000 * SEC);
-	/* a closed port needs nothing of the devices */
-	if (es->closed)
-		return verdict.uncovered.kind == ZEVPN_DP_REASON_START &&
-		       !verdict.uncovered.not_known;
+	/* a closed port needs nothing of the devices, but says which ones it keeps closed */
+	if (es->closed) {
+		const struct zevpn_dp_reason *last =
+			verdict.reason_count ? &verdict.reasons[verdict.reason_count - 1] : NULL;
+
+		want = says->on_top ? ZEVPN_DP_REASON_STAYS_CLOSED : ZEVPN_DP_REASON_START;
+		return verdict.uncovered.kind == want &&
+		       verdict.uncovered.not_known ==
+			       (!says->on_top && (says->not_known || says->unplaced)) &&
+		       says->on_top == (last && last->kind == ZEVPN_DP_REASON_STAYS_CLOSED) &&
+		       (!says->on_top || (verdict.uncovered.device && verdict.uncovered.bridge &&
+					  last->device == verdict.uncovered.device &&
+					  last->why_device == verdict.uncovered.bridge));
+	}
 	ok = verdict.uncovered.kind == want &&
 	     verdict.uncovered.not_known == (covered && (says->not_known || says->unplaced));
 	if (!covered)
@@ -4373,15 +4612,19 @@ static bool told_every_way(void)
 	return ok;
 }
 
-/* Every six passes in a row: a line when one begins, one when it is known to be over. */
+/* Every five passes in a row: a line when one begins, one when it is known to be over. */
 static bool warned_once(void)
 {
 	static const struct zevpn_dp_uncovered says[] = {
-		{ ZEVPN_DP_REASON_START },	     { ZEVPN_DP_REASON_START, .not_known = true },
-		{ ZEVPN_DP_REASON_PER_VNI, VX, BR }, { ZEVPN_DP_REASON_PER_VNI, VX_2, BR },
+		{ ZEVPN_DP_REASON_START },
+		{ ZEVPN_DP_REASON_START, .not_known = true },
+		{ ZEVPN_DP_REASON_PER_VNI, VX, BR },
+		{ ZEVPN_DP_REASON_PER_VNI, VX_2, BR },
 		{ ZEVPN_DP_REASON_ON_TOP, ACC, BR },
+		{ ZEVPN_DP_REASON_ON_TOP, PORT, BR },
+		{ ZEVPN_DP_REASON_STAYS_CLOSED, ACC, BR },
 	};
-	enum { PASSES = 6, KINDS = array_size(says) };
+	enum { PASSES = 5, KINDS = array_size(says) };
 	unsigned int all = 1;
 
 	for (unsigned int i = 0; i < PASSES; i++)
@@ -4391,7 +4634,10 @@ static bool warned_once(void)
 		unsigned int rest = n, had = 0;
 
 		for (unsigned int i = 0; i < PASSES; i++, rest /= KINDS) {
-			/* 1: a device for one VNI, whichever, 2: a sub-interface */
+			/*
+			 * 1: a device for one VNI, whichever, 2: a sub-interface, 3: the
+			 * same at a closed port
+			 */
 			unsigned int is = rest % KINDS, now = is / 2;
 			enum zevpn_dp_warning want = ZEVPN_DP_WARNING_NONE;
 
@@ -4498,7 +4744,9 @@ static bool told_closed(void)
 	struct scene drop = scene_closed(), accept = scene_closed(), stray = scene_closed(),
 		     front = scene_closed(), behind = scene_closed(), asked = scene_closed(),
 		     no_answer = scene_closed(), known = scene_closed(), path = scene_right(),
-		     no_bond = scene_closed(), unread = scene_closed(), native = scene_closed();
+		     no_bond = scene_closed(), unread = scene_closed(), native = scene_closed(),
+		     whole = scene_whole_open(), shut = scene_whole_open(),
+		     in_front = scene_whole_open();
 	static const vlanid_t far[] = { 1, 2000, 4094 };
 	bool ok = true;
 
@@ -4545,6 +4793,12 @@ static bool told_closed(void)
 	ok = told_as(&no_bond, "not-enforced: stray port 18 in-work, no-bond port") && ok;
 	look_of(&unread, PORT)->error = EIO;
 	ok = told_as(&unread, "unknown: unreadable port 5") && ok;
+	/* the EVI of a bridge that is one domain is open: a drop is one too many */
+	ok = told_as(&whole, "enforced") && ok;
+	show_closed(&shut);
+	ok = told_as(&shut, "not-enforced: stray port 18 in-work") && ok;
+	show_foreign(&in_front, PORT, IN, 5);
+	ok = told_as(&in_front, "unknown: foreign port 5") && ok;
 	/* VLAN 10 leaves without a tag beside one that is closed: that is how it is configured */
 	native.es.vlans.untagged = vids(1, 10, 10);
 	return told_as(&native, "enforced") && ok;
@@ -4605,6 +4859,50 @@ static int64_t longest_gap(const int64_t *at, int64_t then, int64_t now)
 		then = at[i];
 	}
 	return MAX(most, now - then);
+}
+
+/*
+ * One VLAN more opens at the port of a single-active segment. Only the elected node has it
+ * open, so it stands on no filter for the peers: it opens at once with two of them and with
+ * more than can be filtered, on a VXLAN device with the mark and on those for one VNI.
+ */
+static bool closed_opens_without_filters(void)
+{
+	bool ok = true;
+
+	for (unsigned int bits = 0; bits < 8; bits++) {
+		struct scene s = scene_closed();
+		struct zevpn_dp_verdict verdict;
+		char text[1024];
+
+		s.es.vlans.answers = vids(10, 20, 30);
+		if (bits & 1) {
+			s.es.role.peer_count = ES_VTEP_MAX_CNT + 1;
+			memset(s.es.role.peers, 0, sizeof(s.es.role.peers));
+		}
+		if (bits & 2) {
+			s.devs[VX - BR].kind = s.devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_PER_VNI;
+			darr_setlen(look_of(&s, VX)->own, 0);
+			darr_setlen(look_of(&s, VX_2)->own, 0);
+		}
+		/* the peers of other segments have all of them */
+		if (bits & 4) {
+			memset(s.indexes.idx, 0, sizeof(s.indexes.idx));
+			s.indexes.pool = 0;
+		}
+		s.loop.started = s.now - 1000 * SEC;
+		scene_enter(&s);
+		verdict_of(&verdict, &s);
+		verdict_text(text, sizeof(text), &verdict);
+		if (!strstr(text, "missing port 17 in-work vlan 30") || verdict.closed_since) {
+			if (fault == FAULT_NONE)
+				printf("  %u: %s, waits since %" PRId64 "\n", bits, text,
+				       verdict.closed_since);
+			ok = false;
+		}
+		scene_fini(&s);
+	}
+	return ok;
 }
 
 /*
@@ -4972,6 +5270,7 @@ int main(void)
 	check("evidence: a mark at the key of a clear", evidence_mark_at_clear());
 	check("evidence: accepts of VLANs", evidence_accepts());
 	check("evidence: a drop of an earlier run", evidence_old_drop());
+	check("evidence: the rows of a closed port", evidence_old_closed());
 	check("evidence: kept in the start", evidence_kept_in_start());
 	check("evidence: another device under the number", evidence_another_device());
 	check("evidence: devices beside each other", evidence_side_by_side());
@@ -5000,6 +5299,7 @@ int main(void)
 	check("plan: the qdiscs are not read", plan_qdiscs_not_read());
 	check("plan: a closed port, whatever the bridge has", plan_closes());
 	check("plan: a VLAN closes, another one opens", plan_vlan_changes());
+	check("plan: the whole port, where the bridge is one domain", plan_whole_open());
 	check("plan: the path of a port that closes waits", plan_path_waits());
 	check("plan: a port that was closed waits for the path", plan_closed_waits());
 	check("plan: single VLANs of an all-active port", plan_split());
@@ -5035,6 +5335,8 @@ int main(void)
 	check("verdict: the peer whose filter is missing", told_peer());
 	check("verdict: the peer a port is open without", told_open_without());
 	check("loop: a port that was closed waits for the filters of its peers", closed_waits());
+	check("port: a VLAN of a single-active segment opens without a peer's filter",
+	      closed_opens_without_filters());
 	check("verdict: no pass and no read of the qdiscs", told_time());
 	check("verdict: a device that cannot be read", told_unreadable());
 	check("verdict: filters nobody wants", told_strays());
@@ -5051,6 +5353,8 @@ int main(void)
 	check("verdict: changed and back", told_changed());
 	check("verdict: a write that was refused", told_refused());
 	check("verdict: every set of reasons, in their order", told_in_order());
+	check("shut: a port whose VLANs are closed, all of them", port_shut());
+	check("shut: a port that was closed before, none of its rows", port_left());
 	printf("%lu inputs, %lu steps, %lu evidence events, %lu index passes, %lu loop events\n",
 	       inputs, steps, evidences, index_passes, orders);
 

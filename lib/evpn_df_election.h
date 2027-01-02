@@ -66,6 +66,14 @@ enum evpn_df_seen {
 
 extern enum evpn_df_seen evpn_df_seen(bool per_es, bool per_evi, bool table_waits);
 
+/* The mode a node gives the segment, by its Ethernet A-D per ES route (RFC 7432 section 7.5). */
+enum evpn_df_mode {
+	/* that route is not here */
+	EVPN_DF_MODE_UNHEARD = 0,
+	EVPN_DF_MODE_ALL_ACTIVE,
+	EVPN_DF_MODE_SINGLE_ACTIVE,
+};
+
 /* One for each originator address. */
 struct evpn_df_member {
 	struct ipaddr originator;
@@ -75,6 +83,7 @@ struct evpn_df_member {
 	 * an EVI without a forwarder is better than one with two.
 	 */
 	bool routes;
+	enum evpn_df_mode mode;
 };
 
 /* Why the algorithm in use is the one it is. */
@@ -115,6 +124,14 @@ struct evpn_df_answer {
 extern void evpn_df_elect(const struct evpn_df_member *members, unsigned int count,
 			  const esi_t *esi, uint32_t v, bool lowest_here,
 			  struct evpn_df_answer *answer);
+
+/*
+ * Whether a member but the one with index own, EVPN_DF_NONE: this node is none, says
+ * another mode than mine. The election does not ask it: where two modes meet nobody
+ * is safe to open. One without its other routes counts too, its port can be open.
+ */
+extern bool evpn_df_modes_differ(const struct evpn_df_member *members, unsigned int count,
+				 unsigned int own, enum evpn_df_mode mine);
 
 /*
  * HRW: the weight of an originator for the digest of (v, esi). Addresses that

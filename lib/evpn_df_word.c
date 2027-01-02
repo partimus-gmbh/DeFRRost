@@ -6,6 +6,7 @@
 #include <zebra.h>
 
 #include "lib/evpn_df_word.h"
+#include "lib/evpn_port_step.h"
 
 bool evpn_df_forget(struct evpn_df_said *said)
 {
@@ -18,13 +19,13 @@ bool evpn_df_forget(struct evpn_df_said *said)
 }
 
 bool evpn_df_hear(struct evpn_df_said *said, uint64_t of_segment, uint64_t number,
-		  enum evpn_df_word word, uint32_t session)
+		  enum evpn_df_word word, uint32_t session, bool over)
 {
 	const enum evpn_df_word was = said->word;
 
 	if (number != evpn_df_life(of_segment, said->number) || session < said->session)
 		return false;
-	if (word == EVPN_DF_WORD_NONE)
+	if (word == EVPN_DF_WORD_NONE || (word == EVPN_DF_WORD_OPEN && over))
 		return evpn_df_forget(said);
 	said->word = word;
 	said->session = session;
@@ -47,7 +48,7 @@ bool evpn_df_session_ends(struct evpn_df_said *said, const struct evpn_df_end *e
 	/* the next session is here already, and has said its word */
 	if (said->session > end->session)
 		return false;
-	if (end->held)
+	if (end->held && said->word != EVPN_DF_WORD_OPEN)
 		return evpn_df_kept_ends(said);
 	if (said->word == EVPN_DF_WORD_ALONE && said->session == end->session && !end->other) {
 		said->kept = true;
@@ -65,6 +66,8 @@ enum evpn_df_older evpn_df_older(const struct evpn_df_said *said, uint32_t sessi
 
 struct evpn_df_role evpn_df_role(const struct evpn_df_role_facts *facts)
 {
+	const struct evpn_port_lock lock = { .locked = facts->locked };
+
 	if (!facts->local)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NOT_LOCAL };
 	if (facts->bypass)
@@ -73,11 +76,18 @@ struct evpn_df_role evpn_df_role(const struct evpn_df_role_facts *facts)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_PORT_DOWN };
 	if (!facts->announced)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NOT_ANNOUNCED };
+	if (facts->entry == EVPN_ES_ENTRY_DISABLED)
+		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_DISABLED };
+	if (facts->entry == EVPN_ES_ENTRY_ALL_ACTIVE && facts->locked)
+		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_LOCKED };
 	if (facts->word == EVPN_DF_WORD_NONE)
 		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NO_WORD };
-	return (struct evpn_df_role){ .forwards = evpn_df_opens(facts->word),
-				      .reason = facts->kept ? EVPN_DF_ROLE_KEPT
-							    : EVPN_DF_ROLE_SAID };
+	if (facts->word == EVPN_DF_WORD_OPEN && facts->lapsed)
+		return (struct evpn_df_role){ .reason = EVPN_DF_ROLE_NOT_HELD };
+	return (struct evpn_df_role){
+		.forwards = evpn_port_forwards(&lock, facts->entry, facts->word),
+		.reason = facts->kept ? EVPN_DF_ROLE_KEPT : EVPN_DF_ROLE_SAID,
+	};
 }
 
 const char *evpn_df_role_reason_text(enum evpn_df_role_reason reason)
@@ -91,8 +101,14 @@ const char *evpn_df_role_reason_text(enum evpn_df_role_reason reason)
 		return "port down";
 	case EVPN_DF_ROLE_NOT_ANNOUNCED:
 		return "not announced";
+	case EVPN_DF_ROLE_DISABLED:
+		return "disabled";
+	case EVPN_DF_ROLE_LOCKED:
+		return "port closed until bgpd frees it";
 	case EVPN_DF_ROLE_NO_WORD:
 		return "no word of bgpd";
+	case EVPN_DF_ROLE_NOT_HELD:
+		return "no neighbor is certain to hold this node";
 	case EVPN_DF_ROLE_KEPT:
 		return "alone when bgpd ended";
 	case EVPN_DF_ROLE_SAID:
@@ -163,17 +179,31 @@ static bool work_left(struct evpn_df_timer *wait, const struct evpn_df_received 
 	return !wait->parsed || (received->owed && received->owed <= wait->parsed);
 }
 
-void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first, bool stands,
+/* It waited for that as long as a segment has to begin. */
+static bool work_given_up(const struct evpn_df_timer *wait, const struct evpn_df_timer *first,
+			  bool single_active, uint64_t now)
+{
+	return single_active ? now - wait->since >= EVPN_DF_FIRST_MS
+			     : first->wait == EVPN_DF_WAIT_OVER;
+}
+
+void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
+		       bool single_active, bool stands, bool left,
 		       const struct evpn_df_received *received, uint64_t now)
 {
+	/* before the updates of the instance leave no time begins */
+	const bool each_time = single_active && first->wait != EVPN_DF_WAIT_BEFORE;
+
 	if (!stands)
 		*wait = (struct evpn_df_timer){};
 	else if (wait->wait == EVPN_DF_WAIT_BEFORE)
-		*wait = (struct evpn_df_timer){ first->wait, now };
+		*wait = (struct evpn_df_timer){ each_time ? EVPN_DF_WAIT_RUNS : first->wait, now };
+	else if (single_active && left)
+		*wait = (struct evpn_df_timer){ EVPN_DF_WAIT_RUNS, now };
 	else if (wait->wait == EVPN_DF_WAIT_RUNS && !evpn_df_wait_rest(wait, now))
 		wait->wait = EVPN_DF_WAIT_WORK;
 	if (wait->wait == EVPN_DF_WAIT_WORK &&
-	    (!work_left(wait, received, now) || first->wait == EVPN_DF_WAIT_OVER))
+	    (!work_left(wait, received, now) || work_given_up(wait, first, single_active, now)))
 		wait->wait = EVPN_DF_WAIT_OVER;
 }
 
@@ -182,6 +212,12 @@ unsigned int evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t now)
 	if (wait->wait == EVPN_DF_WAIT_WORK)
 		return EVPN_DF_WORK_LOOK_MS;
 	return rest(wait, EVPN_DF_WAIT_MS, now);
+}
+
+bool evpn_df_wait_due(const struct evpn_df_timer *wait, uint64_t now)
+{
+	return wait->wait == EVPN_DF_WAIT_WORK ||
+	       (wait->wait == EVPN_DF_WAIT_RUNS && !evpn_df_wait_rest(wait, now));
 }
 
 bool evpn_df_neighbor_told(bool told, bool marker, bool open)
@@ -207,6 +243,7 @@ void evpn_df_teller_add(struct evpn_df_teller *teller, uint64_t number, enum evp
 	*teller = (struct evpn_df_teller){
 		.number = number,
 		.older = older,
+		.told = same ? teller->told : EVPN_DF_WORD_NONE,
 		.released = same && teller->released,
 		.said = same && teller->said,
 	};
@@ -219,7 +256,7 @@ static bool stands_kept(const struct evpn_df_teller *teller)
 }
 
 enum evpn_df_word evpn_df_due(const struct evpn_df_teller *teller,
-			      const struct evpn_df_tell_facts *facts, bool forwarder)
+			      const struct evpn_df_tell_facts *facts, enum evpn_df_word word)
 {
 	const bool waits = facts->rd_awaited || facts->import_waits ||
 			   facts->wait != EVPN_DF_WAIT_OVER;
@@ -227,7 +264,9 @@ enum evpn_df_word evpn_df_due(const struct evpn_df_teller *teller,
 	if (facts->returns && !facts->other &&
 	    (teller->older == EVPN_DF_OLDER_HELD || teller->released))
 		return EVPN_DF_WORD_FORWARDER;
-	if (!forwarder || (stands_kept(teller) && facts->other && waits))
+	if (word != EVPN_DF_WORD_FORWARDER)
+		return word;
+	if (stands_kept(teller) && facts->other && waits)
 		return EVPN_DF_WORD_NOT;
 	return facts->sure && !facts->other && !facts->table_waits && !facts->import_waits
 		       ? EVPN_DF_WORD_ALONE
@@ -238,19 +277,24 @@ enum evpn_df_hold evpn_df_hold(const struct evpn_df_teller *teller,
 			       const struct evpn_df_tell_facts *facts, enum evpn_df_word word)
 {
 	const bool kept = stands_kept(teller);
+	const bool held = teller->older == EVPN_DF_OLDER_HELD;
 
 	if (facts->stale)
 		return EVPN_DF_HOLD_STALE;
-	if (facts->other && (kept ? word == EVPN_DF_WORD_NOT : teller->told == EVPN_DF_WORD_ALONE))
+	/* two open ports are a loop there: what closes waits for nothing, what opens for all */
+	if (facts->single_active && !evpn_df_opens(word))
+		return EVPN_DF_HOLD_NONE;
+	if (facts->other && !facts->single_active &&
+	    (kept ? word == EVPN_DF_WORD_NOT : teller->told == EVPN_DF_WORD_ALONE))
 		return EVPN_DF_HOLD_NONE;
 	if (facts->rd_awaited)
 		return EVPN_DF_HOLD_RD;
 	if (facts->import_waits && (evpn_df_opens(word) || evpn_df_unsaid(teller)))
 		return EVPN_DF_HOLD_IMPORT;
-	if (teller->released)
+	if (held && !teller->released && facts->table_waits)
+		return EVPN_DF_HOLD_TABLE;
+	if ((held || teller->released) && !facts->single_active)
 		return EVPN_DF_HOLD_NONE;
-	if (teller->older == EVPN_DF_OLDER_HELD)
-		return facts->table_waits ? EVPN_DF_HOLD_TABLE : EVPN_DF_HOLD_NONE;
 	if (kept && word == EVPN_DF_WORD_NOT)
 		return EVPN_DF_HOLD_OWN;
 	return !evpn_df_opens(word) || facts->wait == EVPN_DF_WAIT_OVER ? EVPN_DF_HOLD_NONE

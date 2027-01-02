@@ -26,6 +26,8 @@
 struct world {
 	/* the segment is one of this node, with its port up, in LACP bypass, in a bridge domain */
 	bool local, up, bypass, evi;
+	/* and the port is closed: single-active, disabled, or beside a node that is */
+	bool closed;
 	/* the EAD routes of the one peer */
 	bool ead_es, ead_evi;
 	/* host routes go by groups, zebra has said which numbers are free */
@@ -78,6 +80,8 @@ enum event_kind {
 	E_BYPASS_UP,
 	E_BYPASS_DOWN,
 	E_END,
+	E_CLOSED,
+	E_FREED,
 	E_EVI_ADD,
 	E_EVI_DEL,
 	E_EAD_ES,
@@ -103,6 +107,8 @@ static const char *const event_names[E_COUNT] = {
 	[E_BYPASS_UP] = "bypass, port up",
 	[E_BYPASS_DOWN] = "bypass, port down",
 	[E_END] = "local segment ends",
+	[E_CLOSED] = "port closed",
+	[E_FREED] = "port freed",
 	[E_EVI_ADD] = "in a bridge domain",
 	[E_EVI_DEL] = "out of the bridge domain",
 	[E_EAD_ES] = "EAD per ES",
@@ -176,7 +182,7 @@ static bool known(const struct node *n)
 
 static bool local(const struct node *n)
 {
-	return bgp_evpn_es_answer_local(known(n), n->w.local, n->w.bypass);
+	return bgp_evpn_es_answer_local(known(n), n->w.local, n->w.bypass, n->w.closed);
 }
 
 static enum bgp_evpn_es_tenant tenant(const struct node *n)
@@ -385,7 +391,12 @@ static void step(struct node *n, enum event_kind e)
 		segment_event(n, &to);
 		return;
 	case E_END:
-		to.local = to.up = to.bypass = to.evi = false;
+		to.local = to.up = to.bypass = to.evi = to.closed = false;
+		segment_event(n, &to);
+		return;
+	case E_CLOSED:
+	case E_FREED:
+		to.closed = e == E_CLOSED && to.local;
 		segment_event(n, &to);
 		return;
 	case E_EVI_ADD:
@@ -515,15 +526,15 @@ static bool run(const struct world *w, bool linked, enum event_kind first, bool 
 	ok &= same(&n, &due);
 	if (ok || fault != NO_FAULT)
 		return ok;
-	printf("  local %d up %d bypass %d evi %d, ead %d %d, setting %d numbers %d, reachable %d let in %d linked %d deferred %d: %s, %s%s\n",
-	       w->local, w->up, w->bypass, w->evi, w->ead_es, w->ead_evi, w->setting, w->numbers,
-	       w->reachable, w->let_in, linked, w->deferred, event_names[first],
+	printf("  local %d up %d bypass %d closed %d evi %d, ead %d %d, setting %d numbers %d, reachable %d let in %d linked %d deferred %d: %s, %s%s\n",
+	       w->local, w->up, w->bypass, w->closed, w->evi, w->ead_es, w->ead_evi, w->setting,
+	       w->numbers, w->reachable, w->let_in, linked, w->deferred, event_names[first],
 	       between ? "served, " : "", second == E_COUNT ? "" : event_names[second]);
 	return false;
 }
 
 /* The states a run can start in: bit by bit, those that contradict themselves left out. */
-#define WORLDS (1U << 12)
+#define WORLDS (1U << 13)
 
 static bool world(unsigned int bits, struct world *w, bool *linked)
 {
@@ -539,9 +550,11 @@ static bool world(unsigned int bits, struct world *w, bool *linked)
 		.reachable = bits & 1 << 8,
 		.let_in = bits & 1 << 9,
 		.deferred = bits & 1 << 10,
+		.closed = bits & 1 << 12,
 	};
 	*linked = bits & 1 << 11;
-	return (w->local || (!w->up && !w->bypass && !w->evi)) && (*linked || !w->let_in);
+	return (w->local || (!w->up && !w->bypass && !w->evi && !w->closed)) &&
+	       (*linked || !w->let_in);
 }
 
 /* Every pair of events, or every single one. Ends at the first run that is wrong. */
@@ -574,9 +587,9 @@ static void local_table(void)
 {
 	bool ok = true;
 
-	for (int i = 0; i < 8; i++)
-		/* known, local, not in bypass: one of eight */
-		ok &= bgp_evpn_es_answer_local(i & 1, i & 2, i & 4) == (i == 3);
+	for (int i = 0; i < 16; i++)
+		/* known, local, not in bypass, not closed: one of sixteen */
+		ok &= bgp_evpn_es_answer_local(i & 1, i & 2, i & 4, i & 8) == (i == 3);
 	result("a segment is local", ok);
 }
 

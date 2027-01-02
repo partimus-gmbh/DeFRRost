@@ -497,7 +497,7 @@ static void test_es_role(void)
 		s = stream_new(ZAPI_EVPN_ES_ROLE_MAX);
 		role.word = word;
 		zapi_evpn_es_role_encode(s, &role);
-		if (word > EVPN_DF_WORD_ALONE) {
+		if (word > EVPN_DF_WORD_OPEN) {
 			refused &= !zapi_evpn_es_role_decode(s, &back);
 			stream_free(s);
 			continue;
@@ -728,6 +728,41 @@ static void test_l3_said(void)
 	result("what an L3VNI has: ZAPI_EVPN_L3_SAID_MAX octets are enough", fits);
 }
 
+/* bgpd's word for the port of a segment */
+static void test_es_port(void)
+{
+	bool whole = true, refused = true;
+
+	for (unsigned int word = 0; word <= UINT8_MAX; word++)
+		for (unsigned int member = 0; member < 4; member++)
+			for (uint64_t newest = 0; newest < 3; newest++) {
+				struct stream *s = stream_new(16);
+				struct zapi_evpn_es_port back;
+				bool good = newest && member < 2 && word <= EVPN_PORT_FREE;
+
+				stream_putq(s, newest << 40);
+				stream_putc(s, word);
+				stream_putc(s, member);
+				refused &= zapi_evpn_es_port_decode(s, &back) == good;
+				if (good) {
+					stream_reset(s);
+					zapi_evpn_es_port_encode(s, &back);
+					whole &= zapi_evpn_es_port_decode(s, &back) &&
+						 !STREAM_READABLE(s) &&
+						 back.newest == newest << 40 &&
+						 back.word == word && back.member == !!member;
+				}
+				for (size_t cut = 0; cut < 10; cut++) {
+					stream_set_getp(s, 0);
+					stream_set_endp(s, cut);
+					whole &= !zapi_evpn_es_port_decode(s, &back);
+				}
+				stream_free(s);
+			}
+	result("word for a port: it is whole or none", whole);
+	result("word for a port: no number, no such word, a member twice", refused);
+}
+
 int main(int argc, char **argv)
 {
 	test_pairs();
@@ -744,5 +779,6 @@ int main(int argc, char **argv)
 	test_place();
 	test_l3_said();
 	test_l2_said();
+	test_es_port();
 	return all_ok ? 0 : 1;
 }

@@ -22,6 +22,7 @@
 /* esi_t */
 #include "prefix.h"
 #include "evpn_df_word.h"
+#include "evpn_port_step.h"
 /* vni_t */
 #include "vxlan.h"
 
@@ -324,6 +325,22 @@ static inline const struct ethaddr *zapi_evpn_l3_said_rmac(const struct zapi_evp
 {
 	return said->has_shared ? &said->shared : &said->own;
 }
+
+/* What ZEBRA_EVPN_ES_PORT has behind the ESI. */
+struct zapi_evpn_es_port {
+	/*
+	 * The last number of zebra that bgpd has read of the segment, be it the
+	 * segment's own or one of an EVI: ZEBRA_LOCAL_ES_ADD, ZEBRA_LOCAL_ES_EVI_ADD
+	 * and ZEBRA_LOCAL_ES_EVI_DEL end with it.
+	 */
+	uint64_t newest;
+	enum evpn_port_word word;
+	/* this node's ES route is selected: it is one of the nodes of the segment */
+	bool member;
+};
+
+extern void zapi_evpn_es_port_encode(struct stream *s, const struct zapi_evpn_es_port *port);
+extern bool zapi_evpn_es_port_decode(struct stream *s, struct zapi_evpn_es_port *port);
 
 /* The longest text of zapi_evpn_name_str(), with its end. */
 #define ZAPI_EVPN_NAME_STRLEN (3 * ZAPI_EVPN_NAMSIZ + 64)

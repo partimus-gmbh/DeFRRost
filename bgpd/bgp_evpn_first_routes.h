@@ -19,6 +19,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "lib/evpn_port_step.h"
+
 /* from the start of the first session, for one that is not up */
 #define BGP_EVPN_FIRST_ROUTES_DOWN_MS 10000
 /* from its own start, for a neighbor without graceful restart: it may send none */
@@ -40,7 +42,7 @@ struct bgp_evpn_session {
 };
 
 struct bgp_evpn_first_routes {
-	bool in;
+	enum evpn_first_routes state;
 	/* the sessions that are waited for */
 	unsigned int awaited;
 	/* the ms until one of their limits is over, 0: none runs */
@@ -57,8 +59,17 @@ extern struct bgp_evpn_first_routes
 bgp_evpn_first_routes_look(const struct bgp_evpn_session *sessions, unsigned int count,
 			   uint64_t heard, uint64_t now);
 
-/* The answer of the last look. It stays as it is within a pass of the election. */
-extern bool bgp_evpn_first_routes_in(void);
+/*
+ * The answer of the last look. It stays as it is within a pass of the election, and with
+ * each move of it all local segments get one.
+ */
+extern enum evpn_first_routes bgp_evpn_first_routes(void);
+
+static inline bool bgp_evpn_first_routes_in(void)
+{
+	return bgp_evpn_first_routes() == EVPN_FIRST_ROUTES_IN;
+}
+
 /* What is waited for, "" where nothing is. */
 extern void bgp_evpn_first_routes_why(char *buf, size_t len);
 /* A session came up or went down, or gave its End-of-RIB, or a neighbor came or went. */

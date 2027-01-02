@@ -30,6 +30,7 @@
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_import_pass.h"
+#include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_gr_words.h"
@@ -2137,6 +2138,7 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 	/* Preserve old status and change into new status. */
 	connection->ostatus = connection->status;
 	connection->status = status;
+	bgp_evpn_lease_session(peer);
 
 	/* Reset received keepalives counter on every FSM change */
 	peer->rtt_keepalive_rcv = 0;
@@ -2352,6 +2354,7 @@ enum bgp_fsm_state_progress bgp_stop(struct peer_connection *connection)
 	}
 
 	/* Close of file descriptor. */
+	bgp_evpn_lease_socket_closes(connection);
 	if (connection->fd >= 0) {
 		close(connection->fd);
 		connection->fd = -1;

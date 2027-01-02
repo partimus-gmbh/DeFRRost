@@ -10,6 +10,7 @@
 #include <pthread.h>		// for pthread_mutex_unlock, pthread_mutex_lock
 #include <sys/uio.h>		// for writev
 
+#include "evpn_lease_file.h"
 #include "frr_pthread.h"
 #include "linklist.h"		// for list_delete, list_delete_all_node, lis...
 #include "log.h"		// for zlog_debug, safe_strerror, zlog_err
@@ -22,6 +23,7 @@
 #include "bgpd/bgp_io.h"
 #include "bgpd/bgp_debug.h"	// for bgp_debug_neighbor_events, bgp_type_str
 #include "bgpd/bgp_errors.h"	// for expanded error reference information
+#include "bgpd/bgp_evpn_lease.h"
 #include "bgpd/bgp_fsm.h"	// for BGP_EVENT_ADD, bgp_event
 #include "bgpd/bgp_packet.h"	// for bgp_notify_io_invalid...
 #include "bgpd/bgp_trace.h"	// for frrtraces
@@ -291,6 +293,7 @@ static void bgp_process_reads(struct event *event)
 		/* Handle the error in the main pthread, include the
 		 * specific state change from 'bgp_read'.
 		 */
+		bgp_evpn_lease_socket_ended(connection);
 		bgp_enqueue_conn_err(peer->bgp, connection, code);
 		goto done;
 	}
@@ -364,6 +367,7 @@ static uint16_t bgp_write(struct peer_connection *connection)
 	unsigned int strmsz;
 	unsigned int total_written;
 	time_t now;
+	struct bgp_evpn_lease_write lease_write = { .before = evpn_lease_now() };
 
 	wpkt_quanta_old = atomic_load_explicit(&peer->bgp->wpkt_quanta,
 					       memory_order_relaxed);
@@ -395,6 +399,7 @@ static uint16_t bgp_write(struct peer_connection *connection)
 
 		if (num < 0) {
 			if (!ERRNO_IO_RETRY(errno)) {
+				bgp_evpn_lease_socket_ended(connection);
 				BGP_EVENT_ADD(connection, TCP_fatal_error);
 				SET_FLAG(status, BGP_IO_FATAL_ERR);
 			} else {
@@ -402,7 +407,9 @@ static uint16_t bgp_write(struct peer_connection *connection)
 			}
 
 			break;
-		} else if (num != writenum) {
+		}
+		lease_write.octets += num;
+		if (num != writenum) {
 			unsigned int msg_written = 0;
 			unsigned int ic = iovsz;
 
@@ -447,6 +454,13 @@ static uint16_t bgp_write(struct peer_connection *connection)
 		/* Retrieve BGP packet type. */
 		stream_set_getp(s, BGP_MARKER_SIZE + 2);
 		type = stream_getc(s);
+
+		if (type == BGP_MSG_KEEPALIVE || type == BGP_MSG_UPDATE) {
+			lease_write.whole = true;
+			lease_write.behind = 0;
+		} else {
+			lease_write.behind += stream_get_endp(s);
+		}
 
 		switch (type) {
 		case BGP_MSG_OPEN:
@@ -511,6 +525,13 @@ done : {
 				      memory_order_relaxed);
 		atomic_store_explicit(&connection->last_sendq_ok, now, memory_order_relaxed);
 	}
+
+	/* a message that went in as a part comes behind the last whole one */
+	s = stream_fifo_head(connection->obuf);
+	if (s)
+		lease_write.behind += stream_get_getp(s);
+	if (lease_write.octets)
+		bgp_evpn_lease_written(connection, &lease_write);
 }
 
 	return status;

@@ -172,6 +172,8 @@ struct zevpn_dp_vlans {
 	/* the VLANs whose EVI has the answer "forwarder", and those with an EVI */
 	struct zebra_tc_vlans answers;
 	struct zebra_tc_vlans evis;
+	/* a closed port: its bridge is one bridge domain, and the EVI of that is open */
+	bool whole_open;
 	/* what the kernel said of the port. An all-active one without an EVI needs none of it */
 	bool port_seen;
 	enum zevpn_rows_doubt doubt;
@@ -246,7 +248,10 @@ struct zevpn_dp_evidence_dev {
 	bool old_drop;
 	/* the same of a drop of what a peer sent: the node had a peer then */
 	bool old_bias_drop;
-	/* the same of a row that only a port has whose VLANs are closed */
+	/*
+	 * the same of a row that only a port has whose VLANs are closed. It ends with the
+	 * device. This run puts nothing at a device before a good look
+	 */
 	bool old_closed;
 
 	/* write the mark's byte */
@@ -331,6 +336,12 @@ extern void zevpn_dp_evidence_step(struct zevpn_dp_evidence *evidence,
 /* NULL: nothing is known of a filter there. */
 extern const struct zevpn_dp_evidence_dev *
 zevpn_dp_evidence_find(const struct zevpn_dp_evidence *evidence, ifindex_t ifindex);
+
+/*
+ * The port has rows of an earlier zebra that only a closed port has. It is what the
+ * first look at the port showed, whenever that came: the start can be over.
+ */
+extern bool zevpn_dp_was_closed(const struct zevpn_dp_evidence *evidence, ifindex_t ifindex);
 
 /*
  * The devices a pass asks, a darr the caller frees: every port of a segment,
@@ -780,6 +791,11 @@ enum zevpn_dp_reason_kind {
 	ZEVPN_DP_REASON_UNKNOWN_ATTRIBUTE,
 	/* in progress: a fact changed since the pass began */
 	ZEVPN_DP_REASON_CHANGED,
+	/*
+	 * enforced: device stands on the closed port and is in the bridge why_device with a
+	 * VXLAN device. No EVI of the segment opens its VLAN
+	 */
+	ZEVPN_DP_REASON_STAYS_CLOSED,
 
 	ZEVPN_DP_REASON_MAX,
 };
@@ -832,7 +848,10 @@ struct zevpn_dp_reason {
  * not cover. This stands on the facts alone, whatever the looks showed.
  */
 struct zevpn_dp_uncovered {
-	/* START: in none, or the port is closed. Else with the device and the bridge it is in */
+	/*
+	 * START: in none. PER_VNI or ON_TOP: past the filters of an all-active port.
+	 * STAYS_CLOSED: not at all, the port is closed. With the device and the bridge it is in
+	 */
 	enum zevpn_dp_reason_kind kind;
 	ifindex_t device;
 	ifindex_t bridge;
@@ -937,6 +956,13 @@ extern void zevpn_dp_picture_verdict(struct zevpn_dp_verdict *verdict,
 				     const struct zevpn_dp_picture *picture,
 				     const struct zevpn_dp_es *es);
 extern void zevpn_dp_picture_fini(struct zevpn_dp_picture *picture);
+
+/*
+ * A port whose VLANs are closed unless they are opened: the last pass saw in the kernel
+ * that each is closed, and none is to be opened. Any other device: the pass saw no row
+ * of such a port there. False as long as nobody can say.
+ */
+extern bool zevpn_dp_shut(const struct zevpn_dp_view *view, ifindex_t ifindex, int64_t now);
 
 extern enum zevpn_dp_state zevpn_dp_reason_state(enum zevpn_dp_reason_kind kind);
 

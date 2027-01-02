@@ -51,6 +51,8 @@ size_t zebra_es_plan(const struct zebra_es_plan_entry *entries, size_t n_entries
 		if (a == n_attached || memcmp(&attached[a].esi, &entries[e].esi, ESI_BYTES) ||
 		    !es_plan_in_place(&entries[e], &attached[a]))
 			steps[n++] = (struct zebra_es_plan_step){ ZEBRA_ES_PLAN_ATTACH, e };
+		else if (attached[a].kind != entries[e].kind)
+			steps[n++] = (struct zebra_es_plan_step){ ZEBRA_ES_PLAN_SETTINGS, e };
 	}
 
 	return n;

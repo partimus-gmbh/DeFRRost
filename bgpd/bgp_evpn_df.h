@@ -18,6 +18,7 @@
 
 #include "lib/evpn_df_election.h"
 #include "lib/evpn_df_own.h"
+#include "lib/evpn_port_step.h"
 #include "lib/json.h"
 #include "lib/typesafe.h"
 
@@ -48,6 +49,7 @@ struct bgp_evpn_df_conf {
 	bool non_revertive;
 	/* darr, in the order of their starts, no two overlap */
 	struct bgp_evpn_df_range *ranges;
+	enum evpn_es_entry entry;
 };
 
 /*
@@ -57,6 +59,8 @@ struct bgp_evpn_df_conf {
 extern void bgp_evpn_df_confs_set(struct bgp_evpn_df_conf *confs);
 /* NULL: the segment has no entry, so it is not announced */
 extern const struct bgp_evpn_df_conf *bgp_evpn_df_conf_find(const esi_t *esi);
+/* What the entry says of the port. Without one it is an all-active one. */
+extern enum evpn_es_entry bgp_evpn_df_entry(const esi_t *esi);
 
 /* The name of an algorithm as the model has it, or its number, for which buf is. */
 #define BGP_EVPN_DF_NAME_LEN 16
@@ -111,9 +115,18 @@ extern void bgp_evpn_df_told_fini(struct bgp_evpn_df_told *told);
  * zebra told of a local segment, and of an EVI at one, with the numbers of
  * lib/evpn_df_word.h. known: bgpd has it from this zebra already.
  */
-extern void bgp_evpn_df_es_add(struct bgp_evpn_es *es, uint64_t number, bool known);
+extern void bgp_evpn_df_es_add(struct bgp_evpn_es *es, uint64_t number, uint64_t newest,
+			       bool known);
 extern void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi,
 				const struct zapi_evpn_es_evi *told, bool known);
+/*
+ * The last number that zebra drew for the segment, by any message about one of
+ * its EVIs: also one about an EVI that bgpd cannot serve or does not have. What
+ * is said of the port stands on it, so the segment is looked at again.
+ */
+extern void bgp_evpn_df_newest(const esi_t *esi, uint64_t newest);
+/* Another zebra is there: it names the segment with numbers of its own. */
+extern void bgp_evpn_df_zebra_ends(struct bgp_evpn_es *es);
 /* The local half of the segment ends, behind those of its EVIs. */
 extern void bgp_evpn_df_es_end(struct bgp_evpn_es *es);
 /* The memory of a segment, or of an EVI of one, local or not. */

@@ -1029,7 +1029,7 @@ static void segment_case(void)
 	struct ipaddr from, own;
 
 	str2ipaddr("192.0.2.1", &own);
-	bgp_evpn_local_es_add(def, &segment, own, true, 1, false);
+	bgp_evpn_local_es_add(def, &segment, own, true, 1, false, false, 0);
 	settle();
 	given("the segment", !!bgp_evpn_es_find(&segment));
 	str2ipaddr(ORIGINATOR, &from);

@@ -517,7 +517,7 @@ static void start(void)
 		given("a live bridge domain", bds[i] && evpn_bd_is_live(bds[i]));
 	}
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &esi);
-	bgp_evpn_local_es_add(bgp, &esi, vtep, true, 32767, false);
+	bgp_evpn_local_es_add(bgp, &esi, vtep, true, 32767, false, false, 0);
 	es = bgp_evpn_es_find(&esi);
 	given("a local segment", !!es);
 

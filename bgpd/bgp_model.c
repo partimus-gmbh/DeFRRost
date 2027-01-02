@@ -2570,6 +2570,8 @@ static const char *const bgp_config_xpaths[] = {
 	BGP_MODEL_SERVICES "/domain",
 	/* of an Ethernet segment what its ES route says, the port is zebra's */
 	BGP_MODEL_SERVICES "/ethernet-segment/esi",
+	BGP_MODEL_SERVICES "/ethernet-segment/mode",
+	BGP_MODEL_SERVICES "/ethernet-segment/admin-state",
 	BGP_MODEL_SERVICES "/ethernet-segment/df-election",
 	/* of a bridge domain its tenant and its domain entries */
 	BGP_MODEL_SERVICES "/vpls/vrf",

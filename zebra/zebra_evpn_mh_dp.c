@@ -21,6 +21,7 @@
 #include "zebra/rib.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_adapter.h"
+#include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_evpn_mh_dp_fsm.h"
@@ -173,7 +174,7 @@ static void dp_fact_es(const struct zebra_evpn_es *es)
 	fact->port_known = rec && !strcmp(rec->name, ifp->name);
 	fact->role = *zebra_evpn_es_role(es, NULL);
 	zebra_evpn_es_dp_port(es, &fact->vlans);
-	zebra_evpn_es_dp_answers(es, &fact->vlans.answers, &fact->vlans.evis);
+	zebra_evpn_es_dp_answers(es, &fact->vlans);
 	fact->closed = zebra_evpn_es_dp_closed(es);
 	fact->changes = es->dp_changes.now;
 	fact->changes_began = es->dp_changes.began;
@@ -181,6 +182,23 @@ static void dp_fact_es(const struct zebra_evpn_es *es)
 		if (es_vtep->facts.es_route &&
 		    !CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_DEL_IN_PROG))
 			fact->peer_routed = true;
+}
+
+/* The port that an earlier zebra left, once this one ends without a configuration */
+static void dp_fact_left(const struct interface *ifp)
+{
+	const struct zevpn_dev_record *rec = zevpn_dev_record_of(ifp->ifindex);
+	const struct zebra_if *zif = ifp->info;
+	struct zevpn_dp_es *fact;
+
+	if (zif->es_info.es)
+		return;
+	fact = darr_appendz(dp.facts.ess);
+	fact->port = ifp->ifindex;
+	fact->port_known = rec && !strcmp(rec->name, ifp->name);
+	fact->closed = true;
+	/* none of its VLANs opens, so nobody asks the kernel which ones it has */
+	fact->vlans.port_seen = true;
 }
 
 static const struct zevpn_dp_facts *dp_facts(void)
@@ -197,6 +215,7 @@ static const struct zevpn_dp_facts *dp_facts(void)
 		for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
 			if (es->zif)
 				dp_fact_es(es);
+		zebra_evpn_lease_left(dp_fact_left);
 		if (darr_len(f->ess))
 			qsort(f->ess, darr_len(f->ess), sizeof(*f->ess), dp_es_by_port);
 	}
@@ -486,9 +505,12 @@ static void dp_judge(const struct zevpn_dp_view *view)
 		warning = zevpn_dp_warned_step(&es->dp_warned, &verdict.uncovered);
 		if (warning != ZEVPN_DP_WARNING_NONE)
 			zebra_evpn_mh_dp_es_warn(es, &verdict.uncovered);
+		/* a VLAN that stays closed lets no broadcast through to double */
 		if (!verdict.uncovered.not_known)
 			zebra_evpn_mh_es_covered(es,
-						 verdict.uncovered.kind == ZEVPN_DP_REASON_START);
+						 verdict.uncovered.kind == ZEVPN_DP_REASON_START ||
+							 verdict.uncovered.kind ==
+								 ZEVPN_DP_REASON_STAYS_CLOSED);
 	}
 	zevpn_dp_picture_fini(&picture);
 }
@@ -506,6 +528,11 @@ static void dp_pass_end(void)
 	struct zevpn_dp_plan plan = {};
 	struct zevpn_dp_write *w;
 	struct listnode *node;
+
+	/* in front of the plan, which would open what the look shows as closed */
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+		if (es->zif && zevpn_dp_was_closed(&dp.evidence, es->zif->ifp->ifindex))
+			zebra_evpn_es_port_was_closed(es);
 
 	dp_looks_free(&dp.last);
 	dp.last = dp.run;
@@ -554,6 +581,7 @@ static void dp_pass_end(void)
 	dp_judge(&view);
 	if (zebra_evpn_mh_dp_lines())
 		event_add_event(zrouter.master, dp_lines_due, NULL, 0, &dp.t_lines);
+	zebra_evpn_lease_pass(&view, dp.now);
 	zevpn_dp_sending_begin(&dp.sending, &plan, view.facts);
 	event.plan = &dp.sending.plan;
 	event.facts = view.facts;
@@ -780,6 +808,12 @@ void zebra_evpn_mh_dp_start_bell(void)
 	dp.facts.stale = true;
 	if (!dp.loop.start_over)
 		dp_ring_soon();
+}
+
+void zebra_evpn_mh_dp_look(void)
+{
+	dp.facts.stale = true;
+	dp_bell();
 }
 
 void zebra_evpn_mh_dp_echoed(void)

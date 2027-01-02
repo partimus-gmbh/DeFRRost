@@ -208,7 +208,7 @@ static void look(struct world *world, enum sending sending)
 			continue;
 		facts.stale = !evi->named;
 		facts.import_waits = evi->import_waits;
-		word = evpn_df_due(&teller, &facts, false);
+		word = evpn_df_due(&teller, &facts, EVPN_DF_WORD_NOT);
 		if (word == teller.told || !evpn_df_may_tell(&teller, &facts, word))
 			continue;
 		if (sending == FAILS) {
@@ -268,9 +268,10 @@ static void names(struct evi *evi)
 {
 	struct evpn_df_teller teller = teller_of(evi);
 
+	/* once in a connection, and the end of one makes all that zebra had named stale */
 	evpn_df_teller_add(&teller, 1,
 			   evi->at_zebra == NOTHING ? EVPN_DF_OLDER_NONE : EVPN_DF_OLDER_HELD,
-			   evi->said);
+			   false);
 	teller_is(evi, &teller);
 	evi->named = 1;
 }

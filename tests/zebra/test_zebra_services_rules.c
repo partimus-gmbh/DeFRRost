@@ -217,7 +217,8 @@ static void not_built(const char *name, const char *json, const char *xpath)
 /* non-revertive and a range do not go together on one segment */
 #define BUILT_SEGMENTS                                                                            \
 	SEG("s1", "01",                                                                           \
-	    SEG_AT("bond1") ",\"df-election\":{\"preference\":5,\"algorithm\":\"preference\","    \
+	    SEG_AT("bond1") ",\"mode\":\"single-active\",\"admin-state\":\"disable\","            \
+			    "\"df-election\":{\"preference\":5,\"algorithm\":\"preference\","     \
 			    "\"ac-influenced\":false,\"evi-range\":[{\"start\":1,\"end\":2}]}")   \
 	"," SEG("s2", "02", ",\"df-election\":{\"non-revertive\":true}")
 

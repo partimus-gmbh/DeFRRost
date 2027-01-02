@@ -669,7 +669,11 @@ extern int zebra_rib_queue_evpn_remote_end(vni_t vni, uint64_t incarnation,
 extern int zebra_rib_queue_evpn_es_role(vni_t vni, uint64_t incarnation, const esi_t *esi,
 					uint64_t number, enum evpn_df_word word,
 					const struct zserv *client);
-/* Whether such words of another session than this one wait in the queue. */
+struct zapi_evpn_es_port;
+/* bgpd's word for the port of a segment (zebra_evpn_es_port_said()) */
+extern int zebra_rib_queue_evpn_es_port(const esi_t *esi, const struct zapi_evpn_es_port *port,
+					const struct zserv *client);
+/* Whether words of the two kinds from another session than this one wait in the queue. */
 extern bool rib_evpn_df_words_wait(uint32_t session);
 /*
  * Whether session said that this node is not alone at esi, by a word or by the ES route

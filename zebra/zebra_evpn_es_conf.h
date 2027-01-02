@@ -14,6 +14,7 @@
 #ifndef _ZEBRA_EVPN_ES_CONF_H
 #define _ZEBRA_EVPN_ES_CONF_H
 
+#include "lib/evpn_port_step.h"
 #include "lib/if.h"
 #include "lib/prefix.h"
 #include "lib/vrf.h"
@@ -33,7 +34,15 @@ struct zebra_es_conf {
 	esi_t esi;
 	/* empty: the segment has no port */
 	char ifname[IFNAMSIZ];
+	bool single_active;
+	bool disabled;
 };
+
+/* NULL: no entry, as for an all-active one that is enabled */
+static inline enum evpn_es_entry zebra_es_conf_kind(const struct zebra_es_conf *entry)
+{
+	return evpn_es_entry(entry && entry->single_active, entry && entry->disabled);
+}
 
 /*
  * A commit has changed an entry: take all of them from tree, the committed

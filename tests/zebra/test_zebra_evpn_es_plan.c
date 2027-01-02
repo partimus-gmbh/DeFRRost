@@ -31,7 +31,7 @@ enum rule {
 	RULE_SETTLED,
 	/* detaches first, no ESI at two ports, no port with two ESIs */
 	RULE_ORDER,
-	/* a pair that stays has no step */
+	/* a pair that stays has no step but one for its settings */
 	RULE_KEPT,
 	/* the same result from no segment at all */
 	RULE_PATH,
@@ -44,7 +44,7 @@ static const char *const rule_text[RULES] = {
 	[RULE_RESULT] = "each entry with a bond is attached there, and nothing else is",
 	[RULE_SETTLED] = "a second run has no step",
 	[RULE_ORDER] = "no ESI is ever at two ports, no port has two, all detaches come first",
-	[RULE_KEPT] = "a segment that stays is left alone",
+	[RULE_KEPT] = "a segment that stays is left alone, but for changed settings",
 	[RULE_PATH] = "the way there makes no difference",
 	[RULE_STATE] = "the state says attached where the segment is, and why it is not",
 };
@@ -90,6 +90,7 @@ struct entry {
 	uint8_t esi;
 	/* 0: none, else the number of the device it names plus one */
 	uint8_t names;
+	enum evpn_es_entry kind;
 };
 
 struct conf {
@@ -99,6 +100,7 @@ struct conf {
 /* by ESI: the index it is attached at, 0: not attached */
 struct ports {
 	ifindex_t at[ESIS];
+	enum evpn_es_entry kind[ESIS];
 };
 
 struct world {
@@ -117,10 +119,14 @@ static void confs_make(void)
 
 	for (int esi = 0; esi < ESIS; esi++)
 		for (int names = 0; names <= DEVICES; names++)
-			one[n++] = (struct entry){ true, esi, names };
+			for (int kind = 0; kind < 2; kind++)
+				one[n++] = (struct entry){ true, esi, names, kind };
 
 	for (size_t a = 0; a < n; a++)
 		for (size_t b = 0; b < n; b++) {
+			/* one kind is enough at the second entry */
+			if (one[b].there && one[b].kind)
+				continue;
 			/* the two that a commit refuses */
 			if (one[a].there && one[b].there &&
 			    (one[a].esi == one[b].esi ||
@@ -160,6 +166,7 @@ static struct input input_of(const struct world *w)
 				continue;
 			to->esi = esi_of(esi);
 			to->names_interface = e->names;
+			to->kind = e->kind;
 			if (e->names) {
 				const struct dev *dev = &w->dev[e->names - 1];
 
@@ -170,8 +177,9 @@ static struct input input_of(const struct world *w)
 			in.entry_esi[in.n_entries++] = esi;
 		}
 		if (w->ports.at[esi]) {
-			in.attached[in.n_attached] =
-				(struct zebra_es_plan_attached){ esi_of(esi), w->ports.at[esi] };
+			in.attached[in.n_attached] = (struct zebra_es_plan_attached){
+				esi_of(esi), w->ports.at[esi], w->ports.kind[esi]
+			};
 			in.attached_esi[in.n_attached++] = esi;
 		}
 	}
@@ -189,6 +197,7 @@ static struct ports wanted(const struct world *w)
 		if (!e->there || !e->names || w->dev[e->names - 1].kind != BOND)
 			continue;
 		to.at[e->esi] = w->dev[e->names - 1].ifindex;
+		to.kind[e->esi] = e->kind;
 	}
 	return to;
 }
@@ -196,7 +205,7 @@ static struct ports wanted(const struct world *w)
 static bool same(const struct ports *a, const struct ports *b)
 {
 	for (int esi = 0; esi < ESIS; esi++)
-		if (a->at[esi] != b->at[esi])
+		if (a->at[esi] != b->at[esi] || (a->at[esi] && a->kind[esi] != b->kind[esi]))
 			return false;
 	return true;
 }
@@ -225,7 +234,8 @@ static size_t run(struct world *w, int lost)
 		hold(RULE_ORDER, !(detach && coming));
 		coming |= !detach;
 		if (before.at[esi] && before.at[esi] == to.at[esi])
-			hold(RULE_KEPT, false);
+			hold(RULE_KEPT, steps[i].op == ZEBRA_ES_PLAN_SETTINGS &&
+						before.kind[esi] != to.kind[esi]);
 		if ((int)i == lost)
 			continue;
 		switch (steps[i].op) {
@@ -241,6 +251,10 @@ static size_t run(struct world *w, int lost)
 			if (taken)
 				break;
 			w->ports.at[esi] = e->port.ifindex;
+			w->ports.kind[esi] = e->kind;
+			break;
+		case ZEBRA_ES_PLAN_SETTINGS:
+			w->ports.kind[esi] = e->kind;
 			break;
 		}
 	}
@@ -377,14 +391,16 @@ static void every_state(void)
 
 	for (size_t c = 0; c < n_confs; c++)
 		for (int d = 0; d < DEV_STATES * DEV_STATES; d++)
-			for (int p = 0; p < (INDEXES + 1) * (INDEXES + 1); p++) {
-				int one = p % (INDEXES + 1), two = p / (INDEXES + 1);
+			for (int p = 0; p < (INDEXES * 2 + 1) * (INDEXES * 2 + 1); p++) {
+				int one = p % (INDEXES * 2 + 1), two = p / (INDEXES * 2 + 1);
 				struct world w = { .conf = confs[c] };
 
 				w.dev[0] = dev_state(0, d % DEV_STATES);
 				w.dev[1] = dev_state(1, d / DEV_STATES);
-				w.ports.at[0] = one;
-				w.ports.at[1] = two;
+				w.ports.at[0] = (one + 1) / 2;
+				w.ports.kind[0] = one % 2;
+				w.ports.at[1] = (two + 1) / 2;
+				w.ports.kind[1] = two % 2;
 				/* a port has one segment at most */
 				if (w.ports.at[0] && w.ports.at[0] == w.ports.at[1])
 					continue;
@@ -480,12 +496,13 @@ static void every_pair_of_lists(void)
 				};
 			if (is == ATTACHED || is == BOTH || is == MOVED)
 				attached[n_attached++] =
-					(struct zebra_es_plan_attached){ esi_of(esi), esi + 1 };
+					(struct zebra_es_plan_attached){ esi_of(esi), esi + 1, 0 };
 			if (is == ENTRY || is == BOTH || is == MOVED)
 				entries[n_entries++] = (struct zebra_es_plan_entry){
 					.esi = esi_of(esi),
 					.names_interface = true,
 					.port = { true, true, is == MOVED ? esi + 11 : esi + 1 },
+					.kind = EVPN_ES_ENTRY_ALL_ACTIVE,
 				};
 		}
 		for (size_t i = 0; i < n_attaches; i++)
@@ -530,6 +547,9 @@ static void named_cases(void)
 	w.dev[1].kind = OTHER;
 	check("case: another kind of device under the name: detached",
 	      run(&w, -1) == 1 && !w.ports.at[0]);
+	w.conf.entry[0].kind = EVPN_ES_ENTRY_DISABLED;
+	check("case: another mode: one step",
+	      run(&w, -1) == 1 && w.ports.kind[1] == EVPN_ES_ENTRY_DISABLED && w.ports.at[1] == 2);
 	w.conf.entry[0].names = 0;
 	check("case: an entry without an interface: detached", run(&w, -1) == 1 && !w.ports.at[1]);
 	check("case: no entry and no segment: no step", zebra_es_plan(NULL, 0, NULL, 0, NULL) == 0);

@@ -84,6 +84,11 @@ static uint64_t own_limit(const struct neighbor *n)
 	return n->graceful ? 120000 : 10000;
 }
 
+static bool in(const struct bgp_evpn_first_routes *answer)
+{
+	return answer->state == EVPN_FIRST_ROUTES_IN;
+}
+
 static struct bgp_evpn_first_routes ask(const struct world *w, uint64_t now)
 {
 	struct bgp_evpn_session sessions[NEIGHBORS];
@@ -103,20 +108,20 @@ static struct bgp_evpn_first_routes ask(const struct world *w, uint64_t now)
 			.counted = n->configured,
 		};
 	}
-	if (fault == STARTS_OVER || (fault == ALL_BEGIN_AGAIN && !w->answer.in))
+	if (fault == STARTS_OVER || (fault == ALL_BEGIN_AGAIN && !in(&w->answer)))
 		heard = 0;
-	if (fault == NEW_IS_KNOWN && w->answer.in)
+	if (fault == NEW_IS_KNOWN && in(&w->answer))
 		heard = now + 1;
 	answer = bgp_evpn_first_routes_look(sessions, count, heard, now);
-	if (fault == STAYS_IN)
-		answer.in |= w->answer.in;
+	if (fault == STAYS_IN && in(&w->answer))
+		answer.state = EVPN_FIRST_ROUTES_IN;
 	return answer;
 }
 
 /* What the last look said is still right at now, or it is late. */
 static void check_kept(const struct world *w, uint64_t now, const char *what)
 {
-	if (ask(w, now).in != w->answer.in)
+	if (ask(w, now).state != w->answer.state)
 		bad(what);
 }
 
@@ -146,11 +151,13 @@ static void look(struct world *w)
 
 	w->answer = ask(w, w->now);
 	w->due = w->answer.rest ? w->now + w->answer.rest : 0;
-	if (w->answer.in && !gave)
+	if (in(&w->answer) && !gave)
 		bad("in, and no session is up that gave its first routes");
-	if (w->answer.in && open)
+	if (in(&w->answer) && open)
 		bad("in, and a neighbor still has time");
-	if (gave && !open && !w->answer.in)
+	if ((w->answer.state == EVPN_FIRST_ROUTES_NONE) != !w->answer.heard)
+		bad("the state is another one than the time says");
+	if (gave && !open && !in(&w->answer))
 		bad("nobody is waited for, and it is not in");
 	if (up && !w->answer.awaited != !w->answer.rest)
 		bad("one is waited for without an end");
@@ -253,7 +260,7 @@ static void check_end(const struct world *from)
 	for (const struct neighbor *n = w.neighbors; n < w.neighbors + NEIGHBORS; n++)
 		up |= n->up;
 	time_goes(&w, w.now + 120000);
-	if (w.answer.in != up)
+	if (in(&w.answer) != up)
 		bad(up ? "it is never in" : "in without a neighbor");
 }
 

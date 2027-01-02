@@ -386,7 +386,7 @@ static void happens(const struct event_of *event)
 							     : addresses[event->address],
 			   &itself);
 		bgp_evpn_local_es_add(base, &segment, itself, event->up, event->value,
-				      event->bypass);
+				      event->bypass, false, 0);
 		now.local = true;
 		now.up = event->up;
 		now.bypass = event->bypass;

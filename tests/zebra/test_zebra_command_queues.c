@@ -84,6 +84,7 @@ static const uint16_t queueing[] = {
 	ZEBRA_EVPN_ES_FORWARDERS_ADD,
 	ZEBRA_EVPN_ES_FORWARDERS_DEL,
 	ZEBRA_EVPN_ES_ROLE,
+	ZEBRA_EVPN_ES_PORT,
 };
 
 static bool is_queueing(uint16_t command)
