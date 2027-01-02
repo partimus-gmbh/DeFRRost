@@ -167,5 +167,10 @@ for family in ["IPv4", "IPv6"]:
             "%s: a route over two interfaces, given while %s, through all that happens"
             % (family, start)
         )
+    for case in [
+        "what a walk over all routes finds is found from the device",
+        "each route is on the list of its group",
+    ]:
+        TestZebraConnectedRib.okfail("%s: %s" % (family, case))
 
 TestZebraConnectedRib.exit_cleanly()

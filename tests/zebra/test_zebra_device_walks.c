@@ -22,6 +22,7 @@
 #include "lib/northbound.h"
 #include "lib/printfrr.h"
 #include "lib/privs.h"
+#include "lib/srcdest_table.h"
 #include "lib/typerb.h"
 #include "lib/wheel.h"
 
@@ -76,17 +77,28 @@ static void check(const char *name, const char *got, const char *want)
 
 /*
  * Steps from one to the next of the interfaces, VRFs and route tables, which
- * are trees of one kind, and the device records that a walk over all reads.
+ * are trees of one kind, from one to the next of the routes, and the device
+ * records that a walk over all reads.
  */
 static unsigned int work;
 
 __typeof__(_rb_next) __real__rb_next, __wrap__rb_next;
+__typeof__(srcdest_route_next) __real_srcdest_route_next, __wrap_srcdest_route_next;
 __typeof__(zevpn_dev_walk) __real_zevpn_dev_walk, __wrap_zevpn_dev_walk;
 
 void *__wrap__rb_next(const struct rb_type *type, void *at)
 {
 	work++;
 	return __real__rb_next(type, at);
+}
+
+/* The tenants have routes, the steps from one to the next count */
+static bool routes_count;
+
+struct route_node *__wrap_srcdest_route_next(struct route_node *rn)
+{
+	work += routes_count;
+	return __real_srcdest_route_next(rn);
 }
 
 static void count_record(const struct zevpn_dev_record *rec, void *arg)
@@ -202,7 +214,7 @@ static void tenants(unsigned int n)
 static void routes_walked(unsigned int n)
 {
 	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
-	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	rib_look_for_lost(NULL, RIB_UPDATE_INTERFACE_DOWN);
 }
 
 static void bridge_updated(unsigned int n)
@@ -248,6 +260,50 @@ static void one_message(unsigned int n)
 	zebra_settle();
 	vxlan_says(1, false);
 	zebra_settle();
+}
+
+static struct route_node *kernel_route(unsigned int i, bool comes);
+
+/* Each tenant has a route, and none is over the bridge of the first one */
+static void routes_beside(unsigned int n)
+{
+	/* no dataplane takes what is queued for it, and zebra's queue waits behind that */
+	dplane_set_in_queue_limit(UINT32_MAX, true);
+	routes_count = true;
+	for (unsigned int i = 1; i <= n; i++)
+		assert(kernel_route(i, true));
+}
+
+static void first_bridge_is_down(void)
+{
+	link_message(&(struct link_says){
+		.name = "br1", .ifindex = BR_OF(1), .vrf_id = VRF_OF(1), .down = true });
+}
+
+static void down_beside_routes(unsigned int n)
+{
+	routes_beside(n);
+	work = 0;
+	first_bridge_is_down();
+}
+
+/* Until nothing is left to do about it */
+static void down_until_rest(unsigned int n)
+{
+	routes_beside(n);
+	zebra_settle();
+	work = 0;
+	first_bridge_is_down();
+	zebra_settle();
+}
+
+static void down_told_again(unsigned int n)
+{
+	routes_beside(n);
+	first_bridge_is_down();
+	zebra_settle();
+	work = 0;
+	first_bridge_is_down();
 }
 
 /* The work of the event with n tenants, in a child of its own; UINT_MAX: it failed */
@@ -320,23 +376,30 @@ static void routes_decided(void)
 	while (zrouter.mq->size);
 }
 
-static struct route_node *kernel_route(unsigned int i, bool comes)
+/* A route in the table, that the VRF has or that is nobody's own and the default VRF has it */
+static struct route_node *route_told(int type, vrf_id_t vrf_id, uint32_t table_id, bool comes)
 {
 	struct nexthop nh = { .type = NEXTHOP_TYPE_BLACKHOLE,
 			      .bh_type = BLACKHOLE_NULL,
-			      .vrf_id = VRF_OF(i) };
+			      .vrf_id = vrf_id };
+	struct route_table *table;
 	struct prefix p;
 
 	assert(str2prefix("192.0.2.0/24", &p));
 	if (comes)
-		rib_add(AFI_IP, SAFI_UNICAST, VRF_OF(i), ZEBRA_ROUTE_KERNEL, 0, 0, &p, NULL, &nh,
-			0, VRF_OF(i), 0, 0, 0, 0, false, false);
+		rib_add(AFI_IP, SAFI_UNICAST, vrf_id, type, 0, 0, &p, NULL, &nh, 0, table_id, 0, 0,
+			0, 0, false, false);
 	else
-		rib_delete(AFI_IP, SAFI_UNICAST, VRF_OF(i), ZEBRA_ROUTE_KERNEL, 0, 0, &p, NULL,
-			   &nh, 0, VRF_OF(i), 0, 0, false);
+		rib_delete(AFI_IP, SAFI_UNICAST, vrf_id, type, 0, 0, &p, NULL, &nh, 0, table_id, 0,
+			   0, false);
 	routes_decided();
-	return route_node_lookup(zebra_router_find_table(NULL, VRF_OF(i), AFI_IP, SAFI_UNICAST),
-				 &p);
+	table = zebra_router_find_table(NULL, table_id, AFI_IP, SAFI_UNICAST);
+	return table ? route_node_lookup(table, &p) : NULL;
+}
+
+static struct route_node *kernel_route(unsigned int i, bool comes)
+{
+	return route_told(ZEBRA_ROUTE_KERNEL, VRF_OF(i), VRF_OF(i), comes);
 }
 
 /* The routes of the node that wait to be decided again */
@@ -351,6 +414,64 @@ static unsigned int looked_at(struct route_node *rn)
 }
 
 /* A kernel's route is decided again at a device's message, whosever table it is in */
+/* The kernel has a route of tenant i over its bridge */
+static void route_over_bridge(unsigned int i)
+{
+	struct nexthop nh = { .type = NEXTHOP_TYPE_IFINDEX,
+			      .ifindex = BR_OF(i),
+			      .vrf_id = VRF_OF(i) };
+	struct prefix p;
+
+	assert(str2prefix("198.51.100.0/24", &p));
+	rib_add(AFI_IP, SAFI_UNICAST, VRF_OF(i), ZEBRA_ROUTE_KERNEL, 0, 0, &p, NULL, &nh, 0,
+		VRF_OF(i), 0, 0, 0, 0, false, false);
+	routes_decided();
+}
+
+/* Beside many others, with a walk over all of them that says what the looks miss */
+static void routes_lost(void)
+{
+	const unsigned int n = 100;
+	struct rib_lost_check before, after;
+	char got[64];
+
+	tenants(n);
+	dplane_set_in_queue_limit(UINT32_MAX, true);
+	for (unsigned int i = 1; i <= n; i++)
+		route_over_bridge(i);
+	rib_lost_check_set(true);
+	check("lost: every route is on the list of its group", rib_lists_wrong() ? "no" : "yes",
+	      "yes");
+
+	before = rib_lost_check_get();
+	first_bridge_is_down();
+	after = rib_lost_check_get();
+	snprintfrr(got, sizeof(got), "%" PRIu64 " looked at, %" PRIu64 " missed",
+		   after.nodes - before.nodes, after.missed);
+	check("lost: a device goes down, and its one route of a hundred is looked at", got,
+	      "1 looked at, 0 missed");
+	routes_decided();
+	check("lost: the lists after that", rib_lists_wrong() ? "wrong" : "right", "right");
+
+	before = rib_lost_check_get();
+	first_bridge_is_down();
+	after = rib_lost_check_get();
+	snprintfrr(got, sizeof(got), "%" PRIu64 " looked at, %" PRIu64 " missed",
+		   after.nodes - before.nodes, after.missed);
+	check("lost: it says so again, and no route is over it any more", got,
+	      "0 looked at, 0 missed");
+
+	/* the bridge of the second tenant is up, its route stays */
+	before = rib_lost_check_get();
+	for (unsigned int i = 0; i < 3; i++)
+		rib_look_for_lost(zif_of(BR_OF(2))->ifp, RIB_UPDATE_INTERFACE_DOWN);
+	after = rib_lost_check_get();
+	snprintfrr(got, sizeof(got), "%" PRIu64 " looked at, %lu wrong",
+		   after.nodes - before.nodes, rib_lists_wrong());
+	check("lost: three looks see a route that stays three times and leave no mark", got,
+	      "3 looked at, 0 wrong");
+}
+
 static void routes_found(void)
 {
 	struct route_node *first, *third;
@@ -366,11 +487,9 @@ static void routes_found(void)
 	assert(!looked_at(first) && !looked_at(third));
 	route_unlock_node(first);
 	kernel_route(1, false);
-	/* the third one's table goes with a route in it */
 	route_unlock_node(third);
-	svi_says(3, false);
-	vrf_says("v3", VRF_OF(3), true);
-	routes_decided();
+	kernel_route(3, false);
+	routes_count = true;
 	work = 0;
 	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
 	check("routes: no table without a route is walked", work ? "some" : "none", "none");
@@ -378,6 +497,85 @@ static void routes_found(void)
 	assert(first && !looked_at(first));
 	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
 	check("routes: one that is back is looked at", looked_at(first) == 1 ? "yes" : "no", "yes");
+}
+
+/*
+ * Tenant 1 has a route and its VRF goes: is the table kept, has it the route, does
+ * that answer the default VRF for a next hop, and is it looked at for a device
+ */
+static void vrf_ends(int type, char *buf, size_t size)
+{
+	struct in_addr hop = { .s_addr = htonl(0xc0000201) }; /* 192.0.2.1 */
+	union g_addr gate = { .ipv4 = hop };
+	struct route_node *rn, *found = NULL;
+	const struct route_entry *answer;
+
+	rn = route_told(type, VRF_OF(1), VRF_OF(1), true);
+	assert(rn && rn->info);
+	route_unlock_node(rn);
+	svi_says(1, false);
+	vrf_says("v1", VRF_OF(1), true);
+	routes_decided();
+
+	rn = NULL;
+	if (zebra_router_find_table(NULL, VRF_OF(1), AFI_IP, SAFI_UNICAST)) {
+		struct prefix p;
+
+		assert(str2prefix("192.0.2.0/24", &p));
+		rn = route_node_lookup(zebra_router_find_table(NULL, VRF_OF(1), AFI_IP,
+							       SAFI_UNICAST),
+				       &p);
+	}
+	answer = rib_match(AFI_IP, SAFI_UNICAST, VRF_DEFAULT, &gate, &found);
+	routes_count = true;
+	work = 0;
+	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+	snprintfrr(buf, size, "table %s, route %s, next hop %s, %s",
+		   zebra_vrf_lookup_table_with_table_id(AFI_IP, SAFI_UNICAST, VRF_DEFAULT,
+							VRF_OF(1))
+			   ? "of the default VRF"
+			   : "gone",
+		   rn && rn->info ? "there" : "gone", answer ? "answered" : "not answered",
+		   work ? "walked" : "not walked");
+	if (rn)
+		route_unlock_node(rn);
+}
+
+/* The kernel keeps its own route in the table when the VRF's device goes, so zebra does */
+static void kernel_route_vrf_ends(void)
+{
+	char got[128];
+
+	tenants(1);
+	vrf_ends(ZEBRA_ROUTE_KERNEL, got, sizeof(got));
+	check("VRF ends: the kernel's route stays in the table", got,
+	      "table of the default VRF, route there, next hop not answered, walked");
+	route_told(ZEBRA_ROUTE_KERNEL, VRF_DEFAULT, VRF_OF(1), false);
+	work = 0;
+	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
+	check("VRF ends: the table is not walked once the kernel's route is gone",
+	      work ? "walked" : "not walked", "not walked");
+}
+
+static void static_route_vrf_ends(void)
+{
+	char got[128];
+
+	tenants(1);
+	vrf_ends(ZEBRA_ROUTE_STATIC, got, sizeof(got));
+	check("VRF ends: a static route goes with it", got,
+	      "table gone, route gone, next hop not answered, not walked");
+}
+
+/* No bgpd is connected, as while one restarts and zebra keeps its routes */
+static void bgp_route_vrf_ends(void)
+{
+	char got[128];
+
+	tenants(1);
+	vrf_ends(ZEBRA_ROUTE_BGP, got, sizeof(got));
+	check("VRF ends: a route of a bgpd that is away goes with it", got,
+	      "table gone, route gone, next hop not answered, not walked");
 }
 
 static const char *port_of(ifindex_t port)
@@ -569,7 +767,15 @@ int main(int argc, char **argv)
 	check_work("the end of a device", device_forgotten);
 	check_work("the segments, of which there are none", segments_asked);
 	check_work("the messages about the devices of one tenant", one_message);
+	check_work("a device goes down that no route is over", down_beside_routes);
+	check_work("a device goes down that no route is over, until zebra is at rest",
+		   down_until_rest);
+	check_work("a device that is down says so again", down_told_again);
 	in_child("routes: the case ran to its end", routes_found);
+	in_child("lost: the case ran to its end", routes_lost);
+	in_child("VRF ends: the kernel's case ran to its end", kernel_route_vrf_ends);
+	in_child("VRF ends: the static case ran to its end", static_route_vrf_ends);
+	in_child("VRF ends: the BGP case ran to its end", bgp_route_vrf_ends);
 	in_child("ports: the case ran to its end", ports_found);
 	in_child("links: the case ran to its end", links_found);
 	in_child("bonds: the case ran to its end", bonds_found);

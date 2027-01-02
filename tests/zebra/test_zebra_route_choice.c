@@ -2306,8 +2306,8 @@ static void pair(const struct shape *asked, const struct shape *other, size_t fi
 	second = entry_of(other, B);
 	re_list_add_head(&dest->routes, first);
 	re_list_add_tail(&dest->routes, second);
-	rib_table_entry_comes(rn);
-	rib_table_entry_comes(rn);
+	rib_table_entry_comes(rn, first);
+	rib_table_entry_comes(rn, second);
 	while (kernel.first != kernel.end) {
 		kernel_takes();
 		zebra_hears();
@@ -2359,6 +2359,12 @@ static void pair(const struct shape *asked, const struct shape *other, size_t fi
 	while ((dest = rib_dest_from_rnode(rn)) && (re = re_list_first(&dest->routes)))
 		rib_unlink(rn, re);
 	assert(rest());
+	/* the next pair makes one of its own, none may be left on the list of a group */
+	if (rn->info) {
+		zebra_node_info_cleanup(rn);
+		rn->info = NULL;
+		route_unlock_node(rn);
+	}
 	route_unlock_node(rn);
 }
 
@@ -3686,6 +3692,7 @@ int main(int argc, char **argv)
 	start_devices();
 	kernel_says(DPLANE_OP_INTF_INSTALL, "red", RED, ZEBRA_IF_VRF, RED, DEVICE_UP);
 	assert(rest());
+	rib_lost_check_set(true);
 
 	for (mode = 0; mode < array_size(modes); mode++) {
 		look_at(&modes[mode]);
@@ -3719,6 +3726,9 @@ int main(int argc, char **argv)
 	tenant_orders();
 	orders_with_leftovers();
 	tenant_orders();
+	says("over all of this", "what a walk over all routes finds is found from the device",
+	     rib_lost_check_get().looks && !rib_lost_check_get().missed);
+	says("over all of this", "each route is on the list of its group", !rib_lists_wrong());
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);

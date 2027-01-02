@@ -353,7 +353,10 @@ static void beside_an_address(const struct family *f)
 /* zebra goes through the tables since a device went down, or lost its last IPv4 address */
 static void walk(enum rib_update_event event)
 {
-	rib_update_handle_vrf_all(event, ZEBRA_ROUTE_KERNEL);
+	if (event == RIB_UPDATE_KERNEL)
+		rib_update_handle_vrf_all(event, ZEBRA_ROUTE_KERNEL);
+	else
+		rib_look_for_lost(ifp, event);
 	settle();
 }
 
@@ -365,7 +368,8 @@ static void dropped_in_silence(const struct family *f)
 	address(f, false, true);
 	kernel_route(f, LOW, true);
 	kernel_route(f, HIGH, true);
-	walk(RIB_UPDATE_INTERFACE_DOWN);
+	rib_look_for_lost(another, RIB_UPDATE_INTERFACE_DOWN);
+	settle();
 	check(f->name, "the kernel's stay when another device goes down",
 	      connected_routes(f) == (BIT(LOW) | BIT(HIGH)));
 	UNSET_FLAG(ifp->flags, IFF_UP);
@@ -407,7 +411,6 @@ static void without_a_carrier(const struct family *f)
 
 	UNSET_FLAG(ifp->flags, IFF_RUNNING);
 	walk(RIB_UPDATE_INTERFACE_DOWN);
-	walk(RIB_UPDATE_KERNEL);
 	check(f->name, "the kernel's stays without being gone by when the carrier is lost",
 	      connected_routes(f) == BIT(LOW) && !goes_by(f));
 	SET_FLAG(ifp->flags, IFF_RUNNING);
@@ -818,14 +821,14 @@ static void dropped_while_it_waits(const struct family *f)
 	SET_FLAG(ifp->flags, IFF_UP);
 	route_told(f, ETH0, false);
 	UNSET_FLAG(ifp->flags, IFF_UP);
-	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	rib_look_for_lost(ifp, RIB_UPDATE_INTERFACE_DOWN);
 	SET_FLAG(ifp->flags, IFF_UP);
 	settle();
 	check_routes(f, "it goes also when the device is up again by its turn", "");
 
 	route_told(f, ETH0, false);
 	UNSET_FLAG(ifp->flags, IFF_UP);
-	rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	rib_look_for_lost(ifp, RIB_UPDATE_INTERFACE_DOWN);
 	SET_FLAG(ifp->flags, IFF_UP);
 	route_told(f, ETH0, false);
 	settle();
@@ -850,7 +853,7 @@ static void dropped_while_it_waits(const struct family *f)
 
 	route_told(f, ETH0, false);
 	address(f, false, false);
-	rib_update_handle_vrf_all(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
+	rib_look_for_lost(ifp, RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED);
 	settle();
 	check_routes(f,
 		     ipv4 ? "a route that waits goes with the last address"
@@ -935,7 +938,8 @@ static void quiet_goes(const struct family *f)
 /* The loss reaches zebra, or is over. An address does not come back. */
 static void lose(const struct family *f, const struct row *row, enum loss loss, bool over)
 {
-	struct interface *of = loss == DEVICE || loss == CARRIER ? ifp : another;
+	struct interface *of = loss == DEVICE || loss == CARRIER || loss == LAST_IPV4 ? ifp
+										      : another;
 	uint64_t flags = loss == CARRIER ? IFF_RUNNING | IFF_LOWER_UP : IFF_UP;
 
 	if (loss == LAST_IPV4 || loss == ANOTHERS_LAST_IPV4) {
@@ -944,14 +948,13 @@ static void lose(const struct family *f, const struct row *row, enum loss loss, 
 		if (loss == LAST_IPV4 && row->quiet && f->af == AF_INET)
 			quiet_goes(f);
 		elsewhere(loss == LAST_IPV4 ? ifp : another, false);
-		rib_update_handle_vrf_all(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED,
-					  ZEBRA_ROUTE_ALL);
+		rib_look_for_lost(of, RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED);
 	} else if (over) {
 		SET_FLAG(of->flags, flags);
 		rib_update_handle_vrf_all(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_KERNEL);
 	} else {
 		UNSET_FLAG(of->flags, flags);
-		rib_update_handle_vrf_all(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+		rib_look_for_lost(of, RIB_UPDATE_INTERFACE_DOWN);
 		rib_update(RIB_UPDATE_KERNEL, ZEBRA_ROUTE_ALL);
 	}
 }
@@ -1218,6 +1221,7 @@ int main(int argc, char **argv)
 	dplane_set_in_queue_limit(UINT32_MAX, true);
 	zrouter.ribq->spec.hold = 0;
 
+	rib_lost_check_set(true);
 	ifp = if_get_by_name("eth0", VRF_DEFAULT, VRF_DEFAULT_NAME);
 	if_set_index(ifp, IFINDEX);
 	ifp->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
@@ -1228,6 +1232,8 @@ int main(int argc, char **argv)
 	SET_FLAG(another->status, ZEBRA_INTERFACE_ACTIVE);
 
 	for (size_t i = 0; i < array_size(families); i++) {
+		const char *name = families[i].name;
+
 		two_kernel_routes(&families[i]);
 		beside_an_address(&families[i]);
 		dropped_in_silence(&families[i]);
@@ -1242,6 +1248,9 @@ int main(int argc, char **argv)
 		every_loss(&families[i]);
 		if (families[i].af == AF_INET)
 			losses_in_a_row(&families[i]);
+		check(name, "what a walk over all routes finds is found from the device",
+		      rib_lost_check_get().looks && !rib_lost_check_get().missed);
+		check(name, "each route is on the list of its group", !rib_lists_wrong());
 	}
 
 	printf("end.\n");

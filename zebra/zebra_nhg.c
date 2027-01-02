@@ -47,10 +47,173 @@ DEFINE_MTYPE_STATIC(ZEBRA, NHG_CTX, "Nexthop Group Context");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_FIB_MEMBERS, "Nexthop Group Members Sent");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_WALK_DEVICE, "Nexthop Group Walk Device");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_KEPT, "Nexthop Group Members Kept");
+DEFINE_MTYPE_STATIC(ZEBRA, NHG_DEVICE, "Nexthop Group Device");
+DEFINE_MTYPE_STATIC(ZEBRA, NHG_OVER, "Nexthop Group Devices of an Entry");
 
 DECLARE_DLIST(nhg_keepers, struct nhg_hash_entry, keepers_item);
 /* the entries with kept members */
 static struct nhg_keepers_head nhg_keepers = INIT_DLIST(nhg_keepers);
+
+DECLARE_DLIST(nhg_lost, struct nhg_hash_entry, lost_item);
+static struct nhg_lost_head nhg_lost = INIT_DLIST(nhg_lost);
+
+/*
+ * Which entries name a device, by its index alone: zebra may not know the device yet,
+ * or not any more, and what the kernel told of a route holds all the same.
+ */
+PREDECL_DLIST(nhg_overs);
+PREDECL_HASH(nhg_devices);
+
+struct nhg_device {
+	struct nhg_devices_item item;
+	ifindex_t ifindex;
+	struct nhg_overs_head overs;
+};
+
+struct nhg_over {
+	struct nhg_overs_item item;
+	struct nhg_device *device;
+	struct nhg_hash_entry *nhe;
+};
+
+static int nhg_device_cmp(const struct nhg_device *a, const struct nhg_device *b)
+{
+	return numcmp(a->ifindex, b->ifindex);
+}
+
+static uint32_t nhg_device_hash(const struct nhg_device *device)
+{
+	return jhash_1word(device->ifindex, 0);
+}
+
+DECLARE_DLIST(nhg_overs, struct nhg_over, item);
+DECLARE_HASH(nhg_devices, struct nhg_device, item, nhg_device_cmp, nhg_device_hash);
+static struct nhg_devices_head nhg_devices = INIT_HASH(nhg_devices);
+
+static bool nhg_is_over(const struct nhg_hash_entry *nhe, ifindex_t ifindex)
+{
+	for (uint32_t i = 0; i < nhe->over_count; i++)
+		if (nhe->over[i].device->ifindex == ifindex)
+			return true;
+	return false;
+}
+
+/* The nexthops of an entry that is in the hash are given to it, nhg_over_leave() takes them */
+static void nhg_over_join(struct nhg_hash_entry *nhe)
+{
+	const struct nexthop *nexthop;
+	struct nhg_over *over;
+	uint32_t count = 0;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nexthop))
+		count += !!nexthop->ifindex;
+	if (!count)
+		return;
+	nhe->over = XCALLOC(MTYPE_NHG_OVER, count * sizeof(*nhe->over));
+	for (ALL_NEXTHOPS(nhe->nhg, nexthop)) {
+		struct nhg_device ref = { .ifindex = nexthop->ifindex };
+
+		if (!nexthop->ifindex || nhg_is_over(nhe, nexthop->ifindex))
+			continue;
+		over = &nhe->over[nhe->over_count++];
+		over->nhe = nhe;
+		over->device = nhg_devices_find(&nhg_devices, &ref);
+		if (!over->device) {
+			over->device = XCALLOC(MTYPE_NHG_DEVICE, sizeof(*over->device));
+			over->device->ifindex = ref.ifindex;
+			nhg_overs_init(&over->device->overs);
+			nhg_devices_add(&nhg_devices, over->device);
+		}
+		nhg_overs_add_tail(&over->device->overs, over);
+	}
+}
+
+static void nhg_over_leave(struct nhg_hash_entry *nhe)
+{
+	struct nhg_device *device;
+
+	for (uint32_t i = 0; i < nhe->over_count; i++) {
+		device = nhe->over[i].device;
+		nhg_overs_del(&device->overs, &nhe->over[i]);
+		if (nhg_overs_count(&device->overs))
+			continue;
+		nhg_devices_del(&nhg_devices, device);
+		nhg_overs_fini(&device->overs);
+		XFREE(MTYPE_NHG_DEVICE, device);
+	}
+	nhe->over_count = 0;
+	XFREE(MTYPE_NHG_OVER, nhe->over);
+}
+
+bool zebra_nhg_over_is_right(const struct nhg_hash_entry *nhe)
+{
+	const struct nexthop *nexthop;
+	bool named;
+
+	for (ALL_NEXTHOPS(nhe->nhg, nexthop))
+		if (nexthop->ifindex && !nhg_is_over(nhe, nexthop->ifindex))
+			return false;
+	for (uint32_t i = 0; i < nhe->over_count; i++) {
+		named = false;
+		for (ALL_NEXTHOPS(nhe->nhg, nexthop))
+			named = named || nexthop->ifindex == nhe->over[i].device->ifindex;
+		if (!named || nhe->over[i].nhe != nhe)
+			return false;
+	}
+	return true;
+}
+
+static void nhg_lost_wants_look(struct nhg_hash_entry *nhe)
+{
+	if (!nhg_lost_anywhere(nhe))
+		nhg_lost_add_tail(&nhg_lost, nhe);
+}
+
+/* The kernel dropped what it has under the entry, and the routes by it */
+static void nhg_lost_now(struct nhg_hash_entry *nhe)
+{
+	nhe->fib.lost_at = zebra_router_get_next_sequence();
+	nhg_lost_wants_look(nhe);
+}
+
+/* The entry ends: nobody is told of it any more. */
+static void nhg_concerns_nobody(struct nhg_hash_entry *nhe)
+{
+	assert(!nhg_entries_first(&nhe->entries));
+	nhg_over_leave(nhe);
+	if (nhg_lost_anywhere(nhe))
+		nhg_lost_del(&nhg_lost, nhe);
+	while (nhg_prefixes_pop(&nhe->prefixes))
+		;
+}
+
+/* nhe, and the entries that are resolved to it: what the kernel has of them is nhe's */
+static void nhg_tell_resolved(struct nhg_hash_entry *nhe,
+			      void (*tell)(struct nhg_hash_entry *nhe, void *arg), void *arg)
+{
+	struct nhg_connected *dep;
+
+	tell(nhe, arg);
+	frr_each (nhg_connected_tree, &nhe->nhg_dependents, dep)
+		if (CHECK_FLAG(dep->nhe->flags, NEXTHOP_GROUP_RECURSIVE) &&
+		    zebra_nhg_resolve(dep->nhe) == zebra_nhg_resolve(nhe))
+			nhg_tell_resolved(dep->nhe, tell, arg);
+}
+
+void zebra_nhg_concerned(ifindex_t ifindex, bool lost,
+			 void (*tell)(struct nhg_hash_entry *nhe, void *arg), void *arg)
+{
+	const struct nhg_device ref = { .ifindex = ifindex };
+	struct nhg_device *device = nhg_devices_find(&nhg_devices, &ref);
+	struct nhg_hash_entry *nhe;
+	struct nhg_over *over;
+
+	if (device)
+		frr_each (nhg_overs, &device->overs, over)
+			tell(over->nhe, arg);
+	while (lost && (nhe = nhg_lost_pop(&nhg_lost)))
+		nhg_tell_resolved(nhe, tell, arg);
+}
 
 static struct nhg_kept *nhg_kept_take(struct nhg_hash_entry *nhe)
 {
@@ -502,6 +665,8 @@ struct nhg_hash_entry *zebra_nhg_alloc(void)
 	struct nhg_hash_entry *nhe;
 
 	nhe = XCALLOC(MTYPE_NHG, sizeof(struct nhg_hash_entry));
+	nhg_entries_init(&nhe->entries);
+	nhg_prefixes_init(&nhe->prefixes);
 
 	return nhe;
 }
@@ -604,6 +769,7 @@ static void *zebra_nhg_hash_alloc(void *arg)
 	/* Mark duplicate nexthops in a group at creation time. */
 	nexthop_group_mark_duplicates(&(nhe->nhg));
 	nhg_device_join(nhe);
+	nhg_over_join(nhe);
 
 	return nhe;
 }
@@ -1420,6 +1586,7 @@ static void zebra_nhg_release_all_deps(struct nhg_hash_entry *nhe)
 	zebra_nhg_depends_release(nhe);
 	zebra_nhg_dependents_release(nhe);
 	nhg_device_leave(nhe);
+	nhg_concerns_nobody(nhe);
 }
 
 static void zebra_nhg_release(struct nhg_hash_entry *nhe)
@@ -1544,6 +1711,7 @@ static void nhg_exchange(struct nhg_hash_entry *nhe, const struct nexthop_group 
 		hash_release(zrouter.nhgs, nhe);
 	nhg_named_leave(nhe);
 	nhg_device_leave(nhe);
+	nhg_over_leave(nhe);
 
 	nexthops_free(nhe->nhg.nexthop);
 	nhe->nhg.nexthop = NULL;
@@ -1575,6 +1743,7 @@ static void nhg_exchange(struct nhg_hash_entry *nhe, const struct nexthop_group 
 	nhg_connected_tree_free(&had);
 
 	nhg_device_join(nhe);
+	nhg_over_join(nhe);
 	if (CHECK_FLAG(nhe->nhg.nexthop->flags, NEXTHOP_FLAG_EVPN_NAMED))
 		nhg_named_add(&nhg_named, nhe);
 }
@@ -2147,6 +2316,7 @@ void zebra_nhg_hash_free(void *p)
 	nhg_kept_free(&kept);
 
 	nhg_named_leave(nhe);
+	nhg_concerns_nobody(nhe);
 	nexthops_free(nhe->nhg.nexthop);
 
 	XFREE(MTYPE_NHG, nhe);
@@ -4281,7 +4451,7 @@ static void nhg_fib_all_lost(struct nhg_hash_entry *nhe)
 static void nhg_fib_gone(struct nhg_hash_entry *nhe)
 {
 	nhg_fib_holds(&nhe->fib, nhg_any);
-	nhe->fib.lost_at = zebra_router_get_next_sequence();
+	nhg_lost_now(nhe);
 	if (nhe->kept)
 		nhg_kept_lose(nhe, NULL);
 	/* the kernel dropped the routes by it too, and says nothing of them */
@@ -4445,7 +4615,7 @@ static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fi
 		if (event == NHG_FIB_ACCEPTED && state.queued)
 			nhg_fib_taken(&nhe->fib, members, count);
 	} else if (event == NHG_FIB_LOST && !nhg_fib_is_there(nhe)) {
-		nhe->fib.lost_at = zebra_router_get_next_sequence();
+		nhg_lost_now(nhe);
 	}
 
 	action = nhg_fib_step(&state, event, usable, named);
@@ -5043,29 +5213,42 @@ static struct nhg_hash_entry *nhg_of_request(uint32_t id, uint64_t seq)
 	return nhe && nhe->numbered_at < seq ? nhe : NULL;
 }
 
-bool zebra_nhg_route_begins(uint32_t id, uint64_t seq)
+void zebra_nhg_prefix_goes_by(struct rib_dest_t_ *dest, uint32_t id, uint64_t seq)
 {
+	struct nhg_hash_entry *before = nhg_of_request(dest->kernel_nhe_id, dest->kernel_seq);
 	struct nhg_hash_entry *nhe = nhg_of_request(id, seq);
+	const bool held = dest->kernel_nhe_held;
 
-	if (!nhe)
-		return false;
-	nhg_forwards(nhe, true);
-	/* the kernel's route goes with the object, without one the entry stays for it */
-	if (zrouter.zav.supports_nhgs && zebra_nhg_kernel_nexthops_enabled())
-		return false;
-	zebra_nhg_increment_ref(nhe);
-	return true;
-}
+	if (before)
+		nhg_prefixes_del(&before->prefixes, dest);
+	dest->kernel_nhe_held = false;
+	if (nhe) {
+		nhg_prefixes_add_tail(&nhe->prefixes, dest);
+		nhg_forwards(nhe, true);
+		/* the kernel's route goes with the object, without one the entry stays for it */
+		if (!zrouter.zav.supports_nhgs || !zebra_nhg_kernel_nexthops_enabled()) {
+			zebra_nhg_increment_ref(nhe);
+			dest->kernel_nhe_held = true;
+		}
+	}
+	dest->kernel_nhe_id = id;
+	dest->kernel_seq = seq;
 
-void zebra_nhg_route_ends(uint32_t id, uint64_t seq, bool held)
-{
-	struct nhg_hash_entry *nhe = nhg_of_request(id, seq);
+	/*
+	 * The answer comes after the kernel dropped what it took. Whoever looked for the
+	 * routes of the group then did not find this one, so that is done once more.
+	 */
+	if (nhe && zebra_nhg_lost_since(nhe, seq)) {
+		nhg_lost_wants_look(nhe);
+		rib_update(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+	}
 
-	if (!nhe)
+	/* last, so that nothing ends which both have */
+	if (!before)
 		return;
-	nhg_forwards(nhe, false);
+	nhg_forwards(before, false);
 	if (held)
-		zebra_nhg_decrement_ref(nhe);
+		zebra_nhg_decrement_ref(before);
 }
 
 void zebra_nhg_route_kept(uint32_t id)

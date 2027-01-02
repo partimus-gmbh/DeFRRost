@@ -1742,7 +1742,7 @@ tests_zebra_test_zebra_device_walks_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_device_walks_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
 	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
 	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_rib_queue_evpn_look \
-	-Wl,--wrap=_rb_next -Wl,--wrap=zevpn_dev_walk \
+	-Wl,--wrap=_rb_next -Wl,--wrap=srcdest_route_next -Wl,--wrap=zevpn_dev_walk \
 	-Wl,--wrap=dplane_ctx_tc_qdisc_notify_get_type \
 	-Wl,--wrap=dplane_ctx_tc_qdisc_notify_get_ifindex \
 	-Wl,--wrap=dplane_ctx_tc_qdisc_notify_get_kind

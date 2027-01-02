@@ -164,6 +164,8 @@ for case in (
     "entries that stay, IPv6, no objects: who asks anew has an answer",
     "entries that stay, IPv6, no objects: it comes to an end",
     *STAYS,
+    "over all of this: what a walk over all routes finds is found from the device",
+    "over all of this: each route is on the list of its group",
 ):
     TestZebraRouteChoice.okfail(case)
 

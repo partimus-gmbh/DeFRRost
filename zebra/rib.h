@@ -110,6 +110,12 @@ struct route_entry {
 	 * provided by the owner of the route
 	 */
 	struct nhg_hash_entry *nhe;
+	/*
+	 * The node whose list the entry is in, NULL: it is in no table. With one it is on
+	 * the list of nhe too: rib_link(), rib_unlink() and route_entry_update_nhe().
+	 */
+	struct route_node *rn;
+	struct nhg_entries_item nhe_item;
 
 	struct nhg_hash_entry *nhe_received;
 
@@ -307,10 +313,13 @@ typedef struct rib_dest_t_ {
 	uint64_t kernel_seq;	/* the request for that */
 	bool kernel_source;	/* that may lead to a gateway, said its owner */
 	bool kernel_nhe_held;	/* with a reference on the group */
+	struct nhg_prefixes_item kernel_nhe_item; /* on the list of that group */
 } rib_dest_t;
 
 DECLARE_LIST(rnh_list, struct rnh, rnh_list_item);
 DECLARE_LIST(re_list, struct route_entry, next);
+DECLARE_DLIST(nhg_entries, struct route_entry, nhe_item);
+DECLARE_DLIST(nhg_prefixes, struct rib_dest_t_, kernel_nhe_item);
 
 /* That it is in sub-queue x. One of MQ_BIT_MASK: in any */
 #define RIB_ROUTE_QUEUED(x) (1 << (x))
@@ -327,6 +336,9 @@ DECLARE_LIST(re_list, struct route_entry, next);
 #define RIB_DEST_UPDATE_FPM    (1 << (ZEBRA_MAX_QINDEX + 2))
 
 #define RIB_DEST_UPDATE_LSPS   (1 << (ZEBRA_MAX_QINDEX + 3))
+
+/* rib_look_for_lost() has the prefix among those it is about to work on. */
+#define RIB_DEST_LOOKED_AT (1 << (ZEBRA_MAX_QINDEX + 4))
 
 /*
  * Macro to iterate over each route for a destination (prefix).
@@ -495,7 +507,22 @@ extern struct route_entry *rib_match(afi_t afi, safi_t safi, vrf_id_t vrf_id,
 				     const union g_addr *addr, struct route_node **rn_out);
 
 extern void rib_update(enum rib_update_event event, int type);
-extern void rib_update_ipv4_lost_now(uint64_t until);
+/*
+ * The kernel drops routes in silence: with the link of ifp (RIB_UPDATE_INTERFACE_DOWN),
+ * or its own ones with the last IPv4 address there (the event of that). Those that are
+ * concerned are looked at now, and no others. NULL: it dropped a group, and no device went.
+ */
+extern void rib_look_for_lost(const struct interface *ifp, enum rib_update_event event);
+
+/* For the tests: how much was looked at. on: a walk over all routes says what each look misses. */
+struct rib_lost_check {
+	bool on;
+	uint64_t looks, nodes, missed;
+};
+extern void rib_lost_check_set(bool on);
+extern struct rib_lost_check rib_lost_check_get(void);
+/* The entries and prefixes that are on a wrong list or on none */
+extern unsigned long rib_lists_wrong(void);
 extern void rib_update_table(struct route_table *table,
 			     enum rib_update_event event, int rtype);
 extern void rib_sweep_route(struct event *t);
@@ -664,8 +691,11 @@ extern struct route_table *rib_table_ipv6;
 
 extern uint32_t zebra_rib_meta_queue_size(void);
 
-/* A route entry was added to the node: its table has one more. rib_unlink() takes it off again. */
-extern void rib_table_entry_comes(const struct route_node *rn);
+/*
+ * The route entry was added to the node: its table has one more, and the group it goes
+ * by. rib_unlink() takes it off again.
+ */
+extern void rib_table_entry_comes(struct route_node *rn, struct route_entry *re);
 extern void rib_unlink(struct route_node *rn, struct route_entry *re);
 extern int rib_gc_dest(struct route_node *rn);
 extern struct route_table *rib_tables_iter_next(rib_tables_iter_t *iter);
