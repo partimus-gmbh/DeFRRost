@@ -25,6 +25,7 @@
 #include "bgpd/bgp_table.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_mpath.h"
+#include "bgpd/bgp_path.h"
 #include "bgpd/bgp_nhc.h"
 #include "bgpd/bgp_ls_nlri.h"
 
@@ -240,6 +241,8 @@ static void run_case(const struct nhc_case *c)
 	path.lock = 1;
 	path.peer = c->nhc_kind == NHC_MADE_HERE ? &self : &conf;
 	path.net = dest;
+	bgp_dest_set_bgp_path_info(dest, &path);
+	bgp_dest_select(dest, &path);
 	if (c->nhc_kind == NHC_RECEIVED_MULTIPATH || c->nhc_kind == NHC_NONE_MULTIPATH) {
 		other_path.lock = 1;
 		other_path.peer = &other;
@@ -371,6 +374,8 @@ static void run_case(const struct nhc_case *c)
 	stream_free(subgroup.scratch);
 	dest->ls_nlri = NULL;
 	dest->mpath = NULL;
+	bgp_dest_select(dest, NULL);
+	bgp_dest_set_bgp_path_info(dest, NULL);
 	bgp_dest_unlock_node(dest);
 	bgp_table_finish(&table);
 }

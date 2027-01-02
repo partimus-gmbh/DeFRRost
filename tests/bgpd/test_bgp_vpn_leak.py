@@ -178,6 +178,8 @@ for case in [
     "the selection of an exported prefix, nothing changed",
     "the selection of an exported prefix, no export map",
     "the multipath of an exported prefix, two paths",
+    "the multipath of an exported prefix, a member waits",
+    "the multipath of an exported prefix, a member waits, the weights",
     "the multipath of an exported prefix, the bandwidth of a member",
     "the multipath of an exported prefix, a third path",
     "the multipath of an exported prefix, a member withdrawn",

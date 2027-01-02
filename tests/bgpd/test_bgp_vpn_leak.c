@@ -5974,6 +5974,7 @@ static void export_selection_multipath_case(void)
 	static const char *const addresses[] = { "192.0.2.9", "192.0.2.10", "192.0.2.11" };
 	struct peer *from[array_size(addresses)];
 	struct bgp_path_info *best, *member, *third;
+	struct attr attr, *had;
 	uint64_t version;
 	unsigned int i;
 
@@ -6001,6 +6002,36 @@ static void export_selection_multipath_case(void)
 		  3000);
 	probe_due("after it", "the bandwidth of the other's copy", copy_bandwidth(member), 2000);
 	probe_end_case("the multipath of an exported prefix", "two paths");
+
+	probe_call("the path not selected is touched and waits for the selection");
+	bgp_process(red, member->net, member, AFI_IP, SAFI_UNICAST);
+	probe_due("before it runs", "the path beside the selected one",
+		  bgp_path_info_mpath_first(best) == member, true);
+	probe_due("before it runs", "a third one", !!bgp_path_info_mpath_next(member), false);
+	bgp_path_info_set_flag(member->net, member, BGP_PATH_DAMPED);
+	probe_due("before it runs", "the path beside the selected one, suppressed now",
+		  bgp_path_info_mpath_first(best) == member, true);
+	bgp_path_info_unset_flag(member->net, member, BGP_PATH_DAMPED);
+	run_selections();
+	probe_due("after it", "the path beside the selected one",
+		  bgp_path_info_mpath_first(best) == member, true);
+	probe_end_case("the multipath of an exported prefix", "a member waits");
+
+	probe_call("the same while the selected path alone has next hop capabilities");
+	had = bgp_attr_intern(best->attr);
+	bgp_attr_dup_into(&attr, best->attr);
+	bgp_attr_set(&attr, BGP_ATTR_NHC);
+	bgp_path_attr_set(best->net, best, bgp_attr_intern(&attr), BGP_PATH_ATTR_SET_ROUTE);
+	red->lb_handling = BGP_LINK_BW_IGNORE_BW;
+	run_selections();
+	bgp_process(red, member->net, member, AFI_IP, SAFI_UNICAST);
+	probe_due("before it runs", "the weights by the next-next hops",
+		  bgp_path_info_mpath_chkwtd(red, best->net) == BGP_WECMP_BEHAVIOR_NNHN_COUNT,
+		  true);
+	red->lb_handling = BGP_LINK_BW_ECMP;
+	bgp_path_attr_set(best->net, best, had, BGP_PATH_ATTR_SET_ROUTE);
+	run_selections();
+	probe_end_case("the multipath of an exported prefix", "a member waits, the weights");
 
 	probe_call("the bandwidth of the path not selected from 2000 to 5000");
 	version = best->net->version;
