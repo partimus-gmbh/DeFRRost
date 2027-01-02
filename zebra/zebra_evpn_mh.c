@@ -2203,19 +2203,6 @@ static void zebra_evpn_mh_dup_addr_detect_on(void)
 	zebra_evpn_dad_applied_check();
 }
 
-/* On config of first local-ES turn off advertisement of STALE/DELAY/PROBE
- * neighbors
- */
-static void zebra_evpn_mh_advertise_reach_neigh_only(void)
-{
-	if (zmh_info->flags & ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY)
-		return;
-
-	zmh_info->flags |= ZEBRA_EVPN_MH_ADV_REACHABLE_NEIGH_ONLY;
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("evpn-mh: only REACHABLE neigh advertised");
-}
-
 /* currently there is no global config to turn on MH instead we use
  * the addition of the first local Ethernet Segment as the trigger to
  * init MH specific processing
@@ -2223,7 +2210,6 @@ static void zebra_evpn_mh_advertise_reach_neigh_only(void)
 static void zebra_evpn_mh_on_first_local_es(void)
 {
 	zebra_evpn_mh_dup_addr_detect_off();
-	zebra_evpn_mh_advertise_reach_neigh_only();
 }
 
 /* The configuration asks for bypass, or a member of the bond is in it: neither ends the other */

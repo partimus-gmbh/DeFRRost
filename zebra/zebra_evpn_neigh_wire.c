@@ -37,8 +37,6 @@ static struct {
 	bool over;
 	/* the time in which rows of an earlier zebra wait for a route */
 	bool start_over;
-	/* a segment is here or was: a host counts only while it answers */
-	bool answers_count;
 	uint8_t req_class;
 	struct event *turn;
 	/* the time turn is planned for */
@@ -203,6 +201,18 @@ static bool mac_is_here(struct zebra_evpn *zevpn, const struct ethaddr *mac)
 	struct zebra_mac *zmac = zebra_evpn_mac_lookup(zevpn, mac);
 
 	return zmac && zebra_evpn_mac_place(zmac).at == ZFDB_PLACE_PORT;
+}
+
+/*
+ * Whether a host with this MAC is at a segment of this node. All that asks how much
+ * a host has to say to be here asks this. The answer changes with the place of the
+ * MAC: zebra_evpn_process_neigh_on_local_mac_change() asks again then.
+ */
+static bool host_at_segment(struct zebra_evpn *zevpn, const struct ethaddr *mac)
+{
+	struct zebra_mac *zmac = zebra_evpn_mac_lookup(zevpn, mac);
+
+	return zmac && zebra_evpn_mac_is_es_local(zmac);
 }
 
 static void facts_l2(struct zneigh_facts *facts, struct zebra_evpn *zevpn, const struct ipaddr *ip,
@@ -512,6 +522,40 @@ static void news(struct zebra_evpn *zevpn, struct interface *ifp, const struct i
 	}
 }
 
+/* Kept for when the place of the host changes, see zneigh_host_active() */
+static void note_heard(struct zebra_evpn *zevpn, const struct ipaddr *ip,
+		       const struct zneigh_row *row)
+{
+	struct zebra_neigh *n = zebra_evpn_neigh_lookup(zevpn, ip);
+
+	if (n)
+		n->heard = *row;
+}
+
+bool zneigh_host_active(const struct zebra_neigh *n)
+{
+	static const struct ethaddr none;
+	const bool active = !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE);
+	const struct interface *svi = zebra_evpn_svi(n->zevpn);
+	struct zneigh_facts facts = {};
+
+	if (!svi || memcmp(&n->heard.mac, &n->emac, ETH_ALEN))
+		return active;
+	facts_l3(&facts, svi, &n->ip);
+	facts_l2(&facts, n->zevpn, &n->ip, &none, &none);
+	facts.at_segment = host_at_segment(n->zevpn, &n->emac);
+	switch (zneigh_news(&facts, &n->heard, NULL)) {
+	case ZNEIGH_NEWS_ANSWERED:
+		return true;
+	case ZNEIGH_NEWS_NOT_ACTIVE:
+		return false;
+	case ZNEIGH_NEWS_NONE:
+	case ZNEIGH_NEWS_GONE:
+		break;
+	}
+	return active;
+}
+
 void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const struct zneigh_row *row)
 {
 	static const struct ethaddr none;
@@ -544,7 +588,7 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		if (row->whose != ZNEIGH_NOBODYS)
 			zebra_evpn_adv_settle(zevpn);
 		facts_l2(&facts, zevpn, ip, &none, &row->mac);
-		facts.segments = zebra_evpn_mh_do_adv_reachable_neigh_only();
+		facts.at_segment = host_at_segment(zevpn, &row->mac);
 		/* the bridge tells of the host's MAC before the SVI hears the host */
 		if (row->whose == ZNEIGH_REMOTE && facts.kind == ZNEIGH_KIND_REMOTE &&
 		    memcmp(&row->mac, &facts.mac, ETH_ALEN))
@@ -553,7 +597,10 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 		obj = row->whose == ZNEIGH_SYNC || facts.said_here ? zneigh_table_find(table, &key)
 								   : NULL;
 		what = zneigh_news(&facts, row, obj);
+		/* before the news, which can ask for it, and for an entry that they make */
+		note_heard(zevpn, ip, row);
 		news(zevpn, ifp, ip, row, what);
+		note_heard(zevpn, ip, row);
 	}
 	/*
 	 * The news change what the tables have, and what they change is kicked by
@@ -561,36 +608,6 @@ void zneigh_row_heard(struct interface *ifp, const struct ipaddr *ip, const stru
 	 * with the one from before it would be sent for once more for nothing.
 	 */
 	zneigh_table_heard(table, &key, row, what == ZNEIGH_NEWS_NONE ? &facts : NULL);
-}
-
-static bool has_active_host(struct zebra_evpn *zevpn)
-{
-	struct zebra_neigh *n;
-
-	frr_each (zebra_neigh_db, zevpn->neigh_table, n)
-		if (CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL) &&
-		    !CHECK_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE))
-			return true;
-	return false;
-}
-
-static void read_active_hosts(struct zebra_evpn *zevpn, void *arg)
-{
-	const struct interface *svi = zebra_evpn_svi(zevpn);
-
-	if (svi && has_active_host(zevpn))
-		dplane_neigh_read_for_vlan(zebra_ns_get(), svi);
-}
-
-void zneigh_segment_here(void)
-{
-	const bool answers_count = zebra_evpn_mh_do_adv_reachable_neigh_only();
-
-	if (answers_count == rows.answers_count)
-		return;
-	rows.answers_count = answers_count;
-	if (answers_count)
-		zevpn_l2_walk(read_active_hosts, NULL);
 }
 
 void zneigh_svi_deleted(struct interface *svi)

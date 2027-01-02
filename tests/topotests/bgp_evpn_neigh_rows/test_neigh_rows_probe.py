@@ -5,7 +5,8 @@
 #
 
 """
-A host that the kernel asks again, on a leaf with an Ethernet segment.
+A host that the kernel asks again, on a leaf with an Ethernet segment. The host is
+at another port of the leaf.
 
 The topology and the configuration are those of bgp_evpn_irb_mh in its second
 mode, see test_neigh_rows_svi.py. h1 is behind leaf1 alone. An address of its
@@ -15,8 +16,8 @@ stays in each state for as long as the test looks.
 - While the kernel asks the host (NUD_PROBE), leaf2 keeps its route. The host
   was there a moment ago, and it is known soon whether it still is.
 - When the kernel has asked and nobody answered, leaf2 loses the route.
-- A row that is stale is not announced on such a leaf, and neither is one whose
-  host is asked without having answered since.
+- While the row is stale the host was only not asked for a while: no other leaf can
+  hear it, so leaf2 keeps the route then too.
 """
 
 import functools
@@ -118,18 +119,15 @@ def test_host_is_asked_again(family):
 
 @pytest.mark.parametrize("family", ADDRESSES)
 def test_stale_host_is_asked(family):
-    "It has not answered for a while: no route, until it does."
+    "It has not answered for a while, and is asked: its route stays all the time."
     tgen = get_topogen()
     ip = ADDRESSES[family]
     set_state(tgen, ip, "reachable")
     expect(check_remote, tgen, ip)
-    set_state(tgen, ip, "stale")
-    expect(check_not_remote, tgen, ip)
-    set_state(tgen, ip, "probe")
-    wrong = holds(check_not_remote, tgen, ip)
-    assert wrong is None, wrong
-    set_state(tgen, ip, "reachable")
-    expect(check_remote, tgen, ip)
+    for state in ("stale", "probe", "reachable"):
+        set_state(tgen, ip, state)
+        wrong = holds(check_remote, tgen, ip)
+        assert wrong is None, "%s: %s" % (state, wrong)
 
 
 @pytest.mark.parametrize("family", ADDRESSES)

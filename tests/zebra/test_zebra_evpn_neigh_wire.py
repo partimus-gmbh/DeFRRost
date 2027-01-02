@@ -42,10 +42,11 @@ def states_of_a_host(family, node, synchronized):
 
 
 for family in ("IPv4", "IPv6"):
-    states_of_a_host(family, "a node without one", False)
-    states_of_a_host(family, "a node with a segment", False)
+    states_of_a_host(family, "a MAC without a port", False)
+    states_of_a_host(family, "a port beside the segment", False)
+    states_of_a_host(family, "a port of the segment", False)
     TestZebraEvpnNeighWire.okfail("%s, the probe is for another MAC" % family)
-    states_of_a_host(family, "a node with a segment", True)
+    states_of_a_host(family, "a port of the segment", True)
     for case in [
         "a host of the segment",
         "its row is told as zebra wrote it",
@@ -159,7 +160,7 @@ for family in ("IPv4", "IPv6"):
         "the host with the static MAC answers",
         *(
             "%s, %s" % (node, case)
-            for node in ("a node with a segment", "a node without one")
+            for node in ("a port of the segment", "a port beside the segment")
             for case in [
                 *("a claim, message %u" % i for i in range(4)),
                 "the kernel is asked to probe",
@@ -251,9 +252,32 @@ for family in ("IPv4", "IPv6"):
         "a next hop on a single VXLAN device",
         "rows of a single VXLAN device for no next hop",
         "without a segment a host counts that has not answered for a while",
+        "without a segment, bgpd has it",
+        "the port has a segment, it learns its MACs anew, bgpd does not have it",
         "the first segment comes, it does not",
+        "the first segment comes, bgpd does not have it",
         "one that answers does",
-        "the next segment asks for no row",
+        "one that answers, bgpd has it",
+        "one at another port does",
+        "one at another port, bgpd has it",
+        "the last segment has gone, a host has not spoken for a while",
+        "the last segment has gone, bgpd has it",
+        "one at another port, all the time, bgpd has it",
+        "no row is read again",
+        "a silent host beside the segment, bgpd has it",
+        "it moves to the segment",
+        "it moves to the segment, bgpd does not have it",
+        "a host that answers moves with it, bgpd has it",
+        "it moves back",
+        "it moves back, bgpd has it",
+        "the other one moves back, bgpd has it",
+        "it answers at the segment, bgpd has it",
+        "the kernel gives it up, and its MAC moves, bgpd does not have it",
+        "a silent host, a peer of the segment has it",
+        "for the peer, bgpd has it",
+        "the peer speaks for it alone",
+        "the host answers here",
+        "it is silent again",
         "a host with a permanent row",
         "its row goes",
         "the row of RFC 5549 is not written for that",
