@@ -109,8 +109,6 @@ static void bgp_gr_awaited_give_up(struct bgp *bgp, afi_t afi, safi_t safi, bool
 
 bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 {
-	struct bgp *bgp = peer->bgp;
-
 	/*
 	 * The peer of an incoming connection, or the one a takeover leaves
 	 * behind: the configured neighbor is tracked. A start queued for the
@@ -123,9 +121,7 @@ bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev)
 	if (ev == BGP_PEER_NHT_TAKEOVER && !peer->nht_entry)
 		ev = BGP_PEER_NHT_TAKEOVER_ATTACHED;
 
-	bgp_find_or_add_nexthop(bgp, bgp, family2afi(peer->connection->su.sa.sa_family),
-				SAFI_UNICAST, NULL, peer, bgp_peer_needs_connected(peer), NULL,
-				NULL);
+	bgp_nht_peer_ask(peer);
 	return bgp_peer_nht_event(peer, ev).go;
 }
 

@@ -80,6 +80,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_path.c \
 	bgpd/bgp_path_walk.c \
 	bgpd/bgp_pbr.c \
+	bgpd/bgp_path_nht.c \
 	bgpd/bgp_ra.c \
 	bgpd/bgp_ra_pass.c \
 	bgpd/bgp_rd.c \
@@ -221,6 +222,7 @@ noinst_HEADERS += \
 	bgpd/bgp_path.h \
 	bgpd/bgp_path_walk.h \
 	bgpd/bgp_pbr.h \
+	bgpd/bgp_path_nht.h \
 	bgpd/bgp_ra.h \
 	bgpd/bgp_ra_pass.h \
 	bgpd/bgp_rd.h \

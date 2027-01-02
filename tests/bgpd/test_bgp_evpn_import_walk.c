@@ -196,15 +196,22 @@ static const struct zapi_evpn_name *l3_name(const char *entry, vni_t vni)
 }
 
 /* Next hop tracking: the first VTEP is reachable while the program says so. */
-int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
-				   safi_t safi, struct bgp_path_info *p, struct peer *peer,
-				   int connected, const struct prefix *orig_prefix,
-				   struct bgp_path_info *source_bpi)
+bool __wrap_bgp_nht_peer_ask(struct peer *asking)
+{
+	return true;
+}
+
+struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
 {
 	struct in_addr first;
 
 	inet_pton(AF_INET, NEIGHBOR, &first);
-	return !now.unreachable || p->attr->mp_nexthop_global_in.s_addr != first.s_addr;
+	/* an import is as valid as its source and has no entry of its own */
+	return (struct bgp_path_nht_result){
+		.says = true,
+		.valid = !now.unreachable || pi->sub_type == BGP_ROUTE_IMPORTED ||
+			 pi->attr->mp_nexthop_global_in.s_addr != first.s_addr,
+	};
 }
 
 bool __wrap_bgp_mac_exist(const struct ethaddr *mac)

@@ -177,10 +177,10 @@ def resolved(r1, address):
     """None when bgpd has the answer about the address of a neighbor, which
     starts the advertisements for a numbered one."""
     entries = json.loads(r1.vtysh_cmd("show bgp nexthop json"))["ipv6"]
-    entry = entries.get(address, {})
-    if entry.get("valid") and entry.get("peer") == address:
+    found = [entry for entry in entries.values() if entry.get("peer") == address]
+    if [entry["valid"] for entry in found] == [True]:
         return None
-    return "{}: {}".format(address, entry)
+    return "{}: {}".format(address, found)
 
 
 def advertises(r1, interface):

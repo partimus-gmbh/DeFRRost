@@ -16,15 +16,14 @@
 #include "prefix.h"
 
 #include "bgpd/bgpd.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_route.h"
 
 extern struct bgp *__real_bgp_lookup_vrf_instance(const char *name, bool filter_auto);
 extern struct bgp *__wrap_bgp_lookup_vrf_instance(const char *name, bool filter_auto);
 extern struct bgp *__real_bgp_get_default(void);
 extern struct bgp *__wrap_bgp_get_default(void);
-extern int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t afi,
-					  safi_t safi, struct bgp_path_info *pi, struct peer *peer,
-					  int connected_nh, const struct prefix *orig_prefix,
-					  struct bgp_path_info *source_pi);
+extern bool __wrap_bgp_nht_peer_ask(struct peer *asking);
+extern struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi);
 
 #endif /* _FRR_TEST_BGP_MODEL_EVPN_L3VNI_H */

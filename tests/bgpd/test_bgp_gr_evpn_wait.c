@@ -1112,7 +1112,7 @@ static void question_open(struct bgp *bgp, bool evpn_later)
 	if (evpn_later)
 		bgp_process_gr_deferral_complete(bgp, AFI_IP, SAFI_UNICAST);
 
-	bnc = bnc_new(&bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, false);
+	bnc = bnc_new(&bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, false, false);
 	SET_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED);
 	LIST_INSERT_HEAD(&bnc->paths, &path, nh_thread);
 	if (evpn_later && bgp != &evpn) {
@@ -1574,7 +1574,7 @@ static void ends_ask_zebra(struct ends_table *t)
 {
 	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
 
-	t->bnc = bnc_new(&t->bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, false);
+	t->bnc = bnc_new(&t->bgp->nexthop_cache_table[AFI_IP], &p, 0, 0, false, false);
 	SET_FLAG(t->bnc->flags, BGP_NEXTHOP_REGISTERED);
 	LIST_INSERT_HEAD(&t->bnc->paths, &t->path, nh_thread);
 }

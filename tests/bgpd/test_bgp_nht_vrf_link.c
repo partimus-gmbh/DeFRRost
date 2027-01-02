@@ -149,9 +149,13 @@ static void id_replaced_case(struct bgp *red)
 	}
 
 	nsent = 0;
-	bgp_find_or_add_nexthop(red, red, AFI_IP, SAFI_UNICAST, NULL, peer, 0, NULL, NULL);
-	bnc = bnc_find(&red->nexthop_cache_table[AFI_IP], &match, 0, 0, false);
-	check("the neighbor's entry", bnc != NULL);
+	bgp_nht_peer_ask(peer);
+	bnc = peer->nht_entry;
+	check("the neighbor's entry", bnc && prefix_same(&bnc->prefix, &match));
+	/* a route through this address that needs no connected route has another one */
+	check("the entry of a single-hop neighbor must be connected",
+	      bnc && bnc->must_be_connected &&
+		      !bnc_find(&red->nexthop_cache_table[AFI_IP], &match, 0, 0, false));
 	check("one register of the neighbor's address in 42", sent_one(ZEBRA_NEXTHOP_REGISTER, 42));
 	reg_id = sent[0].id;
 	check("the register under a living id", reg_id && bgp_zebra_assoc_living(reg_id));

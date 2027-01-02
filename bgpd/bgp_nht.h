@@ -106,24 +106,31 @@ struct bgp_nht_listener {
 /* What a connection does when it is told that the next hop is up, or lost */
 extern enum bgp_nht_reaction bgp_nht_reaction(const struct bgp_nht_listener *listener, bool up);
 
-/**
- * bgp_find_or_add_nexthop() - lookup the nexthop cache table for the bnc
- *  object. If not found, create a new object and register with ZEBRA for
- *  nexthop notification.
- * ARGUMENTS:
- *   bgp_route - BGP instance of route
- *   bgp_nexthop - BGP instance of nexthop
- *   a - afi: AFI_IP or AF_IP6
- *   safi - safi: to check which table nhs are being imported to
- *   p - path for which the nexthop object is being looked up
- *   peer - The neighbor that asks for its own address, with p NULL: it holds
- *          the entry after it, or none where it has no address to ask for
- *   connected - True if NH MUST be a connected route
+/*
+ * The configured neighbor peer asks for its own address, and holds the entry
+ * after it, or none where it has no address to ask for. True: the address is
+ * reachable.
  */
-extern int bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
-				   safi_t safi, struct bgp_path_info *p, struct peer *peer,
-				   int connected, const struct prefix *orig_prefix,
-				   struct bgp_path_info *source_pi);
+extern bool bgp_nht_peer_ask(struct peer *peer);
+
+/* What a compare says of a path */
+struct bgp_path_nht_result {
+	/* false: next-hop tracking has no word on the path */
+	bool says;
+	bool valid;
+	/* the path is on another entry than before, or on none */
+	bool moved;
+};
+
+/*
+ * Compare what pi asks of next-hop tracking, by its attribute and the settings
+ * of now, with the entry it holds, and make the difference. pi is in its table,
+ * or is added to it next. The caller writes the flag and publishes.
+ */
+extern struct bgp_path_nht_result bgp_path_nht_sync(struct bgp_path_info *pi);
+
+/* The entry pi holds has a valid answer for it. Nothing is asked. */
+extern bool bgp_path_nht_reachable(struct bgp_path_info *pi);
 
 /**
  * bgp_unlink_nexthop() - Unlink the nexthop object from the path structure.
@@ -135,7 +142,7 @@ extern void bgp_unlink_nexthop(struct bgp_path_info *p);
 /*
  * A neighbor holds the entry of its address: the entry it holds has it in its
  * list, and nobody finds the one from the other by the address. Asked by
- * bgp_find_or_add_nexthop() for the neighbor, let go here.
+ * bgp_nht_peer_ask(), let go here.
  */
 extern void bgp_nht_peer_release(struct peer *peer);
 /*

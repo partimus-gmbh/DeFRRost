@@ -24,6 +24,7 @@
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_route.h"
 
 /* The first octet of every input for bgpd. */
@@ -52,10 +53,8 @@ extern void bgp_world_current(struct peer *peer, const uint8_t *body, size_t siz
 extern void bgp_world_reset(struct peer *peer);
 
 /* The stand-ins of bgp_world.c, by the linker's --wrap (bgpd.am). */
-extern int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
-					  safi_t safi, struct bgp_path_info *p, struct peer *peer,
-					  int connected, const struct prefix *orig_prefix,
-					  struct bgp_path_info *source_bpi);
+extern bool __wrap_bgp_nht_peer_ask(struct peer *asking);
+extern struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi);
 extern int __wrap_bgp_getsockname(struct peer_connection *connection);
 extern int __wrap_bgp_event_update(struct peer_connection *connection, enum bgp_fsm_events event);
 extern bool __wrap_bgp_zebra_evpn_connected(void);

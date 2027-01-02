@@ -139,12 +139,14 @@ static bool case_failed;
 /* the last octet of MP_REACH_NLRI is missing */
 static bool cut_reach;
 
-int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
-				   safi_t safi, struct bgp_path_info *p, struct peer *from,
-				   int connected, const struct prefix *orig_prefix,
-				   struct bgp_path_info *source_bpi)
+bool __wrap_bgp_nht_peer_ask(struct peer *asking)
 {
-	return 1;
+	return true;
+}
+
+struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi)
+{
+	return (struct bgp_path_nht_result){ .says = true, .valid = true };
 }
 
 int __wrap_bgp_event_update(struct peer_connection *connection, enum bgp_fsm_events event)

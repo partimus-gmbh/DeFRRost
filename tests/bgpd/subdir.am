@@ -618,7 +618,8 @@ tests_bgpd_test_bgp_update_attr_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_update_attr_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_update_attr_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_update_attr_LDFLAGS = $(AM_LDFLAGS) \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=bgp_event_update \
 	-Wl,--wrap=bgp_writes_off \
 	-Wl,--wrap=bgp_reads_off \
@@ -1299,6 +1300,7 @@ tests_bgpd_test_bgp_vpn_leak_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_model_instance_rules \
 	-Wl,--wrap=event_cancel \
 	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_num_connects \
 	-Wl,--wrap=bgp_zebra_send_capabilities \
 	-Wl,--wrap=vpn_leak_to_vrf_withdraw_all \
 	-Wl,--wrap=vpn_leak_to_vrf_update_all \
@@ -1516,7 +1518,8 @@ tests_bgpd_test_bgp_evpn_type5_pass_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_attr_intern \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	# end
 tests_bgpd_test_bgp_evpn_type5_pass_SOURCES = \
 	tests/bgpd/test_bgp_evpn_type5_pass.c \
@@ -1724,7 +1727,8 @@ tests_bgpd_test_bgp_evpn_local_deferred_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_local_deferred_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=evpn_zebra_install \
 	-Wl,--wrap=evpn_zebra_uninstall \
 	# end
@@ -1755,7 +1759,8 @@ tests_bgpd_test_bgp_evpn_local_kept_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_process \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=evpn_zebra_install \
 	-Wl,--wrap=evpn_zebra_uninstall \
 	# end
@@ -1785,7 +1790,8 @@ tests_bgpd_test_bgp_evpn_withdraw_ahead_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_withdraw_ahead_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=evpn_zebra_install \
 	-Wl,--wrap=evpn_zebra_uninstall \
 	-Wl,--wrap=zclient_route_send \
@@ -1816,7 +1822,8 @@ tests_bgpd_test_bgp_evpn_immutable_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_immutable_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=zclient_send_message \
 	# end
 tests_bgpd_test_bgp_evpn_immutable_SOURCES = \
@@ -2337,6 +2344,26 @@ nodist_tests_bgpd_test_bgp_nht_question_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_nht_question.py
 
+# what a path asks of next-hop tracking, every combination of what is known of it
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_path_nht
+endif
+tests_bgpd_test_bgp_path_nht_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_path_nht_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_path_nht_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_path_nht_SOURCES = tests/bgpd/test_bgp_path_nht.c
+EXTRA_DIST += tests/bgpd/test_bgp_path_nht.py
+
+# what paths hold while everything around them changes
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_path_nht_model
+endif
+tests_bgpd_test_bgp_path_nht_model_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_path_nht_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_path_nht_model_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_path_nht_model_SOURCES = tests/bgpd/test_bgp_path_nht_model.c
+EXTRA_DIST += tests/bgpd/test_bgp_path_nht_model.py
+
 # where zebra sends router advertisements for bgpd, every state and event
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_ra
@@ -2443,7 +2470,8 @@ tests_bgpd_test_bgp_evpn_bd_import_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_evpn_bd_import_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_bd_import_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_bd_import_LDFLAGS = $(AM_LDFLAGS) \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=bgp_zebra_route_install \
 	# end
 tests_bgpd_test_bgp_evpn_bd_import_SOURCES = \
@@ -2617,7 +2645,8 @@ tests_bgpd_test_bgp_model_evpn_l3vni_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_lookup_vrf_instance \
 	-Wl,--wrap=bgp_get_default \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	# end
 tests_bgpd_test_bgp_model_evpn_l3vni_SOURCES = \
 	tests/bgpd/test_bgp_model_evpn_l3vni.c \
@@ -2732,7 +2761,8 @@ tests_bgpd_test_bgp_evpn_es_peers_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_es_peers_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=zclient_send_message \
 	# end
 tests_bgpd_test_bgp_evpn_es_peers_SOURCES = \
@@ -2761,7 +2791,8 @@ tests_bgpd_test_bgp_evpn_es_elect_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_es_elect_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=evpn_df_wait_rest \
 	-Wl,--wrap=zclient_send_message \
 	# end
@@ -2791,7 +2822,8 @@ tests_bgpd_test_bgp_evpn_es_settle_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_es_settle_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=zclient_send_message \
 	# end
 tests_bgpd_test_bgp_evpn_es_settle_SOURCES = \
@@ -2875,7 +2907,8 @@ tests_bgpd_test_bgp_evpn_rt2_receive_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_rt2_receive_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=bgp_mac_exist \
 	-Wl,--wrap=vpn_leak_from_vrf_withdraw \
 	-Wl,--wrap=bgp_evpn_path_es_link \
@@ -2910,7 +2943,8 @@ tests_bgpd_test_bgp_evpn_tenant_import_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_tenant_import_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=bgp_mac_exist \
 	-Wl,--wrap=bgp_evpn_mh_zebra_replay_vrf \
 	-Wl,--wrap=bgp_zebra_announce_table \
@@ -2947,7 +2981,8 @@ tests_bgpd_test_bgp_evpn_import_walk_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_remote_end \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=bgp_mac_exist \
 	-Wl,--wrap=zclient_send_message \
 	-Wl,--wrap=zclient_nhg_send \
@@ -2979,7 +3014,8 @@ tests_bgpd_test_bgp_evpn_import_changes_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_import_changes_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_connected \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	-Wl,--wrap=vpn_leak_from_vrf_withdraw \
 	-Wl,--wrap=bgp_path_info_mark_for_delete \
 	-Wl,--wrap=bgp_rd_first \
@@ -3010,7 +3046,8 @@ tests_bgpd_test_bgp_evpn_imet_receive_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_evpn_imet_receive_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_imet_receive_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_imet_receive_LDFLAGS = $(AM_LDFLAGS) \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	# end
 tests_bgpd_test_bgp_evpn_imet_receive_SOURCES = \
 	tests/bgpd/test_bgp_evpn_imet_receive.c \
@@ -3035,7 +3072,8 @@ tests_bgpd_test_bgp_evpn_rt2_mac_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_evpn_rt2_mac_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_rt2_mac_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_rt2_mac_LDFLAGS = $(AM_LDFLAGS) \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	# end
 tests_bgpd_test_bgp_evpn_rt2_mac_SOURCES = \
 	tests/bgpd/test_bgp_evpn_rt2_mac.c \
@@ -3060,7 +3098,8 @@ tests_bgpd_test_bgp_evpn_stored_routes_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_evpn_stored_routes_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_evpn_stored_routes_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_evpn_stored_routes_LDFLAGS = $(AM_LDFLAGS) \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	# end
 tests_bgpd_test_bgp_evpn_stored_routes_SOURCES = \
 	tests/bgpd/test_bgp_evpn_stored_routes.c \
@@ -3085,7 +3124,8 @@ tests_bgpd_test_bgp_peer_family_clear_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_peer_family_clear_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_peer_family_clear_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_peer_family_clear_LDFLAGS = $(AM_LDFLAGS) \
-	-Wl,--wrap=bgp_find_or_add_nexthop \
+	-Wl,--wrap=bgp_nht_peer_ask \
+	-Wl,--wrap=bgp_path_nht_sync \
 	# end
 tests_bgpd_test_bgp_peer_family_clear_SOURCES = \
 	tests/bgpd/test_bgp_peer_family_clear.c \

@@ -115,16 +115,15 @@ static int bgp_router_id_update(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
-/* Set or clear the interface of the unnumbered neighbors configured on it */
-static void bgp_update_interface_nbrs(struct bgp *bgp, struct interface *ifp,
-				      struct interface *upd_ifp)
+/* The unnumbered neighbors configured on ifp have it from now on */
+static void bgp_update_interface_nbrs(struct bgp *bgp, struct interface *ifp)
 {
 	struct listnode *node, *nnode;
 	struct peer *peer;
 
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
 		if (peer->conf_if && (strcmp(peer->conf_if, ifp->name) == 0))
-			peer->ifp = upd_ifp;
+			peer->ifp = ifp;
 	}
 }
 
@@ -211,16 +210,18 @@ static int bgp_ifp_destroy(struct interface *ifp)
 	 */
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, bnode, nbgp))
 		for (ALL_LIST_ELEMENTS_RO(nbgp->peer, node, peer)) {
-			if (peer->nexthop.ifp == ifp)
+			if (peer->ifp == ifp)
+				peer->ifp = NULL;
+			if (peer->nexthop.ifp == ifp) {
 				peer->nexthop.ifp = NULL;
+				peer->nexthop.ifindex = 0;
+			}
 			if (peer->nexthop.link_ifp == ifp)
 				peer->nexthop.link_ifp = NULL;
 		}
 
-	if (bgp) {
-		bgp_update_interface_nbrs(bgp, ifp, NULL);
+	if (bgp)
 		hook_call(bgp_vrf_status_changed, bgp, ifp);
-	}
 
 	bgp_mac_del_mac_entry(ifp);
 	bgp_ra_interface_gone(ifp);
@@ -818,6 +819,7 @@ bool bgp_nexthop_derive(const struct peer *peer, union sockunion *local, union s
 	}
 
 	nexthop->ifp = ifp;
+	nexthop->ifindex = ifp->ifindex;
 
 	/* The link of this node the remote address is on. */
 	if (address_gone) {
@@ -953,8 +955,8 @@ bgp_path_info_to_ipv6_nexthop(struct bgp_path_info *path, ifindex_t *ifindex)
 			    path->peer->connection->su_remote &&
 			    path->peer->connection->su_remote->sa.sa_family == AF_INET6) {
 				nexthop = &path->peer->connection->su_remote->sin6.sin6_addr;
-				if (IN6_IS_ADDR_LINKLOCAL(nexthop) && path->peer->nexthop.ifp)
-					*ifindex = path->peer->nexthop.ifp->ifindex;
+				if (IN6_IS_ADDR_LINKLOCAL(nexthop) && path->peer->nexthop.ifindex)
+					*ifindex = path->peer->nexthop.ifindex;
 			} else {
 				nexthop = &path->attr->mp_nexthop_local;
 				if (IN6_IS_ADDR_LINKLOCAL(nexthop))
@@ -1223,20 +1225,17 @@ static bool update_ipv6nh_for_route_install(int nh_othervrf, struct bgp *nh_bgp,
 			if (pi == best_pi
 			    && attr->mp_nexthop_len
 				       == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL)
-				if (pi->peer->nexthop.ifp)
-					ifindex =
-						pi->peer->nexthop.ifp->ifindex;
+				ifindex = pi->peer->nexthop.ifindex;
 			if (!ifindex) {
-				if (pi->peer->conf_if) {
-					if (pi->peer->ifp)
-						ifindex = pi->peer->ifp->ifindex;
-				} else if (pi->peer->ifname)
+				if (pi->peer->conf_if)
+					ifindex = pi->peer->ifp ? pi->peer->ifp->ifindex
+								: pi->peer->nexthop.ifindex;
+				else if (pi->peer->ifname)
 					ifindex = ifname2ifindex(
 						pi->peer->ifname,
 						pi->peer->bgp->vrf_id);
-				else if (pi->peer->nexthop.ifp)
-					ifindex =
-						pi->peer->nexthop.ifp->ifindex;
+				else
+					ifindex = pi->peer->nexthop.ifindex;
 			}
 
 			if (ifindex == 0)
@@ -4133,7 +4132,7 @@ static int bgp_ifp_create(struct interface *ifp)
 	if (!bgp)
 		return 0;
 
-	bgp_update_interface_nbrs(bgp, ifp, ifp);
+	bgp_update_interface_nbrs(bgp, ifp);
 	hook_call(bgp_vrf_status_changed, bgp, ifp);
 
 	/* Be careful when changing: this call is also responsible for

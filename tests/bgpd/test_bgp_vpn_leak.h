@@ -71,6 +71,7 @@ extern void __wrap_vpn_leak_zebra_vrf_sid_withdraw(struct bgp *bgp, afi_t afi);
 extern void __wrap_ensure_vrf_tovpn_sid(struct bgp *vpn, struct bgp *vrf, afi_t afi);
 extern void __wrap_delete_vrf_tovpn_sid(struct bgp *vpn, struct bgp *vrf, afi_t afi);
 extern struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id);
+extern int __wrap_bgp_zebra_num_connects(void);
 extern struct interface *__real_if_get_vrf_loopback(vrf_id_t vrf_id);
 extern bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size,
 						 bool label_auto);
