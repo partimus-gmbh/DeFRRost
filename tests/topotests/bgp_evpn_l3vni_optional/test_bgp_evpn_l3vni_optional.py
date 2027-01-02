@@ -201,6 +201,8 @@ def fixture_tgen(request):
             ),
         )
         _run(router, _host_commands(n) + _counter_commands(n))
+        # nobody sends to the host for longer than the kernel keeps such an entry
+        topotest.neigh_gc_stale_time(router, devs=["vlan10"])
     r3 = tgen.gears["r3"]
     for table, vrf in enumerate(("meta", "green", "shop", "gleak", "mleak"), 1001):
         _run(r3, _vrf_commands(vrf, table))
