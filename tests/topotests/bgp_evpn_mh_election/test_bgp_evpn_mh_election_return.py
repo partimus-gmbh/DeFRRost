@@ -10,12 +10,13 @@ have non-revertive (Don't Preempt, RFC 9785): it says the preference of that one
 its own again once that one is gone. See election_lab.py for the topology.
 """
 
+import functools
 import os
 import sys
 
 import pytest
 from lib import topotest
-from lib.common_config import kill_router_daemons
+from lib.common_config import kill_router_daemons, stop_router_daemons
 from lib.evpn_df_election import DONT_PREEMPT, HIGHEST, LOWEST, say
 from lib.mgmt_edit import edit_ok
 
@@ -33,6 +34,11 @@ LINK = {"leaf1": "h1-eth0", "leaf2": "h1-eth1"}
 # the wait of a return, 3 s, and the way of its route
 BACK = 12
 VLAN = VLANS[0]
+# a kill that saves the configuration would keep what a case has changed for later ones
+killed = functools.partial(kill_router_daemons, save_config=False)
+ends = pytest.mark.parametrize(
+    "end", (killed, stop_router_daemons), ids=("killed", "stopped")
+)
 
 
 @pytest.fixture(scope="module")
@@ -187,9 +193,9 @@ def test_a_commit_moves_the_role_back(tgen):
         lab.opened(tgen, ports(ALL, NONE), "leaf1 was told to")
 
 
-def bgpd_restarts(tgen, name):
+def bgpd_restarts(tgen, name, end=killed):
     "The new one has its configuration from mgmtd as it is now, and not from the start."
-    kill_router_daemons(tgen, name, ["bgpd"], save_config=False)
+    end(tgen, name, ["bgpd"])
     error = tgen.gears[name].net.startRouterDaemons(["bgpd"], replay_config=False)
     assert not error, error
     topotest.expect_within(lambda: lab.sessions(tgen), None, 60, "the sessions")
@@ -230,12 +236,14 @@ def graceful(leaf, on):
         edit_ok(leaf, "remove", "%s/graceful-restart/%s" % (INSTANCES, name))
 
 
+@ends
 @pytest.mark.parametrize("stays", (True, None), ids=("stays", "unset"))
 @pytest.mark.parametrize("restarts", (True, False), ids=("graceful", "plain"))
-def test_bgpd_restart(tgen, restarts, stays):
-    """bgpd of the forwarder restarts. With the setting the role moves once to the other
-    leaf, which keeps it, and never both forward. Without it a graceful restart moves
-    nothing and loses nothing, and another one moves the role there and back."""
+def test_bgpd_restart(tgen, restarts, stays, end):
+    """bgpd of the forwarder restarts, by a crash or by a stop. With the setting the role
+    moves once to the other leaf, which keeps it, and never both forward. Without it a
+    graceful restart moves nothing and loses nothing, and another one moves the role
+    there and back."""
     leaf = tgen.gears["leaf1"]
     graceful(leaf, restarts)
     try:
@@ -249,7 +257,7 @@ def test_bgpd_restart(tgen, restarts, stays):
                 lambda: stream.steady(LINK["leaf1"]), None, 20, "one of each before"
             )
             before = len(stream.rounds()[VLAN])
-            bgpd_restarts(tgen, "leaf1")
+            bgpd_restarts(tgen, "leaf1", end)
             tgen.exabgp.end_of_rib()
             says(tgen, "leaf1", *((200, False) if stays else (300, False)), limit=30)
             topotest.expect_within(stream.steady, None, 30, "one forwards")
@@ -274,8 +282,9 @@ def test_bgpd_restart(tgen, restarts, stays):
         graceful(leaf, False)
 
 
+@ends
 @pytest.mark.parametrize("stays", (True, None), ids=("stays", "unset"))
-def test_bgpd_restart_alone(tgen, stays):
+def test_bgpd_restart_alone(tgen, stays, end):
     "A graceful restart at the only leaf of the segment loses nothing."
     leaf = tgen.gears["leaf1"]
     graceful(leaf, True)
@@ -290,7 +299,7 @@ def test_bgpd_restart_alone(tgen, stays):
                 lambda: stream.steady(LINK["leaf1"]), None, 20, "one of each before"
             )
             before = len(stream.rounds()[VLAN])
-            bgpd_restarts(tgen, "leaf1")
+            bgpd_restarts(tgen, "leaf1", end)
             tgen.exabgp.end_of_rib()
             says(tgen, "leaf1", 300, stays, limit=30)
             topotest.sleep(6, "what the end of the restart would close")
