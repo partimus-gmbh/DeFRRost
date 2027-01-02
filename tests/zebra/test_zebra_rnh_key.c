@@ -237,8 +237,9 @@ static void close_hooks(struct zserv *client)
 	}
 }
 
-/* the one prefix every case registers */
+/* the one prefix every case registers, and the table it is asked of */
 static struct prefix tracked;
+static safi_t tracked_safi = SAFI_UNICAST;
 
 /* one message with one entry, as zebra reads it */
 static void message(struct zserv *client, int command, enum question q, uint64_t id)
@@ -246,7 +247,7 @@ static void message(struct zserv *client, int command, enum question q, uint64_t
 	struct stream *s = stream_new(64);
 	struct stream_fifo fifo;
 
-	zapi_rnh_encode(s, command, &tracked, SAFI_UNICAST, q & 1, q & 2, VRF_DEFAULT, id);
+	zapi_rnh_encode(s, command, &tracked, tracked_safi, q & 1, q & 2, VRF_DEFAULT, id);
 	stream_fifo_init(&fifo);
 	stream_fifo_push(&fifo, s);
 	zserv_handle_commands(client, &fifo);
@@ -299,7 +300,7 @@ static const struct rnh *registration(const struct zserv *client, enum question 
 	struct registrations regs = {};
 	unsigned int i;
 
-	zebra_rnh_iterate_prefix(&tracked, VRF_DEFAULT, SAFI_UNICAST, collect, &regs);
+	zebra_rnh_iterate_prefix(&tracked, VRF_DEFAULT, tracked_safi, collect, &regs);
 	for (i = 0; i < regs.count; i++)
 		if (regs.rnh[i]->client == client && (regs.rnh[i]->flags & both) == flags_of(q))
 			return regs.rnh[i];
@@ -338,7 +339,7 @@ static struct route_node *route_put(const char *prefix, int type, uint32_t metri
 	struct prefix p;
 
 	assert(str2prefix(prefix, &p));
-	rn = srcdest_rnode_get(zvrf_default.table[AFI_IP][SAFI_UNICAST], &p, NULL);
+	rn = srcdest_rnode_get(zvrf_default.table[AFI_IP][tracked_safi], &p, NULL);
 	dest = rib_dest_from_rnode(rn);
 	if (!dest)
 		dest = zebra_rib_create_dest(rn);
@@ -876,6 +877,54 @@ static bool filter_names_another_protocol(void)
 }
 
 /*
+ * A session that asked about a next hop of its table learns what the filter of
+ * its protocol says from now on: the filter comes, its route-map changes, it goes.
+ */
+static bool filter_follows(safi_t safi)
+{
+	struct zserv *client = session(ZEBRA_ROUTE_PIM, 0);
+	struct route_map_index *rule;
+
+	zebra_route_map_init();
+	tracked_safi = safi;
+	route_add(RESOLVING, ZEBRA_ROUTE_OSPF, 20, false);
+	ask(client, PLAIN, 1);
+
+	forget();
+	rule = policy("NHT", RMAP_DENY, ZEBRA_ROUTE_PIM);
+	if (!expect(filter_answers(client, 1, true) && filter_shown(client, PLAIN, true),
+		    "the new filter denies"))
+		return false;
+
+	zebra_route_map_set_delay_timer(1);
+	rule->type = RMAP_PERMIT;
+	route_map_notify_event("NHT");
+	forget();
+	zebra_route_map_set_delay_timer(0);
+	if (!expect(filter_answers(client, 1, false) && filter_shown(client, PLAIN, false),
+		    "the changed route-map permits"))
+		return false;
+
+	zebra_route_map_set_delay_timer(1);
+	rule->type = RMAP_DENY;
+	route_map_notify_event("NHT");
+	zebra_route_map_set_delay_timer(0);
+	forget();
+	ip_nht_rm_del(&zvrf_default, "NHT", ZEBRA_ROUTE_PIM, AFI_IP);
+	return filter_answers(client, 1, false) && filter_shown(client, PLAIN, false);
+}
+
+static bool filter_follows_unicast(void)
+{
+	return filter_follows(SAFI_UNICAST);
+}
+
+static bool filter_follows_multicast(void)
+{
+	return filter_follows(SAFI_MULTICAST);
+}
+
+/*
  * One prefix with four registrations: bgp's plain and via-default ones, in
  * this order, a plain one of ospf and a pseudowire's.
  */
@@ -1310,6 +1359,9 @@ static const struct {
 	{ "a next hop without a route-map has an answer for each question",
 	  no_filter_at_every_question },
 	{ "a route-map of another protocol denies nothing", filter_names_another_protocol },
+	{ "a next hop follows the filter that comes, changes and goes", filter_follows_unicast },
+	{ "a next hop of multicast routing follows the filter that comes, changes and goes",
+	  filter_follows_multicast },
 	{ "a register of the question not asked last answers each question of the session",
 	  whole_answers_each_question },
 	{ "a register of the question not asked last reaches the other registrations",
@@ -1348,6 +1400,7 @@ static const struct {
 static void setup(void)
 {
 	struct vrf *vrf;
+	safi_t safi;
 	afi_t afi;
 
 	zrouter.master = event_master_create("test");
@@ -1367,14 +1420,16 @@ static void setup(void)
 	for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
 		struct prefix p = { .family = afi2family(afi) };
 
-		zvrf_default.table[afi][SAFI_UNICAST] =
-			zebra_router_get_table(&zvrf_default, RT_TABLE_MAIN, afi, SAFI_UNICAST);
 		zvrf_default.rnh_table[afi] = route_table_init();
 		zvrf_default.rnh_table_multicast[afi] = route_table_init();
 		zvrf_default.rnh_default_route[afi] = ZEBRA_RNH_DEFAULT_ROUTE_OFF;
 		/* what tracks nothing yet hangs on the default route's node */
-		zebra_rib_create_dest(
-			srcdest_rnode_get(zvrf_default.table[afi][SAFI_UNICAST], &p, NULL));
+		for (safi = SAFI_UNICAST; safi <= SAFI_MULTICAST; safi++) {
+			zvrf_default.table[afi][safi] =
+				zebra_router_get_table(&zvrf_default, RT_TABLE_MAIN, afi, safi);
+			zebra_rib_create_dest(
+				srcdest_rnode_get(zvrf_default.table[afi][safi], &p, NULL));
+		}
 	}
 	assert(str2prefix("192.0.2.9/32", &tracked));
 }

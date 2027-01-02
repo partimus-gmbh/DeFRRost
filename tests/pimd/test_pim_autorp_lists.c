@@ -7,6 +7,11 @@
  * again nobody finds it without its groups. A candidate RP announces the
  * groups of a list of the configuration, whatever the length of its name.
  *
+ * The mappings themselves are those of pim_rp.c: other groups that are refused
+ * leave an RP the ones it has. What a message says ends or changes no mapping of
+ * the configuration, whichever of the two was there first, and a mapping of the
+ * configuration that goes leaves the learned one.
+ *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
 
@@ -20,9 +25,15 @@
 /* the functions under test are static there */
 #include "pimd/pim_autorp.c"
 
+#include "pimd/pim_msdp.h"
+#include "pimd/pim_nht.h"
+#include "pimd/pim_oil.h"
 #include "pimd/pim_sock.h"
+#include "pimd/pim_ssm.h"
+#include "pimd/pim_zebra.h"
 
 #define RP_ADDRESS   "10.0.0.1"
+#define OTHER_RP     "10.0.0.2"
 #define LEARNED_LIST "__AUTORP_" RP_ADDRESS "__"
 #define LONG_LIST    "groups-of-the-second-rendezvous-point-of-site-1"
 
@@ -39,69 +50,166 @@ static void check(const char *what, bool ok)
 		failed++;
 }
 
-/* A PIM instance, and the RP mapping that pim_rp.c would have for its learned RP. */
 struct test_instance {
 	struct vrf vrf;
 	struct pim_instance pim;
-	bool mapped;
-	struct prefix_list *plist;
 };
 
 static struct test_instance one = { .vrf = { .name = "one" } };
 static struct test_instance two = { .vrf = { .name = "two" } };
 
-static struct test_instance *instance_of(struct pim_instance *pim)
+static pim_addr address(const char *text)
 {
-	return pim == &one.pim ? &one : &two;
+	pim_addr addr;
+
+	assert(inet_pton(AF_INET, text, &addr) == 1);
+	return addr;
 }
 
-static bool rp_serves(const struct test_instance *instance, const char *group)
+static struct prefix range(const char *text)
 {
 	struct prefix p;
 
-	assert(str2prefix(group, &p));
-	return instance->mapped && instance->plist &&
-	       prefix_list_apply_ext(instance->plist, NULL, &p, true) == PREFIX_PERMIT;
+	assert(str2prefix(text, &p));
+	return p;
+}
+
+/* The group is one of the RP at this address. */
+static bool served_by(struct test_instance *instance, const char *group, const char *rp)
+{
+	struct prefix p = range(group);
+	const struct rp_info *found = pim_rp_find_match_group(&instance->pim, &p);
+
+	return found && !pim_addr_cmp(found->rp.rpf_addr, address(rp));
+}
+
+static bool rp_serves(struct test_instance *instance, const char *group)
+{
+	return served_by(instance, group, RP_ADDRESS);
+}
+
+/* The number of mappings that the instance has for the RP. */
+static unsigned int mappings(struct test_instance *instance, const char *rp)
+{
+	const struct rp_info *found;
+	struct listnode *node;
+	unsigned int n = 0;
+
+	for (ALL_LIST_ELEMENTS_RO(instance->pim.rp_list, node, found))
+		if (!pim_addr_cmp(found->rp.rpf_addr, address(rp)))
+			n++;
+	return n;
 }
 
 /* pimd maps the groups to their RPs again: the RP of the instance has its groups */
 static unsigned int remapped, remapped_without_groups;
 
-static void remap(struct test_instance *instance)
+void pim_upstream_dense_reevaluate(struct pim_instance *pim)
 {
+	if (pim != &one.pim)
+		return;
 	remapped++;
-	if (!rp_serves(instance, "224.1.0.1"))
+	if (!rp_serves(&one, "224.1.0.1"))
 		remapped_without_groups++;
 }
 
-static void list_take(struct test_instance *instance, struct prefix_list *plist)
+/* What pim_rp.c asks: no next hop is tracked, every RP has a path. */
+void pim_nht_delete_tracked(struct pim_instance *pim, pim_addr addr, struct pim_upstream *up,
+			    struct rp_info *rp)
 {
-	if (plist)
-		policy_object_hold(&plist->obj);
-	prefix_list_release(instance->plist);
-	instance->plist = plist;
 }
 
-int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       struct prefix_list *plist, enum rp_source rp_src_flag)
+void pim_nht_delete_tracked_upstream(struct pim_instance *pim, pim_addr addr,
+				     struct pim_upstream *up)
 {
-	instance_of(pim)->mapped = true;
-	list_take(instance_of(pim), plist);
-	return PIM_SUCCESS;
 }
 
-int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       struct prefix_list *plist, enum rp_source rp_src_flag)
+bool pim_nht_find_or_track(struct pim_instance *pim, pim_addr addr, struct pim_upstream *up,
+			   struct rp_info *rp, struct pim_nexthop_cache *out_pnc)
 {
-	instance_of(pim)->mapped = false;
-	list_take(instance_of(pim), NULL);
-	return PIM_SUCCESS;
+	return false;
 }
 
-void pim_rp_prefix_list_update(struct pim_instance *pim, struct prefix_list *plist)
+bool pim_nht_lookup_ecmp(struct pim_instance *pim, struct pim_nexthop *nexthop, pim_addr src,
+			 struct prefix *grp, bool neighbor_needed, struct interface *ingress_ifp)
 {
-	if (pim == &one.pim && one.plist == plist)
-		remap(&one);
+	return true;
+}
+
+void pim_nht_set_gateway(struct pim_instance *pim, struct pim_nexthop_cache *pnc, pim_addr addr,
+			 struct interface *ifp)
+{
+}
+
+void pim_nht_rp_del(struct rp_info *rp_info)
+{
+}
+
+int pim_rpf_addr_is_inaddr_any(struct pim_rpf *rpf)
+{
+	return pim_addr_is_any(rpf->rpf_addr);
+}
+
+void pim_rpf_set_refresh_time(struct pim_instance *pim)
+{
+}
+
+int pim_is_grp_ssm(struct pim_instance *pim, pim_addr group_addr)
+{
+	return 0;
+}
+
+struct bsgrp_node *pim_bsm_get_bsgrp_node(struct bsm_scope *scope, struct prefix *grp)
+{
+	return NULL;
+}
+
+void pim_msdp_i_am_rp_changed(struct pim_instance *pim)
+{
+}
+
+void pim_upstream_reeval_use_rpt(struct pim_instance *pim)
+{
+}
+
+void pim_upstream_register_reevaluate(struct pim_instance *pim)
+{
+}
+
+void pim_zebra_update_all_interfaces(struct pim_instance *pim)
+{
+}
+
+/* Not reached: there is no upstream state. */
+int pim_upstream_compare(const struct pim_upstream *up1, const struct pim_upstream *up2)
+{
+	return 0;
+}
+
+void pim_upstream_rpf_clear(struct pim_instance *pim, struct pim_upstream *up)
+{
+}
+
+int pim_upstream_mroute_iif_update(struct channel_oil *c_oil, const char *name)
+{
+	return 0;
+}
+
+int pim_mroute_del(struct channel_oil *c_oil, const char *name)
+{
+	return 0;
+}
+
+enum pim_rpf_result pim_rpf_update(struct pim_instance *pim, struct pim_upstream *up,
+				   struct pim_rpf *old, struct interface *ingress_ifp,
+				   const char *caller)
+{
+	return PIM_RPF_OK;
+}
+
+void pim_zebra_upstream_rpf_changed(struct pim_instance *pim, struct pim_upstream *up,
+				    struct pim_rpf *old)
+{
 }
 
 /* Not reached: no socket is opened here. */
@@ -131,11 +239,21 @@ void cand_addrsel_clear(struct cand_addrsel *asel)
 static void instance_start(struct test_instance *instance)
 {
 	instance->pim.vrf = &instance->vrf;
+	rb_pim_upstream_init(&instance->pim.upstream_head);
+	pim_rp_init(&instance->pim);
 	pim_autorp_init(&instance->pim);
 }
 
-/* A mapping agent announces the RP with the groups 224.FIRST.0.0/16 and 224.SECOND.0.0/16. */
-static bool learn(struct test_instance *instance, uint8_t first, uint8_t second)
+static void instance_finish(struct test_instance *instance)
+{
+	pim_autorp_finish(&instance->pim);
+	pim_rp_free(&instance->pim);
+	rb_pim_upstream_fini(&instance->pim.upstream_head);
+}
+
+/* A mapping agent announces the RP with the groups 224.FIRST.0.0/16 and 224.SECOND.0.0/MASKLEN. */
+static bool learn_masklen(struct test_instance *instance, uint8_t first, uint8_t second,
+			  uint8_t masklen)
 {
 	struct {
 		struct autorp_pkt_hdr hdr;
@@ -148,7 +266,7 @@ static bool learn(struct test_instance *instance, uint8_t first, uint8_t second)
 			 .holdtime = htons(180) },
 		.rp = { .pimver = AUTORP_PIM_V2, .grpcnt = 2 },
 		.grp = { { .masklen = 16, .addr = htonl(224U << 24 | first << 16) },
-			 { .masklen = 16, .addr = htonl(224U << 24 | second << 16) } },
+			 { .masklen = masklen, .addr = htonl(224U << 24 | second << 16) } },
 	};
 	struct in_addr agent, rp;
 
@@ -156,6 +274,31 @@ static bool learn(struct test_instance *instance, uint8_t first, uint8_t second)
 	msg.rp.addr = rp.s_addr;
 	inet_aton("10.0.0.9", &agent);
 	return autorp_recv_msg(instance->pim.autorp, (char *)&msg, sizeof(msg), agent);
+}
+
+static bool learn(struct test_instance *instance, uint8_t first, uint8_t second)
+{
+	return learn_masklen(instance, first, second, 16);
+}
+
+/* A mapping agent announces the RP with the one group 224.GROUP.0.0/16. */
+static bool learn_one(struct test_instance *instance, uint8_t group)
+{
+	struct {
+		struct autorp_pkt_hdr hdr;
+		struct autorp_pkt_rp rp;
+		struct autorp_pkt_grp grp;
+	} __attribute__((__packed__)) msg = {
+		.hdr = { .type = AUTORP_DISCOVERY_TYPE,
+			 .version = AUTORP_VERSION,
+			 .rpcnt = 1,
+			 .holdtime = htons(180) },
+		.rp = { .addr = address(RP_ADDRESS).s_addr, .pimver = AUTORP_PIM_V2, .grpcnt = 1 },
+		.grp = { .masklen = 16, .addr = htonl(224U << 24 | group << 16) },
+	};
+
+	return autorp_recv_msg(instance->pim.autorp, (char *)&msg, sizeof(msg),
+			       address("10.0.0.9"));
 }
 
 /* The hold time of the one RP of the instance is over. */
@@ -182,17 +325,26 @@ static void learned_cases(void)
 	      learn(&one, 1, 3) && rp_serves(&one, "224.1.0.1") && !rp_serves(&one, "224.2.0.1") &&
 		      rp_serves(&one, "224.3.0.1"));
 
+	remapped = remapped_without_groups = 0;
+	check("an announcement with a group that is none leaves the RP the groups it has",
+	      !learn_masklen(&one, 4, 5, 33) && rp_serves(&one, "224.1.0.1") &&
+		      rp_serves(&one, "224.3.0.1") && !rp_serves(&one, "224.4.0.1") &&
+		      !remapped_without_groups);
+	check("an RP whose first announcement has a group that is none is not learned",
+	      !learn_masklen(&two, 4, 5, 33) && !mappings(&two, RP_ADDRESS));
+
 	check("another VRF that learns the address has groups of its own",
 	      learn(&two, 5, 6) && rp_serves(&two, "224.5.0.1") && !rp_serves(&two, "224.1.0.1") &&
 		      rp_serves(&one, "224.1.0.1") && !rp_serves(&one, "224.5.0.1"));
 	expire(&two);
 	check("an RP that goes in one VRF serves the other as before",
-	      !two.mapped && rp_serves(&one, "224.1.0.1") && !rp_serves(&one, "224.5.0.1"));
+	      !mappings(&two, RP_ADDRESS) && rp_serves(&one, "224.1.0.1") &&
+		      !rp_serves(&one, "224.5.0.1"));
 	expire(&one);
-	check("an RP that is announced no more is gone", !one.mapped);
+	check("an RP that is announced no more is gone", !mappings(&one, RP_ADDRESS));
 }
 
-static void list_define(const char *name, const char *group)
+static struct prefix_list *list_define(const char *name, const char *group)
 {
 	struct prefix_list *plist = prefix_list_get(AFI_IP, POLICY_SPACE_CONFIG, name);
 	struct prefix_list_entry *entry = prefix_list_entry_new();
@@ -202,6 +354,60 @@ static void list_define(const char *name, const char *group)
 	assert(str2prefix(group, &entry->prefix));
 	policy_object_edit(&plist->obj, NULL, entry);
 	prefix_list_changed(plist);
+	return plist;
+}
+
+static int configure(struct test_instance *instance, const char *rp, struct prefix_list *plist)
+{
+	return pim_rp_new(&instance->pim, address(rp), range("224.0.0.0/4"), plist, RP_SRC_STATIC);
+}
+
+static int configure_group(struct test_instance *instance, const char *rp, const char *group)
+{
+	return pim_rp_new(&instance->pim, address(rp), range(group), NULL, RP_SRC_STATIC);
+}
+
+static void refused_cases(void)
+{
+	struct test_instance vrf = { .vrf = { .name = "refused" } };
+	struct prefix_list *eight = list_define("EIGHT", "224.8.0.0/16");
+	struct prefix_list *nine = list_define("NINE", "224.9.0.0/16");
+
+	instance_start(&vrf);
+	configure(&vrf, OTHER_RP, eight);
+	learn(&vrf, 1, 2);
+	check("an RP whose one group is refused keeps the groups it was announced with",
+	      !learn_one(&vrf, 8) && rp_serves(&vrf, "224.1.0.1") &&
+		      rp_serves(&vrf, "224.2.0.1") && served_by(&vrf, "224.8.0.1", OTHER_RP));
+	check("an RP takes one of its groups in the place of all",
+	      learn_one(&vrf, 2) && !rp_serves(&vrf, "224.1.0.1") &&
+		      rp_serves(&vrf, "224.2.0.1") && mappings(&vrf, RP_ADDRESS) == 1);
+	check("an RP takes another group in the place of its one",
+	      learn_one(&vrf, 3) && !rp_serves(&vrf, "224.2.0.1") &&
+		      rp_serves(&vrf, "224.3.0.1") && mappings(&vrf, RP_ADDRESS) == 1);
+	check("an RP whose other group is refused keeps its one",
+	      !learn_one(&vrf, 8) && rp_serves(&vrf, "224.3.0.1"));
+	expire(&vrf);
+	check("an RP that had one group and then another is gone", !mappings(&vrf, RP_ADDRESS));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	configure_group(&vrf, RP_ADDRESS, "224.8.0.0/16");
+	check("a configured RP takes a second group beside its first",
+	      configure_group(&vrf, RP_ADDRESS, "224.9.0.0/16") == PIM_SUCCESS &&
+		      rp_serves(&vrf, "224.8.0.1") && rp_serves(&vrf, "224.9.0.1"));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	configure(&vrf, OTHER_RP, eight);
+	configure(&vrf, RP_ADDRESS, nine);
+	check("a configured RP whose one group is refused keeps its list",
+	      configure_group(&vrf, RP_ADDRESS, "224.8.0.0/16") == PIM_GROUP_PFXLIST_OVERLAP &&
+		      rp_serves(&vrf, "224.9.0.1") && served_by(&vrf, "224.8.0.1", OTHER_RP));
+	check("a configured RP takes a group of its list in the place of the list",
+	      configure_group(&vrf, RP_ADDRESS, "224.9.1.0/24") == PIM_SUCCESS &&
+		      rp_serves(&vrf, "224.9.1.1") && !rp_serves(&vrf, "224.9.2.1"));
+	instance_finish(&vrf);
 }
 
 static bool announces(const struct test_instance *instance)
@@ -226,6 +432,121 @@ static void candidate_cases(void)
 	check("a candidate without its list is announced no more", !announces(&one));
 }
 
+static int unconfigure_group(struct test_instance *instance, const char *rp, const char *group)
+{
+	return pim_rp_del(&instance->pim, address(rp), range(group), NULL, RP_SRC_STATIC);
+}
+
+/* The configuration maps the group to the RP. */
+static bool configured(struct test_instance *instance, const char *rp, const char *group)
+{
+	struct prefix p = range(group);
+	const struct rp_info *found;
+	struct listnode *node;
+
+	for (ALL_LIST_ELEMENTS_RO(instance->pim.rp_list, node, found))
+		if (found->rp_src == RP_SRC_STATIC && !found->plist &&
+		    prefix_same(&found->group, &p) &&
+		    !pim_addr_cmp(found->rp.rpf_addr, address(rp)))
+			return true;
+	return false;
+}
+
+/* The RP of the configuration and the learned one have one address. */
+static void one_address_cases(void)
+{
+	struct test_instance vrf = { .vrf = { .name = "one-address" } };
+	struct prefix_list *nine = prefix_list_lookup(AFI_IP, "NINE");
+
+	instance_start(&vrf);
+	configure_group(&vrf, RP_ADDRESS, "224.3.0.0/16");
+	check("a configured group stays beside learned ones",
+	      learn(&vrf, 1, 2) && rp_serves(&vrf, "224.1.0.1") &&
+		      configured(&vrf, RP_ADDRESS, "224.3.0.0/16"));
+	expire(&vrf);
+	check("a configured group stays when the learned ones expire",
+	      !rp_serves(&vrf, "224.1.0.1") && rp_serves(&vrf, "224.3.0.1") &&
+		      configured(&vrf, RP_ADDRESS, "224.3.0.0/16"));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	learn(&vrf, 1, 2);
+	check("a group is configured beside a learned list that has it",
+	      configure_group(&vrf, RP_ADDRESS, "224.1.0.0/16") == PIM_SUCCESS &&
+		      configured(&vrf, RP_ADDRESS, "224.1.0.0/16") && rp_serves(&vrf, "224.2.0.1"));
+	expire(&vrf);
+	check("a group configured after the learned list stays when that expires",
+	      rp_serves(&vrf, "224.1.0.1") && !rp_serves(&vrf, "224.2.0.1"));
+	learn(&vrf, 1, 2);
+	check("a configured group that goes leaves the learned ones",
+	      unconfigure_group(&vrf, RP_ADDRESS, "224.1.0.0/16") == PIM_SUCCESS &&
+		      rp_serves(&vrf, "224.1.0.1") && rp_serves(&vrf, "224.2.0.1"));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	configure_group(&vrf, RP_ADDRESS, "224.1.0.0/16");
+	learn_one(&vrf, 1);
+	expire(&vrf);
+	check("a configured group stays when the same learned one expires",
+	      configured(&vrf, RP_ADDRESS, "224.1.0.0/16"));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	learn_one(&vrf, 1);
+	configure_group(&vrf, RP_ADDRESS, "224.1.0.0/16");
+	expire(&vrf);
+	check("a group configured after the same learned one stays when that expires",
+	      configured(&vrf, RP_ADDRESS, "224.1.0.0/16"));
+	pim_rp_del(&vrf.pim, address(RP_ADDRESS), range("224.1.0.0/16"), NULL, RP_SRC_BSR);
+	check("a configured group stays when the bootstrap router has no RP for it",
+	      configured(&vrf, RP_ADDRESS, "224.1.0.0/16"));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	learn_one(&vrf, 1);
+	configure(&vrf, RP_ADDRESS, nine);
+	check("a learned group stays beside a list that is configured",
+	      rp_serves(&vrf, "224.1.0.1") && rp_serves(&vrf, "224.9.0.1"));
+	expire(&vrf);
+	check("a configured list stays when the learned group expires",
+	      !rp_serves(&vrf, "224.1.0.1") && rp_serves(&vrf, "224.9.0.1"));
+	learn(&vrf, 1, 2);
+	expire(&vrf);
+	check("a configured list stays when the learned one expires",
+	      !rp_serves(&vrf, "224.1.0.1") && rp_serves(&vrf, "224.9.0.1"));
+	instance_finish(&vrf);
+}
+
+/* A learned RP and one of the configuration at another address have the same group. */
+static void two_addresses_cases(void)
+{
+	struct test_instance vrf = { .vrf = { .name = "two-addresses" } };
+
+	instance_start(&vrf);
+	configure_group(&vrf, OTHER_RP, "224.1.0.0/16");
+	check("a group of a configured RP goes to no learned one",
+	      !learn_one(&vrf, 1) && configured(&vrf, OTHER_RP, "224.1.0.0/16") &&
+		      served_by(&vrf, "224.1.0.1", OTHER_RP));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	learn_one(&vrf, 1);
+	check("a configured RP takes the group of a learned one",
+	      configure_group(&vrf, OTHER_RP, "224.1.0.0/16") == PIM_SUCCESS &&
+		      served_by(&vrf, "224.1.0.1", OTHER_RP));
+	expire(&vrf);
+	check("a configured RP keeps the group when the learned one expires",
+	      configured(&vrf, OTHER_RP, "224.1.0.0/16") && served_by(&vrf, "224.1.0.1", OTHER_RP));
+	instance_finish(&vrf);
+
+	instance_start(&vrf);
+	learn(&vrf, 1, 2);
+	check("a group is configured for another RP than the learned list that has it",
+	      configure_group(&vrf, OTHER_RP, "224.1.0.0/16") == PIM_SUCCESS &&
+		      configured(&vrf, OTHER_RP, "224.1.0.0/16"));
+	instance_finish(&vrf);
+}
+
 int main(int argc, char **argv)
 {
 	router->master = event_master_create(NULL);
@@ -237,9 +558,12 @@ int main(int argc, char **argv)
 
 	learned_cases();
 	candidate_cases();
+	refused_cases();
+	one_address_cases();
+	two_addresses_cases();
 
-	pim_autorp_finish(&one.pim);
-	pim_autorp_finish(&two.pim);
+	instance_finish(&one);
+	instance_finish(&two);
 	fflush(stdout);
 	return failed ? 1 : 0;
 }

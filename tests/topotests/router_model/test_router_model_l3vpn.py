@@ -42,7 +42,14 @@ import re
 import pytest
 from lib import policy_model, topotest
 from lib.md_cli import md_ok
-from lib.mgmt_edit import datastore, edit_ok, refused, vtysh_lines
+from lib.mgmt_edit import (
+    datastore,
+    edit_ok,
+    edits_ok,
+    refused,
+    vrf_xpath,
+    vtysh_lines,
+)
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
@@ -429,6 +436,37 @@ def test_nht_filter_shared_by_vrfs(r1, family):
     edit_ok(r1, "delete", policy_model.at_route_map("SHARED"))
     for vrf in VRFS:
         assert router_config(r1, vrf) == {}
+
+
+@pytest.mark.parametrize("family", [4, 6])
+@pytest.mark.parametrize("vrf", VRFS)
+def test_nht_filter_goes_with_its_map(r1, vrf, family):
+    """The nexthop filter and its route-map deleted in one commit: the next
+    hops that the route-map denied are resolved again."""
+    maps = policy_model.route_maps(
+        policy_model.route_map("GOES", policy_model.entry(10, "deny"))
+    )
+    edit_ok(r1, "merge", policy_model.ROUTE_MAPS, maps)
+    configure(
+        r1,
+        [
+            '%s next-hop-tracking ipv%d-filter protocol static route-map "GOES"'
+            % (router(vrf), family)
+        ],
+    )
+    expect(check_nht_maps, r1, vrf, family, {"static": "GOES"})
+    expect(check_direct, r1, vrf, family, False)
+    tracking = vrf_xpath(vrf, "/frr-router:router/next-hop-tracking")
+    edits_ok(
+        r1,
+        [
+            ("delete", tracking, None),
+            ("delete", policy_model.at_route_map("GOES"), None),
+        ],
+    )
+    expect(check_nht_maps, r1, vrf, family, {"static": "none"})
+    expect(check_direct, r1, vrf, family, True)
+    assert router_config(r1, vrf) == {}
 
 
 @pytest.mark.parametrize("family", [4, 6])

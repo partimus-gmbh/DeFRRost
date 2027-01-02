@@ -135,16 +135,21 @@ void pim_rp_free(struct pim_instance *pim)
 }
 
 /*
- * Given an RP's prefix-list, return the RP's rp_info for that prefix-list
+ * A mapping belongs to its source: the configuration, Auto-RP or the bootstrap
+ * router. It is found by that, its RP and its prefix-list, or without one its
+ * group, so that no source ends or changes what another one says.
  */
-static struct rp_info *pim_rp_find_prefix_list(struct pim_instance *pim, pim_addr rp,
-					       const struct prefix_list *plist)
+static struct rp_info *pim_rp_find_mapping(struct pim_instance *pim, pim_addr rp,
+					   const struct prefix *group,
+					   const struct prefix_list *plist, enum rp_source rp_src)
 {
 	struct listnode *node;
 	struct rp_info *rp_info;
 
 	for (ALL_LIST_ELEMENTS_RO(pim->rp_list, node, rp_info)) {
-		if (!pim_addr_cmp(rp, rp_info->rp.rpf_addr) && rp_info->plist == plist)
+		if (rp_info->rp_src == rp_src && rp_info->plist == plist &&
+		    !pim_addr_cmp(rp, rp_info->rp.rpf_addr) &&
+		    (plist || !prefix_cmp(&rp_info->group, group)))
 			return rp_info;
 	}
 
@@ -168,23 +173,19 @@ static int pim_rp_prefix_list_used(struct pim_instance *pim, const struct prefix
 }
 
 /*
- * Given an RP's address, return the RP's rp_info that is an exact match for
- * 'group'. Prefix-list RPs are skipped: their group is 224.0.0.0/4 too, but
- * they are looked up by prefix-list (`pim_rp_find_prefix_list`).
+ * The one mapping of exactly this group, whatever its source and its RP. NULL
+ * without one, also for the 224.0.0.0/4 pseudo-RP while it has no address.
  */
-static struct rp_info *pim_rp_find_exact(struct pim_instance *pim, pim_addr rp,
-					 const struct prefix *group)
+static struct rp_info *pim_rp_find_group(struct pim_instance *pim, const struct prefix *group)
 {
-	struct listnode *node;
+	struct route_node *rn = route_node_lookup(pim->rp_table, group);
 	struct rp_info *rp_info;
 
-	for (ALL_LIST_ELEMENTS_RO(pim->rp_list, node, rp_info)) {
-		if (!rp_info->plist && !pim_addr_cmp(rp, rp_info->rp.rpf_addr) &&
-		    prefix_same(&rp_info->group, group))
-			return rp_info;
-	}
-
-	return NULL;
+	if (!rn)
+		return NULL;
+	rp_info = rn->info;
+	route_unlock_node(rn);
+	return pim_rpf_addr_is_inaddr_any(&rp_info->rp) ? NULL : rp_info;
 }
 
 /*
@@ -206,10 +207,33 @@ static struct rp_info *pim_rp_find_exact(struct pim_instance *pim, pim_addr rp,
  */
 
 /*
- * Given a group, return the rp_info for that group
+ * The RP of new gets its groups in the place of those that the mapping old gives
+ * it: a prefix-list replaces everything, a group the prefix-list. An Auto-RP
+ * message says all groups of its RP, the other sources name them one by one.
+ * Another source than that of old takes nothing away.
  */
-struct rp_info *pim_rp_find_match_group(struct pim_instance *pim,
-					       const struct prefix *group)
+static bool pim_rp_replaces(const struct rp_info *new, const struct rp_info *old)
+{
+	if (old->rp_src != new->rp_src || pim_addr_cmp(old->rp.rpf_addr, new->rp.rpf_addr))
+		return false;
+	if (new->plist || old->plist)
+		return true;
+	return prefix_cmp(&old->group, &new->group) != 0 && new->rp_src == RP_SRC_AUTORP;
+}
+
+/* A group of the configuration stands beside the prefix-list of a learned RP. */
+static bool pim_rp_refuses(const struct rp_info *old, const struct rp_info *new)
+{
+	return !pim_rp_replaces(new, old) &&
+	       (old->rp_src == RP_SRC_STATIC || new->rp_src != RP_SRC_STATIC);
+}
+
+/*
+ * Given a group, return the rp_info for that group. With a mapping that is to
+ * come: as it is without the prefix-lists that do not refuse this one.
+ */
+static struct rp_info *pim_rp_match_group(struct pim_instance *pim, const struct prefix *group,
+					  const struct rp_info *new)
 {
 	struct listnode *node;
 	struct rp_info *best = NULL;
@@ -249,6 +273,8 @@ struct rp_info *pim_rp_find_match_group(struct pim_instance *pim,
 	bp = NULL;
 	for (ALL_LIST_ELEMENTS_RO(pim->rp_list, node, rp_info)) {
 		if (rp_info->plist) {
+			if (new && !pim_rp_refuses(rp_info, new))
+				continue;
 			if (prefix_list_apply_ext(rp_info->plist, &entry, group, true) ==
 				    PREFIX_DENY ||
 			    !entry)
@@ -316,6 +342,11 @@ struct rp_info *pim_rp_find_match_group(struct pim_instance *pim,
 		best = rp_info;
 
 	return best;
+}
+
+struct rp_info *pim_rp_find_match_group(struct pim_instance *pim, const struct prefix *group)
+{
+	return pim_rp_match_group(pim, group, NULL);
 }
 
 /*
@@ -475,15 +506,24 @@ void pim_upstream_update(struct pim_instance *pim, struct pim_upstream *up)
 
 }
 
+/* Nothing refuses the mapping new any more: those that it replaces go. */
+static void pim_rp_del_replaced(struct pim_instance *pim, const struct rp_info *new)
+{
+	struct listnode *node, *nnode;
+	struct rp_info *old;
+
+	for (ALL_LIST_ELEMENTS(pim->rp_list, node, nnode, old))
+		if (pim_rp_replaces(new, old))
+			pim_rp_del(pim, old->rp.rpf_addr, old->group, old->plist, old->rp_src);
+}
+
 int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	       struct prefix_list *plist, enum rp_source rp_src_flag)
 {
 	int result = 0;
 	struct rp_info *rp_info;
 	struct rp_info *rp_all;
-	struct listnode *node, *nnode;
 	struct rp_info *tmp_rp_info;
-	char buffer[BUFSIZ];
 	pim_addr nht_p;
 	struct route_node *rn = NULL;
 	struct pim_upstream *up;
@@ -502,7 +542,7 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 		/*
 		 * Return if the prefix-list is already configured for this RP
 		 */
-		if (pim_rp_find_prefix_list(pim, rp_addr, plist)) {
+		if (pim_rp_find_mapping(pim, rp_addr, &group, plist, rp_src_flag)) {
 			XFREE(MTYPE_PIM_RP, rp_info);
 			return PIM_SUCCESS;
 		}
@@ -515,27 +555,9 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 			return PIM_RP_PFXLIST_IN_USE;
 		}
 
-		/*
-		 * Free any existing rp_info entries for this RP
-		 */
-		for (ALL_LIST_ELEMENTS(pim->rp_list, node, nnode,
-				       tmp_rp_info)) {
-			if (!pim_addr_cmp(rp_info->rp.rpf_addr,
-					  tmp_rp_info->rp.rpf_addr)) {
-				if (tmp_rp_info->plist)
-					pim_rp_del_config(pim, rp_addr, NULL,
-							  tmp_rp_info->plist);
-				else
-					pim_rp_del_config(
-						pim, rp_addr,
-						prefix2str(&tmp_rp_info->group,
-							   buffer, BUFSIZ),
-						NULL);
-			}
-		}
-
 		policy_object_hold(&plist->obj);
 		rp_info->plist = plist;
+		pim_rp_del_replaced(pim, rp_info);
 	} else {
 		rp_all = pim_rp_get_root(pim);
 
@@ -548,23 +570,38 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 		}
 
 		/*
-		 * Remove any prefix-list rp_info entries for this RP
+		 * Everything that refuses the group comes before the first change:
+		 * an RP whose new group is refused keeps what it has.
 		 */
-		for (ALL_LIST_ELEMENTS(pim->rp_list, node, nnode,
-				       tmp_rp_info)) {
-			if (tmp_rp_info->plist &&
-			    (!pim_addr_cmp(rp_info->rp.rpf_addr,
-					   tmp_rp_info->rp.rpf_addr))) {
-				pim_rp_del_config(pim, rp_addr, NULL,
-						  tmp_rp_info->plist);
+		tmp_rp_info = pim_rp_find_group(pim, &rp_info->group);
+		if (!tmp_rp_info || pim_addr_cmp(tmp_rp_info->rp.rpf_addr, rp_addr)) {
+			/*
+			 * Barf if this group is already covered by the prefix-list of
+			 * some other RP. The 224.0.0.0/4 pseudo-RP covers its range,
+			 * even when a prefix-list RP matches it too.
+			 */
+			struct rp_info *covering = NULL;
+
+			if (!prefix_same(&rp_info->group, &rp_all->group))
+				covering = pim_rp_match_group(pim, &rp_info->group, rp_info);
+			if (covering && covering->plist) {
+				XFREE(MTYPE_PIM_RP, rp_info);
+				return PIM_GROUP_PFXLIST_OVERLAP;
+			}
+
+			/* A group of the configuration goes to no other RP. */
+			if (tmp_rp_info && tmp_rp_info->rp_src == RP_SRC_STATIC) {
+				XFREE(MTYPE_PIM_RP, rp_info);
+				return PIM_GROUP_OVERLAP;
 			}
 		}
+
+		pim_rp_del_replaced(pim, rp_info);
 
 		/*
 		 * Take over the 224.0.0.0/4 group if the rp is INADDR_ANY
 		 */
-		if (prefix_same(&rp_all->group, &rp_info->group) &&
-		    pim_rpf_addr_is_inaddr_any(&rp_all->rp)) {
+		if (!tmp_rp_info && prefix_same(&rp_all->group, &rp_info->group)) {
 			rp_all->rp.rpf_addr = rp_info->rp.rpf_addr;
 			rp_all->rp_src = rp_src_flag;
 			XFREE(MTYPE_PIM_RP, rp_info);
@@ -616,56 +653,16 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 		}
 
 		/*
-		 * Return if the group is already configured for this RP
+		 * The one mapping of this group is this RP already, or it becomes it
 		 */
-		tmp_rp_info = pim_rp_find_exact(pim, rp_addr, &rp_info->group);
 		if (tmp_rp_info) {
-			if ((tmp_rp_info->rp_src != rp_src_flag)
-			    && (rp_src_flag == RP_SRC_STATIC))
+			if (pim_addr_cmp(tmp_rp_info->rp.rpf_addr, rp_addr))
+				result = pim_rp_change(pim, rp_addr, tmp_rp_info->group,
+						       rp_src_flag);
+			else if (rp_src_flag == RP_SRC_STATIC)
 				tmp_rp_info->rp_src = rp_src_flag;
 			XFREE(MTYPE_PIM_RP, rp_info);
 			return result;
-		}
-
-		/*
-		 * Barf if this group is already covered by some other RP. The
-		 * 224.0.0.0/4 pseudo-RP covers its range, even when a
-		 * prefix-list RP matches it too.
-		 */
-		if (prefix_same(&rp_info->group, &rp_all->group))
-			tmp_rp_info = rp_all;
-		else
-			tmp_rp_info = pim_rp_find_match_group(pim, &rp_info->group);
-
-		if (tmp_rp_info) {
-			if (tmp_rp_info->plist) {
-				XFREE(MTYPE_PIM_RP, rp_info);
-				return PIM_GROUP_PFXLIST_OVERLAP;
-			} else {
-				/*
-				 * If the only RP that covers this group is an
-				 * RP configured for
-				 * 224.0.0.0/4 that is fine, ignore that one.
-				 * For all others
-				 * though we must return PIM_GROUP_OVERLAP
-				 */
-				if (prefix_same(&rp_info->group,
-						&tmp_rp_info->group)) {
-					if ((rp_src_flag == RP_SRC_STATIC)
-					    && (tmp_rp_info->rp_src
-						== RP_SRC_STATIC)) {
-						XFREE(MTYPE_PIM_RP, rp_info);
-						return PIM_GROUP_OVERLAP;
-					}
-
-					result = pim_rp_change(
-						pim, rp_addr,
-						tmp_rp_info->group,
-						rp_src_flag);
-					XFREE(MTYPE_PIM_RP, rp_info);
-					return result;
-				}
-			}
 		}
 	}
 
@@ -718,29 +715,6 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	return PIM_SUCCESS;
 }
 
-void pim_rp_del_config(struct pim_instance *pim, pim_addr rp_addr, const char *group_range,
-		       struct prefix_list *plist)
-{
-	struct prefix group;
-	int result;
-
-	if (group_range == NULL) {
-		result = 0;
-		pim_get_all_mcast_group(&group);
-	} else
-		result = str2prefix(group_range, &group);
-
-	if (!result) {
-		if (PIM_DEBUG_PIM_TRACE)
-			zlog_debug(
-				"%s: String to prefix failed for %pPAs group",
-				__func__, &rp_addr);
-		return;
-	}
-
-	pim_rp_del(pim, rp_addr, group, plist, RP_SRC_STATIC);
-}
-
 int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	       struct prefix_list *plist, enum rp_source rp_src_flag)
 {
@@ -755,11 +729,7 @@ int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	struct bsm_rpinfo *bsrp = NULL;
 	bool upstream_updated = false;
 
-	if (plist)
-		rp_info = pim_rp_find_prefix_list(pim, rp_addr, plist);
-	else
-		rp_info = pim_rp_find_exact(pim, rp_addr, &group);
-
+	rp_info = pim_rp_find_mapping(pim, rp_addr, &group, plist, rp_src_flag);
 	if (!rp_info)
 		return PIM_RP_NOT_FOUND;
 
@@ -772,11 +742,11 @@ int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 		zlog_debug("%s: Delete RP %pPA for the group (%s:%u:%u)%pFX", __func__, &rp_addr,
 			   PIM_DEBUG_VRF(pim->vrf), &group);
 
-	/* While static RP is getting deleted, we need to check if dynamic RP
-	 * present for the same group in BSM RP table, then install the dynamic
-	 * RP for the group node into the main rp table
+	/* While the RP of another source is getting deleted, we need to check if
+	 * dynamic RP present for the same group in BSM RP table, then install the
+	 * dynamic RP for the group node into the main rp table
 	 */
-	if (rp_src_flag == RP_SRC_STATIC && !was_plist) {
+	if (rp_src_flag != RP_SRC_BSR && !was_plist) {
 		bsgrp = pim_bsm_get_bsgrp_node(&pim->global_scope, &group);
 
 		if (bsgrp) {
