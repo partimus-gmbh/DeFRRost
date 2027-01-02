@@ -2895,8 +2895,8 @@ static void check_restored(const char *name, const char *want)
 	mac = zebra_evpn_mac_lookup(zevpn, &restored_mac);
 	if (mac)
 		strlcat(got,
-			!CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO)	   ? "MAC "
-			: CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ? "neighbor's-MAC "
+			!zevpn_mac_unsaid(&mac->own)		   ? "MAC "
+			: mac->own.remote != ZEVPN_MAC_REMOTE_NONE ? "neighbor's-MAC "
 								   : "held-MAC ",
 			sizeof(got));
 	if (zebra_evpn_neigh_lookup(zevpn, &restored_host))
@@ -3053,7 +3053,7 @@ static void check_told(const char *name, const char *want)
 
 	assert(zevpn);
 	mac = zebra_evpn_mac_lookup(zevpn, &local_mac);
-	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+	if (mac && zevpn_mac_at_node(&mac->own))
 		strlcat(got, "local ", sizeof(got));
 	/* a MAC's VTEP that is not flooded to is no word of its own */
 	vtep = zebra_evpn_vtep_find(zevpn, &restored_vtep);
@@ -3066,16 +3066,15 @@ static void check_told(const char *name, const char *want)
 	if (zebra_evpn_neigh_lookup(zevpn, &restored_host))
 		strlcat(got, "neighbor ", sizeof(got));
 	mac = zebra_evpn_mac_lookup(zevpn, &active_mac);
-	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+	if (mac && zevpn_mac_at_node(&mac->own))
 		strlcat(got,
-			mac->hold_timer					   ? "holding "
-			: CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_ACTIVE) ? "active "
-									   : "own ",
+			mac->hold_timer	       ? "holding "
+			: mac->own.peer_active ? "active "
+					       : "own ",
 			sizeof(got));
 	mac = zebra_evpn_mac_lookup(zevpn, &proxy_mac);
-	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
-		strlcat(got, CHECK_FLAG(mac->flags, ZEBRA_MAC_ES_PEER_PROXY) ? "proxy " : "own ",
-			sizeof(got));
+	if (mac && zevpn_mac_at_node(&mac->own))
+		strlcat(got, mac->own.peer_proxy ? "proxy " : "own ", sizeof(got));
 	if (zebra_evpn_rcv_paths(zevpn, &irb_mac))
 		strlcat(got, "IRB-peer ", sizeof(got));
 	if (got[0])
@@ -4018,7 +4017,7 @@ static void withdrawn_macip_here_rows(void)
 	check_restored("a host that is here now, the leaf it was on withdraws it", "flood MAC");
 	mac = zebra_evpn_mac_lookup(zebra_evpn_lookup(BD_VNI), &restored_mac);
 	check("a host that is here now, its MAC is a local one",
-	      mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ? "local" : "not local", "local");
+	      mac && zevpn_mac_at_node(&mac->own) ? "local" : "not local", "local");
 }
 
 /* the kernel's own neighbor on the restored MAC, a second address of its host */
@@ -4062,8 +4061,8 @@ static void check_moved(const char *name, unsigned int first, const char *want)
 			told |= strmatch(sent_at(first)->host, "02:00:00:00:09:01");
 	snprintfrr(got, sizeof(got), "%s, %s",
 		   !mac					      ? "none"
-		   : CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)  ? "local"
-		   : CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ? "remote"
+		   : zevpn_mac_at_node(&mac->own)	      ? "local"
+		   : mac->own.remote != ZEVPN_MAC_REMOTE_NONE ? "remote"
 							      : "held",
 		   told ? "told" : "not told");
 	check(name, got, want);
@@ -4605,8 +4604,12 @@ static void order_state(char *buf, size_t size)
 	for (byte = (const uint8_t *)&walked; byte < (const uint8_t *)(&walked + 1); byte++)
 		len += snprintfrr(buf + len, size - len, "%x", *byte);
 	if (mac)
-		len += snprintfrr(buf + len, size - len, " mac %x %u %u", mac->flags, mac->rem_seq,
-				  listcount(mac->neigh_list));
+		len += snprintfrr(buf + len, size - len, " mac %d%d %d%d %d%d%d %d%d%d %u %u",
+				  mac->own.host, mac->own.host_static, mac->own.peer_active,
+				  mac->own.peer_proxy, mac->own.remote, mac->own.route_sticky,
+				  mac->own.route_gateway, mac->own.gateway,
+				  mac->own.gateway_anycast, mac->own.gateway_route,
+				  mac->own.remote_seq, listcount(mac->neigh_list));
 	if (n)
 		len += snprintfrr(buf + len, size - len, " neighbor %x", n->flags);
 	if (vtep)
@@ -4654,10 +4657,10 @@ static void order_rules(bool ended, const char **broken)
 
 	if (walked.flood && (!vtep || vtep->flood_control != (int)walked.choice))
 		broken[CHOICE_STAYS] = vtep ? "another choice" : "no VTEP";
-	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO) && list_isempty(mac->neigh_list))
+	if (mac && zevpn_mac_unsaid(&mac->own) && list_isempty(mac->neigh_list))
 		broken[HELD_ALONE] = "a MAC";
-	if (mac && !CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_REMOTE) &&
-	    CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY | ZEBRA_MAC_REMOTE_DEF_GW))
+	if (mac && !(zevpn_mac_at_node(&mac->own) || mac->own.remote != ZEVPN_MAC_REMOTE_NONE) &&
+	    (zevpn_mac_is_sticky(&mac->own) || mac->own.route_gateway))
 		broken[ENDED_MAC] = "a flag of the peer's";
 	if (walked.hurried)
 		broken[YOUNG_WAITS] = "a row";
@@ -4690,7 +4693,7 @@ static void order_rules(bool ended, const char **broken)
 		broken[SAID_STAYS] = "the router MAC of the bridge and the next hop";
 
 	if (kernel.bridge_mac == ROW_HOST && !walked.mac && !walked.address &&
-	    !(mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)))
+	    !(mac && zevpn_mac_at_node(&mac->own)))
 		broken[HOST_TOLD] = "the host";
 }
 

@@ -322,9 +322,9 @@ static void zebra_evpn_neigh_dad_settle(struct zebra_evpn *zevpn, struct zebra_n
 		return;
 
 	if (!frozen) {
-		if (n->mac && CHECK_FLAG(n->mac->flags, ZEBRA_MAC_LOCAL)) {
+		if (n->mac && zevpn_mac_at_node(&n->mac->own)) {
 			ZEBRA_NEIGH_SET_ACTIVE(n);
-			n->loc_seq = n->mac->loc_seq;
+			n->loc_seq = n->mac->own.seq;
 		} else {
 			ZEBRA_NEIGH_SET_INACTIVE(n);
 			n->loc_seq = 0;
@@ -926,7 +926,7 @@ void zebra_evpn_process_neigh_on_local_mac_change(struct zebra_evpn *zevpn,
 					COND_FLAG(n->flags, ZEBRA_NEIGH_LOCAL_INACTIVE,
 						  !zneigh_host_active(n));
 				ZEBRA_NEIGH_SET_ACTIVE(n);
-				n->loc_seq = zmac->loc_seq;
+				n->loc_seq = zmac->own.seq;
 				ready = zebra_evpn_neigh_is_ready_for_bgp(n);
 				if (!zebra_evpn_neigh_frozen(n))
 					zebra_evpn_neigh_send_add_del_to_client(n, was_ready,
@@ -1254,7 +1254,7 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 			return -1;
 		}
 	} else {
-		if (CHECK_FLAG(zmac->flags, ZEBRA_MAC_REMOTE)) {
+		if (zmac->own.remote != ZEVPN_MAC_REMOTE_NONE) {
 			/*
 			 * We don't change the MAC to local upon a neighbor
 			 * learn event, we wait for the explicit local MAC
@@ -1361,10 +1361,9 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 			}
 			if (old_zmac) {
 				is_old_mac_dup = old_zmac->dad_duplicate;
-				old_mac_seq = CHECK_FLAG(old_zmac->flags,
-							 ZEBRA_MAC_REMOTE)
-						      ? old_zmac->rem_seq
-						      : old_zmac->loc_seq;
+				old_mac_seq = old_zmac->own.remote != ZEVPN_MAC_REMOTE_NONE
+						      ? old_zmac->own.remote_seq
+						      : old_zmac->own.seq;
 				neigh_mac_change = upd_mac_seq = true;
 				zebra_evpn_local_neigh_deref_mac(n);
 			}
@@ -1386,11 +1385,9 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 				old_zmac = n->mac;
 				if (old_zmac) {
 					is_old_mac_dup = old_zmac->dad_duplicate;
-					old_mac_seq =
-						CHECK_FLAG(old_zmac->flags,
-							   ZEBRA_MAC_REMOTE)
-							? old_zmac->rem_seq
-							: old_zmac->loc_seq;
+					old_mac_seq = old_zmac->own.remote != ZEVPN_MAC_REMOTE_NONE
+							      ? old_zmac->own.remote_seq
+							      : old_zmac->own.seq;
 					neigh_mac_change = upd_mac_seq = true;
 					zebra_evpn_local_neigh_deref_mac(n);
 				}
@@ -1418,12 +1415,10 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 	if (upd_mac_seq) {
 		uint32_t seq1, seq2;
 
-		seq1 = CHECK_FLAG(zmac->flags, ZEBRA_MAC_REMOTE)
-			       ? zmac->rem_seq + 1
-			       : zmac->loc_seq;
+		seq1 = zmac->own.remote != ZEVPN_MAC_REMOTE_NONE ? zmac->own.remote_seq + 1
+								 : zmac->own.seq;
 		seq2 = neigh_mac_change ? old_mac_seq + 1 : 0;
-		mac_new_seq = zmac->loc_seq < MAX(seq1, seq2) ? MAX(seq1, seq2)
-							      : zmac->loc_seq;
+		mac_new_seq = zmac->own.seq < MAX(seq1, seq2) ? MAX(seq1, seq2) : zmac->own.seq;
 	}
 
 	if (local_inactive)
@@ -1461,12 +1456,12 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 	/* Before we program this in BGP, we need to check if MAC is locally
 	 * learnt. If not, force neighbor to be inactive and reset its seq.
 	 */
-	if (!CHECK_FLAG(zmac->flags, ZEBRA_MAC_LOCAL)) {
+	if (!zevpn_mac_at_node(&zmac->own)) {
 		zebra_evpn_local_neigh_update_log("local", n, is_router, local_inactive, false,
 						  false, false, "auto-mac");
 		ZEBRA_NEIGH_SET_INACTIVE(n);
 		n->loc_seq = 0;
-		zmac->loc_seq = mac_new_seq;
+		zebra_evpn_mac_seq_set(zmac, mac_new_seq);
 		return 0;
 	}
 
@@ -1477,13 +1472,11 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 	 * neighbors associated with the MAC to BGP, else just inform this
 	 * neighbor.
 	 */
-	if (upd_mac_seq && zmac->loc_seq != mac_new_seq) {
+	if (upd_mac_seq && zmac->own.seq != mac_new_seq) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug(
-				"Seq changed for MAC %pEA VNI %u - old %u new %u",
-				macaddr, zevpn->vni,
-				zmac->loc_seq, mac_new_seq);
-		zmac->loc_seq = mac_new_seq;
+			zlog_debug("Seq changed for MAC %pEA VNI %u - old %u new %u", macaddr,
+				   zevpn->vni, zmac->own.seq, mac_new_seq);
+		zebra_evpn_mac_seq_set(zmac, mac_new_seq);
 		if (zebra_evpn_mac_send_add_to_client(zmac))
 			return -1;
 		zebra_evpn_process_neigh_on_local_mac_change(zevpn, zmac, 1,
@@ -1491,7 +1484,7 @@ static int zebra_evpn_local_neigh_learn(struct zebra_evpn *zevpn, struct interfa
 		return 0;
 	}
 
-	n->loc_seq = zmac->loc_seq;
+	n->loc_seq = zmac->own.seq;
 
 	if (!neigh_on_hold) {
 		ZEBRA_NEIGH_SET_ACTIVE(n);

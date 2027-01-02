@@ -456,7 +456,7 @@ static void numbers_run_out(void)
 {
 	static struct zebra_evpn zevpn;
 	struct zebra_mac mac = { .zevpn = &zevpn,
-				 .flags = ZEBRA_MAC_REMOTE,
+				 .own.remote = ZEVPN_MAC_REMOTE_SAID,
 				 .reporter = vtep_of(2) };
 	struct ipaddr first = vtep_of(2), second = vtep_of(3);
 	esi_t esi = esi_of(1);
@@ -525,7 +525,7 @@ static void way_changes_over(void)
 	static struct zevpn_binding binding;
 	static struct zebra_evpn zevpn = { .binding = &binding };
 	struct zebra_mac mac = { .zevpn = &zevpn,
-				 .flags = ZEBRA_MAC_REMOTE,
+				 .own.remote = ZEVPN_MAC_REMOTE_SAID,
 				 .neigh_list = list_new(),
 				 .reporter = vtep_of(2) };
 	const uint16_t flags = ZAPI_ES_VTEP_FLAG_NEXT_HOP | ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE;

@@ -160,7 +160,7 @@ static void l2_local_mac_take(struct hash_bucket *bucket, void *arg)
 	const struct zebra_mac *mac = bucket->data;
 	struct ethaddr **macs = arg;
 
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && !CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB))
+	if (zevpn_mac_is_here(&mac->own))
 		*darr_append(*macs) = mac->macaddr;
 }
 
@@ -190,7 +190,7 @@ static void l2_hosts_end(struct zebra_evpn *zevpn, bool with_macs)
 	darr_foreach_p (macs, macaddr) {
 		/* one that was kept for its neighbors alone went with them */
 		mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-		if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+		if (mac && zevpn_mac_is_here(&mac->own))
 			zebra_evpn_del_local_mac(zevpn, mac, false);
 	}
 	darr_free(macs);

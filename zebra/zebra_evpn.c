@@ -1129,9 +1129,7 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 	 * zebra refused the route when it came (zebra_evpn_rcv.h): nothing of
 	 * it is installed, the IRB entries stay.
 	 */
-	if ((mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) &&
-	     CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB)) ||
-	    (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))) {
+	if ((mac && mac->own.gateway) || (n && CHECK_FLAG(n->flags, ZEBRA_NEIGH_IRB))) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
 			zlog_debug("VNI %u: ignoring remote MACIP DEL MAC %pEA%s%s of an IRB entry",
 				   vni, macaddr, ipa_len ? " IP " : "",
@@ -1170,17 +1168,17 @@ void zebra_evpn_rem_macip_uninstall(struct zebra_evpn *zevpn, const struct ethad
 	 * as LOCAL and reachable, avoid deleting this entry instead
 	 * use kerenel local entry to update during unfreeze time.
 	 */
-	if (zebra_evpn_mac_frozen(mac) && CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE)) {
+	if (zebra_evpn_mac_frozen(mac) && mac->own.remote != ZEVPN_MAC_REMOTE_NONE) {
 		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("%s: MAC %pEA (flags 0x%x) is remote and duplicate, read kernel for local entry",
-				   __func__, macaddr, mac->flags);
+			zlog_debug("%s: MAC %pEA is remote and duplicate, read kernel for local entry",
+				   __func__, macaddr);
 		dplane_fdb_read_specific_mac(zns, zif->brslave_info.br_if, macaddr,
 					     vnip->access_vlan);
 	}
 
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL))
+	if (zevpn_mac_at_node(&mac->own))
 		zebra_evpn_sync_mac_del(mac);
-	else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE))
+	else if (mac->own.remote != ZEVPN_MAC_REMOTE_NONE)
 		zebra_evpn_rem_mac_del(zevpn, mac);
 }
 
@@ -1242,8 +1240,7 @@ static int mac_on_index_ends(struct hash_bucket *bucket, void *arg)
 	struct zebra_mac *mac = bucket->data;
 	const ifindex_t *ifindex = arg;
 
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) && !CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) &&
-	    !mac->es && mac->fwd_info.local.ifindex == *ifindex)
+	if (zevpn_mac_is_here(&mac->own) && !mac->es && mac->fwd_info.local.ifindex == *ifindex)
 		zebra_evpn_del_local_mac(mac->zevpn, mac, false);
 	return HASHWALK_CONTINUE;
 }

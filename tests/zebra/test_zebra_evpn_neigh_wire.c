@@ -1085,16 +1085,16 @@ static void gateway_takes(bool lets_go_first)
 	     "svi10 1 host a, svi10 2 sync a");
 	mac = zebra_evpn_mac_lookup(evpn, &mac_a);
 	zebra_evpn_neigh_release_mac(evpn, mac);
-	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_IRB);
+	mac->own.gateway = true;
 	if (lets_go_first) {
-		UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB);
+		mac->own.gateway = false;
 		settle();
 		rows("a gateway set lets go of it at once", "svi10 1 host a");
 		return;
 	}
 	settle();
 	rows("a gateway set takes it", "");
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_IRB);
+	mac->own.gateway = false;
 	settle();
 	rows("the set lets go", "");
 }
@@ -1687,7 +1687,7 @@ static void hosts_go(void)
 	settle();
 	rows("the route of one ends", "svi10 2 remote b");
 	mac = zebra_evpn_mac_add(evpn, &mac_c);
-	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_IRB);
+	mac->own.gateway = true;
 	zebra_evpn_neigh_irb_set(evpn, &addr, mac, svi10->ifindex, ZEBRA_NEIGH_IRB, 0);
 	settle();
 	rows("a gateway set takes the address of the other one", "");
@@ -2147,7 +2147,7 @@ static void refused_host(void)
 {
 	struct zebra_mac *mac = zebra_evpn_mac_add(evpn, &mac_c);
 
-	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_IRB);
+	mac->own.gateway = true;
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_c, NUD_REACHABLE);
 	settle();
 	rows("a host says a gateway's MAC", "");
@@ -2192,7 +2192,7 @@ static struct zebra_mac *mac_at_port(const struct ethaddr *addr)
 {
 	struct zebra_mac *mac = zebra_evpn_mac_add(evpn, addr);
 
-	SET_FLAG(mac->flags, ZEBRA_MAC_LOCAL);
+	mac->own.host = ZEVPN_MAC_HOST_HEARD;
 	mac->fwd_info.local.ifindex = bond->ifindex;
 	return mac;
 }
@@ -2233,8 +2233,8 @@ static void comes_with_the_address(void)
 	kernel_has(svi10, 1, ZNEIGH_HOSTS, &mac_b, NUD_REACHABLE);
 	check("it answers the kernel", "local b");
 	printf("%s, its number is above the route's: %s\n", ipv6 ? "IPv6" : "IPv4",
-	       mac->loc_seq == sequence + 1 ? "OK" : "failed");
-	failed |= mac->loc_seq != sequence + 1;
+	       mac->own.seq == sequence + 1 ? "OK" : "failed");
+	failed |= mac->own.seq != sequence + 1;
 
 	kernel_drop(kernel_find(svi10->ifindex, &addr));
 	settle();
@@ -2261,8 +2261,8 @@ static void mac_goes(bool here)
 {
 	struct zebra_mac *mac = zebra_evpn_mac_lookup(evpn, &mac_a);
 
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE | ZEBRA_MAC_AUTO | ZEBRA_MAC_LOCAL);
-	SET_FLAG(mac->flags, here ? ZEBRA_MAC_LOCAL : ZEBRA_MAC_REMOTE);
+	mac->own.host = here ? ZEVPN_MAC_HOST_HEARD : ZEVPN_MAC_HOST_NONE;
+	mac->own.remote = here ? ZEVPN_MAC_REMOTE_NONE : ZEVPN_MAC_REMOTE_SAID;
 	if (here)
 		mac->fwd_info.local.ifindex = bond->ifindex;
 	zebra_evpn_mac_fwd_changed(mac);
@@ -2630,7 +2630,7 @@ static void mac_of_a_peer(void)
 	mac_route_in(evpn, &mac_a);
 	settle();
 	mac = zebra_evpn_mac_lookup(evpn, &mac_b);
-	ok = mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) &&
+	ok = mac && zevpn_mac_at_node(&mac->own) &&
 	     zebra_evpn_mac_place(mac).at == ZFDB_PLACE_NETWORK;
 	printf("%s, the MAC of a peer is local without a port: %s\n", ipv6 ? "IPv6" : "IPv4",
 	       ok ? "OK" : "failed");
