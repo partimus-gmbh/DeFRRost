@@ -3007,7 +3007,9 @@ incoming/outgoing directions.
    outside an RD's table of a VPN RIB, a VRF import outside a unicast RIB,
    an EVPN import outside a unicast RIB and the tables of EVPN, an ES import
    outside the tables of EVPN), a path that names the record of another
-   source (``pathNamingRecordOfAnother``), and a copy whose source was freed
+   source (``pathNamingRecordOfAnother``), a second import of one VPN path
+   in a VRF, not removed (``secondImportsOfOnePath``), and a copy whose
+   source was freed
    while it held it (an orphan). It reports the events since bgpd started,
    each due zero: a copy whose reference was set twice, and a source freed
    while copies held it, with the number of those copies. It counts the

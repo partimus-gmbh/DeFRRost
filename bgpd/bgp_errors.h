@@ -112,6 +112,7 @@ enum bgp_log_refs {
 	EC_BGP_MGMTD_LOST,
 	EC_BGP_COPY_SOURCE_FREED,
 	EC_BGP_COPY_EXPORT_KEY,
+	EC_BGP_COPY_IMPORT_TWICE,
 };
 
 extern void bgp_error_init(void);

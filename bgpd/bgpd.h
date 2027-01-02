@@ -362,6 +362,12 @@ struct vpn_policy {
  * eligibility of now.
  */
 #define BGP_VPN_POLICY_TOVPN_LEAKED (1 << 10)
+/*
+ * The instance ends and imports no more, whatever its import policy says
+ * (vpn_leak_import_end()). A fact of the instance and not of its
+ * configuration: nothing clears it.
+ */
+#define BGP_VPN_POLICY_FROMVPN_ENDED (1 << 11)
 
 	/*
 	 * If we are importing another vrf into us keep a list of
