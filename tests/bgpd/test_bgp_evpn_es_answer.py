@@ -13,7 +13,8 @@ class TestBgpEvpnEsAnswer(frrtest.TestMultiOut):
 CASES = [
     "a segment is local",
     "the group of a host route",
-    "no group: the setting off, no MAC/IP route or no numbers",
+    "the setting off or no numbers: a host route has the members of the group",
+    "no MAC/IP route: the segment is not asked",
     "the hosts are asked when an answer is another one",
     "the last EAD route of one kind goes: the host waits",
     "the EAD routes of both kinds go: the host goes by its next hop",
@@ -29,7 +30,8 @@ CASES = [
     "found: the setting changes without an ask",
     "found: the group gets its numbers without an ask",
     "found: the segment leaves the tenant without an ask",
-    "found: the group's hosts are asked with groups off",
+    "found: the hosts that name the members are not asked for others",
+    "found: the hosts that name a group are asked for its members",
     "found: the selection at the end of a restart skips the hosts asked in it",
 ]
 

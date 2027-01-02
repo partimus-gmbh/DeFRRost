@@ -165,9 +165,9 @@ static enum bgp_nht_reaction reaction_due(const struct bgp_nht_listener *l, bool
 		return l->status == Connect || l->ends_at_loss ? loss[l->status]
 							       : BGP_NHT_REACT_NOTHING;
 	if (l->status == Idle && l->may_start && !l->was_up)
-		return BGP_NHT_REACT_START;
+		return l->early ? BGP_NHT_REACT_LATER : BGP_NHT_REACT_START;
 	if (l->status == Active && !(l->has_socket || l->retry_queued || l->passive || l->bfd_held))
-		return BGP_NHT_REACT_RETRY;
+		return l->early ? BGP_NHT_REACT_LATER : BGP_NHT_REACT_RETRY;
 	return BGP_NHT_REACT_NOTHING;
 }
 
@@ -177,7 +177,7 @@ static bool every_reaction(void)
 
 	bad = false;
 	for (int status = Idle; status < BGP_STATUS_MAX; status++)
-		for (unsigned int bits = 0; bits < 1 << 8; bits++) {
+		for (unsigned int bits = 0; bits < 1 << 9; bits++) {
 			struct bgp_nht_listener listener = {
 				.status = status,
 				.has_socket = bits & 1,
@@ -187,6 +187,7 @@ static bool every_reaction(void)
 				.may_start = bits & 16,
 				.ends_at_loss = bits & 32,
 				.was_up = bits & 64,
+				.early = bits & 256,
 			};
 			bool up = bits & 128;
 

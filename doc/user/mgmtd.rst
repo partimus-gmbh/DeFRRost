@@ -302,9 +302,8 @@ outlived MGMTd. Commits meanwhile are part of the configuration it gets, and
 it validates each commit that changes a path it subscribed to: MGMTd sends it
 the whole configuration the commit would give it, the backend checks it as
 any commit and does not apply it. When it refuses it, the commit is refused
-as by any other backend: the load fails with the backend's reason, a refused
-YANG section is kept in :file:`FILE.yang-rejected` (:ref:`md-cli`), and
-running stays as it was.
+as by any other backend: the load fails with the backend's reason, and running
+stays as it was.
 
 What a backend has a say in is narrower than every commit:
 

@@ -105,6 +105,9 @@ enum bgp_fsm_state_progress {
 
 /* Prototypes. */
 
+/* BFD holds the neighbor back no longer: it is dialled as one whose next hop has come */
+extern void bgp_fsm_bfd_released(struct peer_connection *connection, struct peer *peer);
+
 /*
  * Tell a connection of the neighbor peer, its own or its incoming one, that
  * the next hop is up or lost. State and socket are the connection's, the

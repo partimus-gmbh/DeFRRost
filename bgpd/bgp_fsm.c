@@ -24,6 +24,7 @@
 #include "lib/json.h"
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_accept_decide.h"
+#include "bgpd/bgp_dial_pace.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_errors.h"
@@ -458,6 +459,32 @@ static bool bgp_peer_may_start(struct peer_connection *connection)
 	       peer->bgp->vrf_id != VRF_UNKNOWN;
 }
 
+/* The time of bgp_dial_back_due() */
+static int64_t bgp_dial_now(void)
+{
+	struct timeval now;
+
+	monotime(&now);
+	return now.tv_sec * INT64_C(1000) + now.tv_usec / 1000;
+}
+
+/*
+ * The address of peer is reachable again: its waits start anew. Returns the
+ * milliseconds until it is dialled.
+ */
+static long bgp_dial_back(struct peer *peer)
+{
+	const uint32_t first = peer_cfg_connect_retry(peer);
+	const int64_t now = bgp_dial_now();
+
+	peer->dial_back.pending = true;
+	peer->v_connect = bgp_dial_wait(BGP_DIAL_BACK, peer->v_connect, first,
+					BGP_MAX_CONNECT_RETRY,
+					CHECK_FLAG(peer->flags, PEER_FLAG_CONNECT_RETRY_BACKOFF));
+	peer->v_start = BGP_INIT_START_TIMER;
+	return bgp_dial_back_due(&peer->dial_back, now, first, BGP_MAX_CONNECT_RETRY) - now;
+}
+
 /* Hook function called after bgp event is occered.  And vty's
    neighbor command invoke this function after making neighbor
    structure. */
@@ -475,10 +502,14 @@ void bgp_timer_set(struct peer_connection *connection)
 		   inactive.  All other timer must be turned off */
 		if (!bgp_peer_may_start(connection)) {
 			event_cancel(&connection->t_start);
+		} else if (connection->nht_back && !event_is_scheduled(connection->t_start)) {
+			event_add_timer_msec(bm->master, bgp_start_timer, connection,
+					     bgp_dial_back(peer), &connection->t_start);
 		} else {
 			BGP_TIMER_ON(connection->t_start, bgp_start_timer,
 				     peer->v_start);
 		}
+		connection->nht_back = false;
 		event_cancel(&connection->t_connect);
 		event_cancel(&connection->t_holdtime);
 		bgp_keepalives_off(connection);
@@ -664,10 +695,10 @@ static void bgp_connect_timer(struct event *event)
 		 * (a configured time above it stays), without it the time is
 		 * the configured one, also after the backoff was turned off.
 		 */
-		if (!CHECK_FLAG(peer->flags, PEER_FLAG_CONNECT_RETRY_BACKOFF))
-			peer->v_connect = peer_cfg_connect_retry(peer);
-		else if (peer->v_connect < BGP_MAX_CONNECT_RETRY)
-			peer->v_connect = MIN(BGP_MAX_CONNECT_RETRY, peer->v_connect * 2);
+		peer->v_connect =
+			bgp_dial_wait(BGP_DIAL_OVER, peer->v_connect, peer_cfg_connect_retry(peer),
+				      BGP_MAX_CONNECT_RETRY,
+				      CHECK_FLAG(peer->flags, PEER_FLAG_CONNECT_RETRY_BACKOFF));
 		EVENT_VAL(event) = ConnectRetry_timer_expired;
 		bgp_event(event); /* bgp_event unlocks peer */
 	}
@@ -2086,6 +2117,7 @@ void bgp_fsm_change_status(struct peer_connection *connection,
 		bgp->established_peers++;
 		/* Reset the retry timer if we already established */
 		peer->v_connect = peer_cfg_connect_retry(peer);
+		peer->dial_back = (struct bgp_dial_back){};
 	} else if ((peer_established(connection)) && (status != Established))
 		bgp->established_peers--;
 
@@ -2641,10 +2673,15 @@ bgp_connect_success_w_delayopen(struct peer_connection *connection)
 	return BGP_FSM_SUCCESS;
 }
 
-/* What a connection in status does when it is told about the next hop of the neighbor peer */
+/*
+ * What a connection in status does when it is told about the next hop of the
+ * neighbor peer. paced: a word of next hop tracking, which can come any number of
+ * times.
+ */
 static void bgp_fsm_nht_react(struct peer_connection *connection, struct peer *peer,
-			      enum bgp_fsm_status status, bool up, bool was_up)
+			      enum bgp_fsm_status status, bool up, bool was_up, bool paced)
 {
+	const int64_t now = bgp_dial_now();
 	struct bgp_nht_listener listener = {
 		.status = status,
 		.has_socket = connection->fd >= 0,
@@ -2656,15 +2693,38 @@ static void bgp_fsm_nht_react(struct peer_connection *connection, struct peer *p
 		.ends_at_loss = peer->gtsm_hops == BGP_GTSM_HOPS_CONNECTED ||
 				peer->bgp->fast_convergence,
 		.was_up = was_up,
+		.early = paced &&
+			 bgp_dial_back_due(&peer->dial_back, now, peer_cfg_connect_retry(peer),
+					   BGP_MAX_CONNECT_RETRY) > now,
 	};
+	long wait;
 
 	switch (bgp_nht_reaction(&listener, up)) {
 	case BGP_NHT_REACT_NOTHING:
+		/* the end of this attempt can be queued, by a loss just before */
+		if (paced && up && status == Connect)
+			connection->nht_back = true;
 		break;
 	case BGP_NHT_REACT_START:
+		if (paced)
+			bgp_dial_back(peer);
 		BGP_EVENT_ADD(connection, BGP_Start);
 		break;
+	case BGP_NHT_REACT_LATER:
+		wait = bgp_dial_back(peer);
+		if (status == Idle) {
+			event_cancel(&connection->t_start);
+			event_add_timer_msec(bm->master, bgp_start_timer, connection, wait,
+					     &connection->t_start);
+		} else {
+			event_cancel(&connection->t_connect);
+			event_add_timer_msec(bm->master, bgp_dial_wait_timer, connection, wait,
+					     &connection->t_connect);
+		}
+		break;
 	case BGP_NHT_REACT_RETRY:
+		if (paced)
+			bgp_dial_back(peer);
 		event_cancel(&connection->t_connect);
 		event_add_event(bm->master, bgp_event, connection, ConnectRetry_timer_expired,
 				&connection->t_nht_retry);
@@ -2682,7 +2742,12 @@ static void bgp_fsm_nht_react(struct peer_connection *connection, struct peer *p
 void bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
 			bool has_valid_nexthops, bool was_up)
 {
-	bgp_fsm_nht_react(connection, peer, connection->status, has_valid_nexthops, was_up);
+	bgp_fsm_nht_react(connection, peer, connection->status, has_valid_nexthops, was_up, true);
+}
+
+void bgp_fsm_bfd_released(struct peer_connection *connection, struct peer *peer)
+{
+	bgp_fsm_nht_react(connection, peer, connection->status, true, false, false);
 }
 
 /* TCP connect fail */
@@ -2710,7 +2775,7 @@ bgp_connect_fail(struct peer_connection *connection)
 	 */
 	if (ret == BGP_FSM_SUCCESS && peer->cur_event == TCP_connection_open_failed &&
 	    bgp_peer_nht_event(peer, BGP_PEER_NHT_FAILED).retry)
-		bgp_fsm_nht_react(connection, peer, Active, true, false);
+		bgp_fsm_nht_react(connection, peer, Active, true, false, true);
 	return ret;
 }
 
@@ -2741,6 +2806,7 @@ static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 	enum connect_result status;
 
 	connection->dial_waits = false;
+	connection->nht_back = false;
 	bgp_peer_conf_if_to_su_update(connection);
 
 	if (connection->su.sa.sa_family == AF_UNSPEC) {
@@ -2827,6 +2893,9 @@ static enum bgp_fsm_state_progress bgp_start(struct peer_connection *connection)
 	assert(!connection->t_read);
 	assert(!CHECK_FLAG(connection->thread_flags, PEER_THREAD_WRITES_ON));
 	assert(!CHECK_FLAG(connection->thread_flags, PEER_THREAD_READS_ON));
+	/* it makes no dial for a passive neighbor */
+	if (!CHECK_FLAG(peer->flags, PEER_FLAG_PASSIVE))
+		bgp_dial_back_made(&peer->dial_back, bgp_dial_now());
 	status = bgp_connect(connection);
 
 	frrtrace(2, frr_bgp, connection_attempt, peer, status);

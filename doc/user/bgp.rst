@@ -279,7 +279,11 @@ active, so a value that follows the profile prints no line.
 ``timers/connect-retry-backoff`` of a neighbor, a group or
 ``neighbor-defaults`` decides whether the interval between attempts to open
 the TCP connection (``timers/connect-retry``) doubles after each attempt
-that runs out (up to 120 seconds, until a session is established). Unset,
+that runs out (up to 120 seconds, until a session is established). It
+starts anew when the neighbor's address is reachable again after it was not:
+the neighbor is tried at once then, though not more than once in each
+``timers/connect-retry`` (120 seconds at most) for a route that comes and goes. A neighbor on a
+connected subnet that is only silent is reachable all the time in this sense. Unset,
 it is on in ``traditional`` and off in ``datacenter``. ``show bgp neighbors json`` shows it as
 ``connectRetryBackoff``.
 

@@ -19,6 +19,7 @@
 #include "evpn_lease.h"
 #include "iana_afi.h"
 #include "asn.h"
+#include "bgpd/bgp_dial_pace.h"
 #include "bgpd/bgp_dpath.h"
 #include "bgpd/bgp_gr_table.h"
 #include "bgpd/bgp_own_as.h"
@@ -1718,6 +1719,11 @@ struct peer_connection {
 	 * or t_connect starts the dial.
 	 */
 	bool dial_waits;
+	/*
+	 * In Connect: the next hop came. If that attempt ends in Idle, the start
+	 * is due as for an idle neighbor that hears it (bgp_dial_back_due()).
+	 */
+	bool nht_back;
 
 	/* Thread flags */
 	_Atomic uint32_t thread_flags;
@@ -1975,6 +1981,8 @@ struct peer {
 	enum bgp_nht_known nht_told;
 	/* told UP by this entry, and no loss since: kept while nothing is known */
 	bool nht_was_up;
+	/* its address came back: when it was dialled for that, and whether it still is to be */
+	struct bgp_dial_back dial_back;
 	/* it asks again (bgp_peer_nht_request()), only while it holds an entry */
 	struct event *t_nht_request;
 

@@ -17,7 +17,7 @@ bool bgp_evpn_es_answer_local(bool known, bool local, bool bypass, bool closed)
 enum bgp_evpn_es_group bgp_evpn_es_answer_group(bool setting, bool macip,
 						enum bgp_evpn_es_tenant tenant, bool numbered)
 {
-	if (!setting || !macip || !numbered)
+	if (!macip)
 		return BGP_EVPN_ES_GROUP_NONE;
 
 	switch (tenant) {
@@ -26,7 +26,7 @@ enum bgp_evpn_es_group bgp_evpn_es_answer_group(bool setting, bool macip,
 	case BGP_EVPN_ES_TENANT_WAITING:
 		return BGP_EVPN_ES_GROUP_WAIT;
 	case BGP_EVPN_ES_TENANT_ACTIVE:
-		return BGP_EVPN_ES_GROUP_USED;
+		return setting && numbered ? BGP_EVPN_ES_GROUP_USED : BGP_EVPN_ES_GROUP_LISTED;
 	}
 	return BGP_EVPN_ES_GROUP_NONE;
 }
@@ -46,7 +46,8 @@ bool bgp_evpn_es_ask_local(bool before, bool after)
 	return before != after;
 }
 
-bool bgp_evpn_es_ask_group(enum bgp_evpn_es_group before, enum bgp_evpn_es_group after)
+bool bgp_evpn_es_ask_group(enum bgp_evpn_es_group before, enum bgp_evpn_es_group after,
+			   bool members)
 {
-	return before != after;
+	return before != after || (members && after == BGP_EVPN_ES_GROUP_LISTED);
 }

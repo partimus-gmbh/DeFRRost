@@ -462,9 +462,8 @@ Each loader treats the section as it treats the text:
 
 ``vtysh -d DAEMON`` with ``-b`` or ``-f``
    With a ``DAEMON`` other than ``mgmtd`` the section is not handled: the text
-   goes to ``DAEMON``, the section is skipped without a message and
-   ``FILE.yang-rejected`` is left as it is. The service scripts load the file
-   so into a daemon they start alone. ``vtysh -d mgmtd`` loads the section.
+   goes to ``DAEMON``, and the section is skipped without a message. The
+   service scripts load the file so into a daemon they start alone. ``vtysh -d mgmtd`` loads the section.
 
 vtysh hands mgmtd its share of a file, the lines mgmtd takes and the
 section, as one load request: ``vtysh -b``, ``vtysh -f`` and ``vtysh
