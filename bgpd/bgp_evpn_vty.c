@@ -409,6 +409,7 @@ static void evpn_l2vni_fill_json(json_object *json_vni, struct evpn_bd *vpn,
 	json_object_string_add(json_vni, "type", "L2");
 	json_object_int_add(json_vni, "incarnation", vpn->incarnation);
 	json_object_string_add(json_vni, "inKernel", evpn_bd_is_live(vpn) ? "True" : "False");
+	json_object_boolean_add(json_vni, "waitsForImport", bgp_evpn_import_waits(vpn));
 	bgp_evpn_rd_json(json_vni, "rd", "rdNone", evpn_bd_held_rd(vpn), asnotation,
 			 evpn_bd_rd_none(vpn, none, sizeof(none)));
 	json_object_string_addf(json_vni, "originatorIp", "%pIA", &vpn->originator_ip);
@@ -523,6 +524,8 @@ static void display_l2vni(struct vty *vty, struct evpn_bd *vpn, json_object *jso
 		if (evpn_bd_is_live(vpn))
 			vty_out(vty, " (known to the kernel)");
 		vty_out(vty, "\n");
+		if (bgp_evpn_import_waits(vpn))
+			vty_out(vty, "  Waits for the routes that came before it\n");
 
 		vty_out(vty, "  Type: %s\n", "L2");
 		vty_out(vty, "  Tenant-Vrf: %s\n", vrf_id_to_name(vpn->tenant_vrf_id));
@@ -3333,6 +3336,8 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 			json_object_int_add(json, "numVnis", num_vnis);
 			json_object_int_add(json, "numL2Vnis", num_l2vnis);
 			json_object_int_add(json, "numL3Vnis", num_l3vnis);
+			json_object_int_add(json, "waitingForImport",
+					    bgp_evpn_import_open(bgp_evpn));
 		} else {
 			vty_out(vty, "Advertise All VNI flag: %s\n",
 				is_evpn_enabled() ? "Enabled" : "Disabled");
@@ -3347,6 +3352,8 @@ DEFPY(show_bgp_l2vpn_evpn_vni,
 					: "Disabled");
 			vty_out(vty, "Number of L2 VNIs: %u\n", num_l2vnis);
 			vty_out(vty, "Number of L3 VNIs: %u\n", num_l3vnis);
+			vty_out(vty, "L2 VNIs that wait for their import: %zu\n",
+				bgp_evpn_import_open(bgp_evpn));
 		}
 		evpn_show_all_vnis(vty, bgp_evpn, json);
 	} else {

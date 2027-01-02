@@ -5078,13 +5078,12 @@ int bgp_delete(struct bgp *bgp)
 	struct vrf *vrf;
 	afi_t afi;
 	safi_t safi;
-	uint32_t vni_count;
-	struct evpn_bd *vpn = NULL;
 	struct bgp *bgp_default = bgp_get_default();
 	struct bgp_clearing_info *cinfo;
 	struct peer_connection *connection;
-	uint32_t b_ann_cnt = 0, b_l2_cnt = 0;
-	uint32_t a_ann_cnt = 0, a_l2_cnt = 0;
+	uint32_t b_ann_cnt = 0;
+	uint32_t a_ann_cnt = 0;
+	size_t waiting;
 
 	assert(bgp);
 
@@ -5099,26 +5098,15 @@ int bgp_delete(struct bgp *bgp)
 		    zebra_announce_count(&bm->zebra_announce_early_head);
 	bgp_zebra_announce_drop(bgp, NULL);
 
-	/*
-	 * Pop all VPNs yet to be processed for remote routes install if the
-	 * bgp-evpn instance is getting deleted
-	 */
-	if (bgp == bgp_get_evpn()) {
-		b_l2_cnt = zebra_l2_vni_count(&bm->zebra_l2_vni_head);
-		vni_count = b_l2_cnt;
-		while (vni_count) {
-			vpn = zebra_l2_vni_pop(&bm->zebra_l2_vni_head);
-			UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ADD);
-			vni_count--;
-		}
-	}
+	/* its bridge domains get no routes any more */
+	waiting = bgp_evpn_import_open(bgp);
+	bgp_evpn_import_stop(bgp);
 
 	if (BGP_DEBUG(zebra, ZEBRA)) {
 		a_ann_cnt = zebra_announce_count(&bm->zebra_announce_head) +
 			    zebra_announce_count(&bm->zebra_announce_early_head);
-		a_l2_cnt = zebra_l2_vni_count(&bm->zebra_l2_vni_head);
-		zlog_debug("FIFO Cleanup Count during BGP %s deletion :: Zebra Announce - before %u after %u :: BGP L2_VNI - before %u after %u",
-			   bgp->name_pretty, b_ann_cnt, a_ann_cnt, b_l2_cnt, a_l2_cnt);
+		zlog_debug("FIFO Cleanup Count during BGP %s deletion :: Zebra Announce - before %u after %u :: bridge domains that waited for routes %zu",
+			   bgp->name_pretty, b_ann_cnt, a_ann_cnt, waiting);
 	}
 
 	/* Cleanup for peer connection batching */
@@ -9850,7 +9838,6 @@ void bgp_master_init(struct event_loop *master, const int buffer_size,
 
 	zebra_announce_init(&bm->zebra_announce_head);
 	zebra_announce_init(&bm->zebra_announce_early_head);
-	zebra_l2_vni_init(&bm->zebra_l2_vni_head);
 	bm->bgp = list_new();
 	bm->listen_sockets = list_new();
 	bm->port = BGP_PORT_DEFAULT;
@@ -10172,7 +10159,6 @@ void bgp_terminate(void)
 	event_cancel(&bm->t_rmap_update);
 	event_cancel(&bm->t_bgp_sync_label_manager);
 	event_cancel(&bm->t_bgp_zebra_route);
-	event_cancel(&bm->t_bgp_zebra_l2_vni);
 
 	bgp_mac_finish();
 }

@@ -4949,62 +4949,47 @@ static int is_route_matching_for_vrf(struct bgp *bgp_vrf, struct bgp_path_info *
 	return 0;
 }
 
+/* The ways an EVI is found by a route target of a route. */
+#define EVPN_RT_WAYS 2
+
 /*
- * Given a route entry and a VNI, see if this route entry should be
- * imported into the VNI i.e., RTs match.
+ * The EVIs that import by the ith extended community of ecom, a list per way,
+ * NULL for none: by the whole route target, and by its local administrator
+ * alone, which lets a VNI be the route target for eBGP peers too.
  */
-static int is_route_matching_for_vni(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_path_info *pi)
+static void evpn_evis_of_rt(struct bgp *bgp, const struct ecommunity *ecom, uint32_t i,
+			    struct list *evis[EVPN_RT_WAYS])
 {
-	struct attr *attr = pi->attr;
-	struct ecommunity *ecom;
-	uint32_t i;
+	struct ecommunity_val *eval = (struct ecommunity_val *)(ecom->val + i * ecom->unit_size);
+	const uint8_t type = eval->val[0], sub_type = eval->val[1];
+	struct bgp_evpn_l2vni_wildcard_irt_node *wildcard_irt = NULL;
+	struct bgp_evpn_l2vni_fq_irt_node *fq_irt;
+	uint32_t local_admin_nbo;
 
-	assert(attr);
-	/* Route should have valid RT to be even considered. */
-	if (!bgp_attr_exists(attr, BGP_ATTR_EXT_COMMUNITIES))
-		return 0;
+	evis[0] = evis[1] = NULL;
+	if (sub_type != ECOMMUNITY_ROUTE_TARGET)
+		return;
+	fq_irt = bgp_evpn_lookup_l2vni_fq_irt_node(bgp, eval);
+	if (bgp_evpn_wildcard_rt_local_admin_from_eval(type, eval, &local_admin_nbo))
+		wildcard_irt = bgp_evpn_lookup_l2vni_wildcard_irt_node(bgp, local_admin_nbo);
+	evis[0] = fq_irt ? fq_irt->evis : NULL;
+	evis[1] = wildcard_irt ? wildcard_irt->evis : NULL;
+}
 
-	ecom = bgp_attr_get_ecommunity(attr);
-	if (!ecom || !ecom->size)
-		return 0;
+/* Whether the bridge domain imports the route by one of its route targets. */
+static bool is_route_matching_for_vni(struct bgp *bgp, struct evpn_bd *vpn,
+				      struct bgp_path_info *pi)
+{
+	const struct ecommunity *ecom = bgp_attr_get_ecommunity(pi->attr);
+	struct list *evis[EVPN_RT_WAYS];
 
-	/* For each extended community RT, see if it matches this VNI. If any RT
-	 * matches, we're done.
-	 */
-	for (i = 0; i < ecom->size; i++) {
-		uint8_t *pnt;
-		uint8_t type, sub_type;
-		struct ecommunity_val *eval;
-		uint32_t local_admin_nbo;
-		struct bgp_evpn_l2vni_fq_irt_node *fq_irt;
-		struct bgp_evpn_l2vni_wildcard_irt_node *wildcard_irt;
-
-		/* Only deal with RTs */
-		pnt = (ecom->val + (i * ecom->unit_size));
-		eval = (struct ecommunity_val *)(ecom->val + (i * ecom->unit_size));
-		type = *pnt++;
-		sub_type = *pnt++;
-		if (sub_type != ECOMMUNITY_ROUTE_TARGET)
-			continue;
-
-		/* See if this RT matches specified VNIs import RTs */
-		fq_irt = bgp_evpn_lookup_l2vni_fq_irt_node(bgp, eval);
-		if (fq_irt && listnode_lookup(fq_irt->evis, vpn->evi))
-			return 1;
-
-		/* Also check for a wildcard (non-exact) match, on the
-		 * local-admin sub-field alone. This is to facilitate using
-		 * VNI as the RT for EBGP peering too.
-		 */
-		if (bgp_evpn_wildcard_rt_local_admin_from_eval(type, eval, &local_admin_nbo)) {
-			wildcard_irt = bgp_evpn_lookup_l2vni_wildcard_irt_node(bgp,
-									       local_admin_nbo);
-			if (wildcard_irt && listnode_lookup(wildcard_irt->evis, vpn->evi))
-				return 1;
-		}
+	for (uint32_t i = 0; ecom && i < ecom->size; i++) {
+		evpn_evis_of_rt(bgp, ecom, i, evis);
+		for (size_t way = 0; way < array_size(evis); way++)
+			if (evis[way] && listnode_lookup(evis[way], vpn->evi))
+				return true;
 	}
-
-	return 0;
+	return false;
 }
 
 /*
@@ -5160,172 +5145,207 @@ static void install_uninstall_routes_for_vrf(struct bgp *bgp_vrf, bool install, 
 	}
 }
 
-#define BGP_PROC_L2VNI_LIMIT 10
-static int install_evpn_remote_route_per_l2vni(struct bgp *bgp, struct bgp_path_info *pi,
-					       const struct prefix_evpn *evp)
+/* A received route of evp that goes into the bridge domains with its route targets. */
+static bool evpn_route_for_bds(struct bgp_path_info *pi, const struct prefix_evpn *evp)
 {
-	int ret = 0;
-	uint8_t vni_iter = 0;
-	struct evpn_bd *t_vpn = NULL;
-	struct evpn_bd *t_vpn_next = NULL;
-
-	for (t_vpn = zebra_l2_vni_first(&bm->zebra_l2_vni_head);
-	     t_vpn && vni_iter < BGP_PROC_L2VNI_LIMIT; t_vpn = t_vpn_next) {
-		t_vpn_next = zebra_l2_vni_next(&bm->zebra_l2_vni_head, t_vpn);
-		vni_iter++;
-		/*
-		 * Skip install/uninstall if the route entry is not needed to
-		 * be imported into the VNI i.e. RTs dont match
-		 */
-		if (!is_route_matching_for_vni(bgp, t_vpn, pi))
-			continue;
-
-		ret = install_evpn_route_entry(bgp, t_vpn, evp, pi);
-
-		if (ret) {
-			flog_err(EC_BGP_EVPN_FAIL,
-				 "%u: Failed to install EVPN %s route in VNI %u during BP",
-				 bgp->vrf_id, bgp_evpn_route_type_str[evp->prefix.route_type].str,
-				 t_vpn->vni);
-			zebra_l2_vni_del(&bm->zebra_l2_vni_head, t_vpn);
-
-			return ret;
-		}
+	switch (evp->prefix.route_type) {
+	case BGP_EVPN_AD_ROUTE:
+	case BGP_EVPN_MAC_IP_ROUTE:
+	case BGP_EVPN_IMET_ROUTE:
+		break;
+	case BGP_EVPN_ES_ROUTE:
+	case BGP_EVPN_IP_PREFIX_ROUTE:
+		return false;
 	}
-
-	return 0;
+	return CHECK_FLAG(pi->flags, BGP_PATH_VALID) && pi->type == ZEBRA_ROUTE_BGP &&
+	       pi->sub_type == BGP_ROUTE_NORMAL;
 }
 
 /*
- * Install or uninstall routes of specified type that are appropriate for this
- * particular VNI.
+ * The routes of dest into the bridge domains that the walk serves. The route
+ * targets of a route name its bridge domains, so none is asked in vain. One
+ * that does not take a route logs it and gets the next ones.
  */
-static int install_uninstall_routes_for_vni_walk(struct bgp *bgp, struct evpn_bd *vpn, bool install)
+static void evpn_import_dest(struct bgp *bgp, struct bgp_dest *dest)
 {
-	struct bgp_rd_iter rd_it;
-	afi_t afi;
-	safi_t safi;
-	struct bgp_dest *dest;
-	struct bgp_table *table;
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+	struct list *evis[EVPN_RT_WAYS];
+	const struct ecommunity *ecom;
 	struct bgp_path_info *pi;
-	int ret = 0;
-	uint8_t count = 0;
-	bool walk_fifo = false;
+	struct listnode *node;
+	struct evpn_evi *evi;
 
-	afi = AFI_L2VPN;
-	safi = SAFI_EVPN;
-
-	if (!bgp) {
-		walk_fifo = true;
-		bgp = bgp_get_evpn();
-		if (!bgp) {
-			zlog_warn("%s: No BGP EVPN instance found...", __func__);
-
-			return -1;
-		}
-	}
-
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("%s: Total %u L2VNI VPNs pending to be processed for remote route installation",
-			   __func__, (uint32_t)zebra_l2_vni_count(&bm->zebra_l2_vni_head));
-	/*
-	 * Walk entire global routing table and evaluate routes which could be
-	 * imported into this VPN. Note that we cannot just look at the routes
-	 * for the VNI's RD - remote routes applicable for this VNI could have
-	 * any RD.
-	 * Note: EVPN routes are a 2-level table.
-	 */
-	for (table = bgp_rd_first(&rd_it, bgp->rib[afi][safi]); table;
-	     table = bgp_rd_next(&rd_it)) {
-		for (dest = bgp_table_top(table); dest;
-		     dest = bgp_route_next(dest)) {
-			const struct prefix_evpn *evp =
-				(const struct prefix_evpn *)bgp_dest_get_prefix(
-					dest);
-
-			/* Proceed only for AD, MAC_IP and IMET routes */
-			switch (evp->prefix.route_type) {
-			case BGP_EVPN_AD_ROUTE:
-			case BGP_EVPN_MAC_IP_ROUTE:
-			case BGP_EVPN_IMET_ROUTE:
-				break;
-			case BGP_EVPN_ES_ROUTE:
-			case BGP_EVPN_IP_PREFIX_ROUTE:
-				continue;
-			}
-
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
-			     pi = pi->next) {
-				/*
-				 * Skip install/uninstall if
-				 * - Not a valid remote routes
-				 * - Install & evpn route matchesi macvrf SOO
-				 */
-				if (!(CHECK_FLAG(pi->flags, BGP_PATH_VALID) &&
-				      pi->type == ZEBRA_ROUTE_BGP &&
-				      pi->sub_type == BGP_ROUTE_NORMAL) ||
-				    (install && bgp_evpn_route_matches_macvrf_soo(pi, evp)))
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+		if (!evpn_route_for_bds(pi, evp) || bgp_evpn_route_matches_macvrf_soo(pi, evp))
+			continue;
+		ecom = bgp_attr_get_ecommunity(pi->attr);
+		for (uint32_t i = 0; ecom && i < ecom->size; i++) {
+			evpn_evis_of_rt(bgp, ecom, i, evis);
+			for (size_t way = 0; way < array_size(evis); way++) {
+				if (!evis[way])
 					continue;
-
-				if (walk_fifo) {
-					ret = install_evpn_remote_route_per_l2vni(bgp, pi, evp);
-					if (ret) {
-						bgp_rd_iter_done(&rd_it);
-						bgp_dest_unlock_node(dest);
-						return ret;
-					}
-				} else {
-					/*
-					 * Skip install/uninstall if the route
-					 * entry is not needed to be imported
-					 * into the VNI i.e. RTs dont match
-					 */
-					if (!is_route_matching_for_vni(bgp, vpn, pi))
-						continue;
-
-					if (install)
-						ret = install_evpn_route_entry(bgp, vpn, evp, pi);
-					else
-						ret = uninstall_evpn_route_entry(bgp, vpn, evp, pi);
-
-					if (ret) {
-						flog_err(EC_BGP_EVPN_FAIL,
-							 "%u: Failed to %s EVPN %s route in VNI %u",
-							 bgp->vrf_id,
-							 install ? "install" : "uninstall",
-							 bgp_evpn_route_type_str[evp->prefix.route_type]
-								 .str,
-							 vpn->vni);
-
-						bgp_rd_iter_done(&rd_it);
-						bgp_dest_unlock_node(dest);
-						return ret;
-					}
-				}
+				for (ALL_LIST_ELEMENTS_RO(evis[way], node, evi))
+					if (evi->bd->import.state == EVPN_IMPORT_WALKED)
+						install_evpn_route_entry(bgp, evi->bd, evp, pi);
 			}
 		}
 	}
-
-	if (walk_fifo) {
-		while (count < BGP_PROC_L2VNI_LIMIT) {
-			vpn = zebra_l2_vni_pop(&bm->zebra_l2_vni_head);
-			if (!vpn)
-				return 0;
-
-			UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ADD);
-			count++;
-		}
-	}
-
-	return 0;
 }
 
-int install_uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn, bool install)
+/*
+ * The walk goes on, until e has used its time (NULL: to its end). What it holds
+ * between two events is the key of its place: the route there, its RD and every
+ * other route may go or come.
+ */
+static void evpn_import_walk(struct bgp *bgp, struct event *e)
 {
-	int ret = install_uninstall_routes_for_vni_walk(bgp, vpn, install);
+	struct bgp_table *rib = bgp->rib[AFI_L2VPN][SAFI_EVPN];
+	struct bgp_evpn_info *info = bgp->evpn_info;
+	struct bgp_dest *dest = NULL;
+	struct bgp_rib_iter it;
 
+	switch (evpn_import_next(&info->import)) {
+	case EVPN_IMPORT_REST:
+		return;
+	case EVPN_IMPORT_BEGIN:
+		if (BGP_DEBUG(zebra, ZEBRA))
+			zlog_debug("A walk over the EVPN table for %zu bridge domains begins",
+				   evpn_import_open(&info->import));
+		evpn_import_begin(&info->import);
+		dest = bgp_rib_first(&it, rib);
+		break;
+	case EVPN_IMPORT_GO_ON:
+		dest = bgp_rib_resume(&it, rib, &info->import_key, BGP_RIB_RESUME_AFTER);
+		break;
+	}
+	for (; dest; dest = bgp_rib_next(&it)) {
+		evpn_import_dest(bgp, dest);
+		if (e && event_should_yield(e))
+			break;
+	}
+	bgp_rib_iter_save(&it, &info->import_key);
+	bgp_rib_iter_done(&it);
+	if (!dest)
+		evpn_import_end(&info->import);
 	bgp_path_dest_selections_check();
-	return ret;
+}
+
+/* a commit or a start of zebra brings bridge domains one behind the other */
+#define EVPN_IMPORT_GATHER_MS 10
+
+static void evpn_import_event(struct event *e);
+
+static void evpn_import_schedule(struct bgp *bgp)
+{
+	struct bgp_evpn_info *info = bgp->evpn_info;
+
+	switch (evpn_import_next(&info->import)) {
+	case EVPN_IMPORT_REST:
+		event_cancel(&info->t_import);
+		break;
+	case EVPN_IMPORT_BEGIN:
+		event_add_timer_msec(bm->master, evpn_import_event, bgp, EVPN_IMPORT_GATHER_MS,
+				     &info->t_import);
+		break;
+	case EVPN_IMPORT_GO_ON:
+		event_add_event(bm->master, evpn_import_event, bgp, 0, &info->t_import);
+		break;
+	}
+}
+
+static void evpn_import_event(struct event *e)
+{
+	struct bgp *bgp = EVENT_ARG(e);
+
+	evpn_import_walk(bgp, e);
+	evpn_import_schedule(bgp);
+}
+
+/*
+ * The bridge domain is live and needs the routes that came before. Later: zebra
+ * tells many bridge domains in a row, and a walk for each before the next one is
+ * read costs their number times the table.
+ */
+static void evpn_bd_import_ask(struct bgp *bgp, struct evpn_bd *vpn)
+{
+	if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+		return;
+	evpn_import_ask(&bgp->evpn_info->import, &vpn->import);
+	evpn_import_schedule(bgp);
+}
+
+/* The bridge domain is not live any more, or ends. */
+static void evpn_bd_import_leave(struct bgp *bgp, struct evpn_bd *vpn)
+{
+	evpn_import_leave(&bgp->evpn_info->import, &vpn->import);
+	evpn_import_schedule(bgp);
+}
+
+void bgp_evpn_import_stop(struct bgp *bgp)
+{
+	if (!bgp->evpn_info)
+		return;
+	evpn_import_leave_all(&bgp->evpn_info->import);
+	evpn_import_schedule(bgp);
+}
+
+static void evpn_bd_table_prune(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_table *table)
+{
+	struct bgp_path_info *pi, *parent;
+	struct bgp_path_walk walk;
+	struct bgp_dest *dest;
+
+	for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest)) {
+		bgp_path_walk_start(&walk, dest);
+		while ((pi = bgp_path_walk_next(&walk))) {
+			if (CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) || !pi->extra ||
+			    !pi->extra->vrfleak ||
+			    pi->extra->vrfleak->link.kind != BGP_COPY_EVPN_IMPORT)
+				continue;
+			parent = pi->extra->vrfleak->parent;
+			if (!is_route_matching_for_vni(bgp, vpn, parent))
+				uninstall_evpn_route_entry(bgp, vpn,
+							   (const struct prefix_evpn *)
+								   bgp_dest_get_prefix(parent->net),
+							   parent);
+		}
+	}
+}
+
+/*
+ * The import route targets of the bridge domain changed, and it is mapped to the
+ * new ones: the routes in its tables that they do not name go. At once, also in
+ * a hold: a route that changes or goes finds its copies by the route targets, so
+ * a bridge domain never has one that they do not name. The others are not
+ * touched, and zebra keeps them.
+ */
+void bgp_evpn_prune_routes(struct bgp *bgp, struct evpn_bd *vpn)
+{
+	evpn_bd_table_prune(bgp, vpn, vpn->mac_table);
+	evpn_bd_table_prune(bgp, vpn, vpn->ip_table);
+	bgp_path_dest_selections_check();
+}
+
+bool bgp_evpn_import_waits(const struct evpn_bd *vpn)
+{
+	return vpn->import.state != EVPN_IMPORT_DONE;
+}
+
+size_t bgp_evpn_import_open(const struct bgp *bgp)
+{
+	return bgp->evpn_info ? evpn_import_open(&bgp->evpn_info->import) : 0;
+}
+
+uint64_t bgp_evpn_import_walks(const struct bgp *bgp)
+{
+	return bgp->evpn_info ? bgp->evpn_info->import.walks : 0;
+}
+
+void bgp_evpn_import_finish(struct bgp *bgp)
+{
+	while (bgp_evpn_import_open(bgp))
+		evpn_import_walk(bgp, NULL);
+	evpn_import_schedule(bgp);
 }
 
 /* Install any existing remote routes applicable for this VRF into VRF RIB. This
@@ -5387,23 +5407,6 @@ void bgp_evpn_vrf_install_routes(struct bgp *bgp_vrf)
 	install_routes_for_vrf(bgp_vrf);
 }
 
-/*
- * Install any existing remote routes applicable for this VNI into its
- * routing table. This is invoked when a VNI becomes "live" or its Import
- * RT is changed.
- */
-static int install_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
-{
-	/*
-	 * Install type-3 routes followed by type-2 routes - the ones applicable
-	 * for this VNI.
-	 */
-	/* held, the release installs under the final RTs */
-	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_INSTALL))
-		return 0;
-	return install_uninstall_routes_for_vni(bgp, vpn, true);
-}
-
 /* uninstall routes from l3vni vrf. */
 static void uninstall_routes_for_vrf(struct bgp *bgp_vrf)
 {
@@ -5463,19 +5466,6 @@ void bgp_evpn_vrf_rt2_receive_apply(struct bgp *bgp_vrf)
 		uninstall_macip_copies_in_vrf(bgp_vrf);
 	else if (bgp_vrf->l3vni)
 		install_uninstall_routes_for_vrf(bgp_vrf, true, true);
-}
-
-/*
- * Uninstall any existing remote routes for this VNI. One scenario in which
- * this is invoked is upon an import RT change.
- */
-static int uninstall_routes_for_vni(struct bgp *bgp, struct evpn_bd *vpn)
-{
-	/*
-	 * Uninstall type-2 routes followed by type-3 routes - the ones
-	 * applicable for this VNI.
-	 */
-	return install_uninstall_routes_for_vni(bgp, vpn, false);
 }
 
 /*
@@ -6737,7 +6727,7 @@ void bgp_zebra_evpn_pop_items_from_announce_fifo(struct evpn_bd *vpn)
  * disabled): it gives back everything it took from zebra's add or going
  * live. Its local routes are withdrawn, what zebra's IRB sets held goes
  * (a VNI back sends it again, bgp_evpn_irb_hold()), both halves of its ES-EVIs
- * end (bgp_evpn_vni_es_evi_end()), it leaves the queue of VNIs to announce and the SVI
+ * end (bgp_evpn_vni_es_evi_end()), it waits for no routes and leaves the SVI
  * hash, and a live VNI gives back its reference of the tunnel source (the
  * martian next-hop database). A VNI that is not configured is freed: the
  * caller does not use vpn after.
@@ -6746,9 +6736,7 @@ static bool evpn_bd_relink_l3vni(struct evpn_bd *vpn, struct bgp *at_hand, bool 
 
 static void bgp_evpn_vni_zebra_gone(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ADD);
-	zebra_l2_vni_del(&bm->zebra_l2_vni_head, vpn);
-
+	evpn_bd_import_leave(bgp, vpn);
 	delete_routes_for_vni(bgp, vpn);
 	bgp_evpn_vni_es_evi_end(vpn);
 	bgp_evpn_irb_flush(vpn);
@@ -7500,20 +7488,18 @@ void bgp_evpn_handle_global_macvrf_soo_change(struct bgp *bgp,
 }
 
 /*
- * Install routes for this VNI. Invoked upon change to Import RT.
+ * The bridge domain has other import route targets: the routes that they name
+ * more come as those that came before a new bridge domain do.
  */
 int bgp_evpn_install_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
-	return install_routes_for_vni(bgp, vpn);
-}
-
-/*
- * Uninstall all routes installed for this VNI. Invoked upon change
- * to Import RT.
- */
-int bgp_evpn_uninstall_routes(struct bgp *bgp, struct evpn_bd *vpn)
-{
-	return uninstall_routes_for_vni(bgp, vpn);
+	if (!evpn_bd_is_live(vpn))
+		return 0;
+	/* held, the release acts under the final RTs */
+	if (bgp_evpn_hold_note(bgp, vpn, BGP_EVPN_HOLD_VNI_INSTALL))
+		return 0;
+	evpn_bd_import_ask(bgp, vpn);
+	return 0;
 }
 
 /*
@@ -8556,6 +8542,7 @@ struct evpn_bd *evpn_bd_new(struct bgp *bgp, vni_t vni, struct ipaddr *originato
  */
 void evpn_bd_free(struct bgp *bgp, struct evpn_bd *vpn)
 {
+	evpn_bd_import_leave(bgp, vpn);
 	bgp_evpn_remote_ip_hash_destroy(vpn, false);
 	bgp_evpn_vni_es_cleanup(vpn);
 	evpn_bd_unlink_from_l3vni(vpn);
@@ -9431,45 +9418,6 @@ int bgp_evpn_local_l3vni_del(vni_t l3vni, vrf_id_t vrf_id)
 	return bgp_evpn_local_l3vni_del_bgp(bgp_vrf, l3vni);
 }
 
-static void bgp_evpn_l2vni_remote_route_processing(struct evpn_bd *vpn)
-{
-	/*
-	 * Anytime BGP gets a Bulk of L2 VNIs ADD/UPD from zebra,
-	 *  - Walking the entire global routing table per VNI is very expensive.
-	 *  - The next read (say of another VNI ADD/UPD) from the socket does
-	 *    not proceed unless this walk is complete.
-	 *  This results in huge output buffer FIFO growth spiking up the
-	 *  memory in zebra.
-	 *
-	 * To avoid this, idea is to hookup the VPN off the struct bgp_master
-	 * and maintain a VPN FIFO list which is processed later on, where we
-	 * walk a chunk of VPNs and do the remote route install.
-	 */
-	if (!CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_ADD)) {
-		zebra_l2_vni_add_tail(&bm->zebra_l2_vni_head, vpn);
-		SET_FLAG(vpn->flags, EVPN_BD_FLAG_ADD);
-	}
-
-	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Scheduling L2VNI ADD to be processed later for VNI %u", vpn->vni);
-
-	/*
-	 * If there are no VNI's in the bgp VPN FIFO list i.e. an update
-	 * for an already processed VNI comes in, schedule the remote
-	 * route install immediately.
-	 *
-	 * In all other cases, it is ok to schedule the remote route install
-	 * after a small sleep. This is to give benefit of doubt in case more
-	 * L2VNI ADD events come.
-	 */
-	if (zebra_l2_vni_count(&bm->zebra_l2_vni_head))
-		event_add_timer_msec(bm->master, bgp_zebra_process_remote_routes_for_l2vni, NULL,
-				     10, &bm->t_bgp_zebra_l2_vni);
-	else
-		event_add_event(bm->master, bgp_zebra_process_remote_routes_for_l2vni, NULL, 0,
-				&bm->t_bgp_zebra_l2_vni);
-}
-
 /*
  * When bgp instance goes down also clean up what might have been left over
  * from evpn.
@@ -9815,7 +9763,7 @@ int bgp_evpn_local_vni_add(struct bgp *bgp, vni_t vni,
 		}
 	}
 
-	bgp_evpn_l2vni_remote_route_processing(vpn);
+	evpn_bd_import_ask(bgp, vpn);
 
 	return 0;
 }
@@ -9911,6 +9859,10 @@ void bgp_evpn_cleanup(struct bgp *bgp)
 	bgp_evpn_nh_finish(bgp);
 
 	if (bgp->evpn_info) {
+		/* every bridge domain left it above */
+		event_cancel(&bgp->evpn_info->t_import);
+		evpn_import_fini(&bgp->evpn_info->import);
+		bgp_rib_key_free(&bgp->evpn_info->import_key);
 		ecommunity_free(&bgp->evpn_info->soo);
 		XFREE(MTYPE_BGP_EVPN_INFO, bgp->evpn_info);
 	}
@@ -9950,6 +9902,7 @@ void bgp_evpn_init(struct bgp *bgp)
 	 * and freeze time (auto-recovery) is disabled.
 	 */
 	if (bgp->evpn_info) {
+		evpn_import_init(&bgp->evpn_info->import);
 		bgp->evpn_info->dup_addr_detect = true;
 		bgp->evpn_info->dad_time = EVPN_DAD_DEFAULT_TIME;
 		bgp->evpn_info->dad_max_moves = EVPN_DAD_DEFAULT_MAX_MOVES;

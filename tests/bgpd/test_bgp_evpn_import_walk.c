@@ -632,13 +632,11 @@ static bool queued(const struct bgp *bgp)
 	return bgp && bgp->process_queue && !work_queue_empty(bgp->process_queue);
 }
 
-/* A bridge domain that is there again takes its routes by a timer. */
+/* A bridge domain that is there again takes its routes by a walk of its own time. */
 static void domains_drain(void)
 {
-	while (event_is_scheduled(bm->t_bgp_zebra_l2_vni)) {
-		event_cancel(&bm->t_bgp_zebra_l2_vni);
-		bgp_zebra_process_remote_routes_for_l2vni(NULL);
-	}
+	if (bgp_get_evpn())
+		bgp_evpn_import_finish(bgp_get_evpn());
 }
 
 /* The RDs of segments, the selections, the router MACs and the messages about routes, to their end. */

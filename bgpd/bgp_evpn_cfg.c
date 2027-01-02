@@ -193,17 +193,14 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 	export_moves = export &&
 		       bgp_evpn_l2vni_export_rts_differ(bgp, vpn, &want->rt, want->rfc8365_export);
 
-	/* Release old: the local routes under the old RD, the imports under
-	 * the old import route targets. An export-only change releases
-	 * nothing: the routes are updated in place below.
+	/* Release old: the local routes under the old RD, the import route
+	 * targets. The imports that the new ones do not name go when they are
+	 * mapped, an export-only change updates the routes in place.
 	 */
 	if (rd_value && live)
 		bgp_evpn_handle_rd_change(bgp, vpn, 1);
-	if (import_moves) {
-		if (live)
-			bgp_evpn_uninstall_routes(bgp, vpn);
+	if (import_moves)
 		bgp_evpn_unmap_vni_from_its_rts(bgp, vpn);
-	}
 
 	/* Bind new. */
 	if (configured) {
@@ -230,8 +227,11 @@ void bgp_evpn_vni_policy_apply(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_
 		vpn->evi->autort_rfc8365_import = want->rfc8365_import;
 		cfgd_rt_list_swap(&rt_config->cfgd_import, &want->rt.cfgd_import);
 		bgp_evpn_l2vni_regenerate_effective_import_rts(bgp, vpn);
-		if (import_moves)
+		if (import_moves) {
 			bgp_evpn_map_vni_to_its_rts(bgp, vpn);
+			if (live)
+				bgp_evpn_prune_routes(bgp, vpn);
+		}
 	}
 	if (export) {
 		rt_config->autort_cfgd_export = want->rt.autort_cfgd_export;

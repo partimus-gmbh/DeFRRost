@@ -1511,11 +1511,10 @@ static void l2vni_set(bool present)
  * The tenant refers to a segment for as long as the segment is in a bridge
  * domain of it that is in service. Its hosts stay out of the tenant either way.
  */
-/* The routes that bgpd holds already come to a new bridge domain by a timer. */
+/* The routes that bgpd holds already come to a new bridge domain by a walk of its own time. */
 static void l2vni_routes_import(void)
 {
-	event_cancel(&bm->t_bgp_zebra_l2_vni);
-	bgp_zebra_process_remote_routes_for_l2vni(NULL);
+	bgp_evpn_import_finish(base);
 }
 
 static void segment_reference_cases(void)

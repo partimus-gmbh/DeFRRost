@@ -22,7 +22,6 @@
 #include "bgpd/bgp_zebra_slot.h"
 
 PREDECL_LIST(zebra_announce);
-PREDECL_LIST(zebra_l2_vni);
 PREDECL_LIST(bgp_emptied_rd_tables);
 PREDECL_HASH(bgp_upa_prefix_hash);
 
@@ -290,10 +289,6 @@ struct bgp_master {
 	/* To preserve ordering of installations into zebra across all Vrfs */
 	struct zebra_announce_head zebra_announce_head;
 	struct zebra_announce_head zebra_announce_early_head;
-
-	struct event *t_bgp_zebra_l2_vni;
-	/* To preserve ordering of processing of L2 VNIs in BGP */
-	struct zebra_l2_vni_head zebra_l2_vni_head;
 
 	/* ID value for peer clearing batches */
 	uint32_t peer_clearing_batch_id;

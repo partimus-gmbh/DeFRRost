@@ -116,6 +116,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_evpn_bd_bind.c \
 	bgpd/bgp_evpn_bd_link.c \
 	bgpd/bgp_evpn_link_bind.c \
+	bgpd/bgp_evpn_import.c \
 	bgpd/bgp_evpn_vrf_import.c \
 	bgpd/bgp_evpn_nhg_member.c \
 	bgpd/bgp_evpn_es_told.c \
@@ -247,6 +248,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_bd_bind.h \
 	bgpd/bgp_evpn_bd_link.h \
 	bgpd/bgp_evpn_link_bind.h \
+	bgpd/bgp_evpn_import.h \
 	bgpd/bgp_evpn_vrf_import.h \
 	bgpd/bgp_evpn_nhg_member.h \
 	bgpd/bgp_evpn_es_told.h \
