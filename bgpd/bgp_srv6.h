@@ -8,7 +8,7 @@
 #ifndef _BGP_SRV6_H_
 #define _BGP_SRV6_H_
 
-static inline bool is_srv6_unicast_enabled(struct bgp *bgp, afi_t afi)
+static inline bool is_srv6_unicast_enabled(const struct bgp *bgp, afi_t afi)
 {
 	if (CHECK_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_SID_AUTO) ||
 	    bgp->srv6_unicast[afi].sid_explicit || bgp->srv6_unicast[afi].sid_index)
@@ -17,7 +17,7 @@ static inline bool is_srv6_unicast_enabled(struct bgp *bgp, afi_t afi)
 	return false;
 }
 
-static inline bool is_srv6_unicast_dt46_enabled(struct bgp *bgp, afi_t afi)
+static inline bool is_srv6_unicast_dt46_enabled(const struct bgp *bgp, afi_t afi)
 {
 	return is_srv6_unicast_enabled(bgp, afi) &&
 	       CHECK_FLAG(bgp->srv6_unicast[afi].flags, SRV6_POLICY_FLAG_BEHAVIOR_DT46);

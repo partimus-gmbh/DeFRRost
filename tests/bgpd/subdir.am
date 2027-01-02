@@ -25,6 +25,45 @@ EXTRA_DIST += tests/bgpd/test_bgp_ls_attr.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_cfg_out
+endif
+tests_bgpd_test_bgp_cfg_out_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_cfg_out_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_cfg_out_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_cfg_out_SOURCES = tests/bgpd/test_bgp_cfg_out.c
+EXTRA_DIST += tests/bgpd/test_bgp_cfg_out.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vty_return
+endif
+tests_bgpd_test_bgp_vty_return_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vty_return_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vty_return_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_vty_return_SOURCES = tests/bgpd/test_bgp_vty_return.c
+EXTRA_DIST += tests/bgpd/test_bgp_vty_return.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_cfg_headers
+endif
+tests_bgpd_test_bgp_cfg_headers_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_cfg_headers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_cfg_headers_LDADD = $(BGP_TEST_LDADD)
+# one file per header of the configuration API, with that header alone
+tests_bgpd_test_bgp_cfg_headers_SOURCES = \
+	tests/bgpd/test_bgp_cfg_headers.c \
+	tests/bgpd/test_bgp_cfg_headers.h \
+	tests/bgpd/test_bgp_cfg_headers_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_clear.c \
+	tests/bgpd/test_bgp_cfg_headers_instance_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_vpn_cfg.c \
+	tests/bgpd/test_bgp_cfg_headers_global_cfg.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_cfg_headers.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_table
 endif
 tests_bgpd_test_bgp_table_CFLAGS = $(TESTS_CFLAGS)
@@ -41,6 +80,16 @@ tests_bgpd_test_bgp_pbr_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_pbr_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_bgp_pbr_SOURCES = tests/bgpd/test_bgp_pbr.c
 EXTRA_DIST += tests/bgpd/test_bgp_pbr.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_vpn_cfg_rules
+endif
+tests_bgpd_test_bgp_vpn_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_vpn_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_vpn_cfg_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_vpn_cfg_rules_SOURCES = tests/bgpd/test_bgp_vpn_cfg_rules.c
+EXTRA_DIST += tests/bgpd/test_bgp_vpn_cfg_rules.py
 
 
 if BGPD
@@ -167,3 +216,220 @@ tests_bgpd_test_unencodable_withdraw_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_unencodable_withdraw_LDADD = $(BGP_TEST_LDADD)
 tests_bgpd_test_unencodable_withdraw_SOURCES = tests/bgpd/test_unencodable_withdraw.c
 EXTRA_DIST += tests/bgpd/test_unencodable_withdraw.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_instance_cli
+endif
+tests_bgpd_test_bgp_instance_cli_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_instance_cli_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_instance_cli_LDADD = $(BGP_TEST_LDADD)
+# The stand-ins of the test take the place of what the commands call out to.
+# The frame's are here, each group of case files has a list of its own
+# below, so that two groups never add a line at the same place. A function
+# is wrapped by one list only. Group c has no stand-in of its own.
+tests_bgpd_test_bgp_instance_cli_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_recalculate_all_bestpaths \
+	-Wl,--wrap=bgp_zebra_stale_timer_update \
+	-Wl,--wrap=peer_notify_config_change \
+	-Wl,--wrap=event_cancel \
+	-Wl,--wrap=peer_clear_soft \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	$(test_bgp_instance_cli_wraps_identity) \
+	$(test_bgp_instance_cli_wraps_restart_notes) \
+	$(test_bgp_instance_cli_wraps_graceful) \
+	$(test_bgp_instance_cli_wraps_timers) \
+	$(test_bgp_instance_cli_wraps_process) \
+	$(test_bgp_instance_cli_wraps_lifecycle) \
+	# end
+
+# the stand-ins of test_bgp_instance_cli_identity.c
+test_bgp_instance_cli_wraps_identity = \
+	-Wl,--wrap=bgp_router_id_static_set \
+	-Wl,--wrap=bgp_confederation_id_set \
+	-Wl,--wrap=bgp_confederation_peers_add \
+	-Wl,--wrap=bgp_confederation_peers_remove \
+	-Wl,--wrap=bgp_maxmed_update \
+	-Wl,--wrap=bgp_start_routeadv \
+	-Wl,--wrap=peer_on_policy_change \
+	# end
+
+
+
+# the stand-ins of test_bgp_instance_cli_restart_notes.c
+test_bgp_instance_cli_wraps_restart_notes = \
+	-Wl,--wrap=bgp_capability_send \
+	-Wl,--wrap=bgp_zebra_announce_table \
+	-Wl,--wrap=bgp_static_redo_import_check \
+	-Wl,--wrap=bgp_shutdown_enable \
+	-Wl,--wrap=bgp_conditional_adv_period_set \
+	# end
+
+
+
+# the stand-ins of test_bgp_instance_cli_graceful.c
+test_bgp_instance_cli_wraps_graceful = \
+	-Wl,--wrap=bgp_session_reset_safe \
+	-Wl,--wrap=bgp_notify_send \
+	-Wl,--wrap=bgp_redistribute_redo \
+	# end
+
+
+
+# the stand-ins of test_bgp_instance_cli_timers.c
+test_bgp_instance_cli_wraps_timers = \
+	-Wl,--wrap=update_group_announce_rrclients \
+	# end
+
+
+
+# the stand-ins of test_bgp_instance_cli_process.c
+test_bgp_instance_cli_wraps_process = \
+	-Wl,--wrap=bgp_evpn_local_macip_add \
+	-Wl,--wrap=bgp_evpn_local_macip_del \
+	-Wl,--wrap=bgp_option_norib_set_runtime \
+	-Wl,--wrap=bgp_option_norib_unset_runtime \
+	-Wl,--wrap=bgp_nht_ifp_up \
+	# end
+
+# the stand-ins of test_bgp_instance_cli_lifecycle.c: none, see test_bgp_instance_life
+test_bgp_instance_cli_wraps_lifecycle = \
+	# end
+
+tests_bgpd_test_bgp_instance_cli_SOURCES = \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_instance_cli.c \
+	tests/bgpd/test_bgp_instance_cli.h \
+	tests/bgpd/test_bgp_instance_cli_identity.c \
+	tests/bgpd/test_bgp_instance_cli_identity.h \
+	tests/bgpd/test_bgp_instance_cli_restart_notes.c \
+	tests/bgpd/test_bgp_instance_cli_restart_notes.h \
+	tests/bgpd/test_bgp_instance_cli_soft_clear.c \
+	tests/bgpd/test_bgp_instance_cli_graceful.c \
+	tests/bgpd/test_bgp_instance_cli_graceful.h \
+	tests/bgpd/test_bgp_instance_cli_timers.c \
+	tests/bgpd/test_bgp_instance_cli_timers.h \
+	tests/bgpd/test_bgp_instance_cli_process.c \
+	tests/bgpd/test_bgp_instance_cli_process.h \
+	tests/bgpd/test_bgp_instance_cli_lifecycle.c \
+	# end
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_instance_cli.py \
+	tests/bgpd/test_bgp_instance_cli_identity.py \
+	tests/bgpd/test_bgp_instance_cli_restart_notes.py \
+	tests/bgpd/test_bgp_instance_cli_soft_clear.py \
+	tests/bgpd/test_bgp_instance_cli_graceful.py \
+	tests/bgpd/test_bgp_instance_cli_timers.py \
+	tests/bgpd/test_bgp_instance_cli_process.py \
+	tests/bgpd/test_bgp_instance_cli_lifecycle.py \
+	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_instance_life
+endif
+tests_bgpd_test_bgp_instance_life_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_instance_life_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_instance_life_LDADD = $(BGP_TEST_LDADD)
+# The stand-ins of the program, which are the lifecycle's: what `router bgp` and
+# `no router bgp` call out to. The function itself runs behind each.
+tests_bgpd_test_bgp_instance_life_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_lookup_by_as_name_type \
+	-Wl,--wrap=bgp_handle_socket \
+	-Wl,--wrap=bgp_vpn_leak_export \
+	-Wl,--wrap=bgp_delete \
+	# end
+tests_bgpd_test_bgp_instance_life_SOURCES = \
+	tests/bgpd/test_bgp_cli_process.c \
+	tests/bgpd/test_bgp_cli_process.h \
+	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
+	tests/bgpd/test_bgp_instance_life.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_instance_life.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_cfg_stored
+endif
+tests_bgpd_test_bgp_cfg_stored_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_cfg_stored_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_cfg_stored_LDADD = $(BGP_TEST_LDADD)
+# the stand-in of the test takes the place of the message to zebra
+tests_bgpd_test_bgp_cfg_stored_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_zebra_stale_timer_update \
+	$(test_bgp_cfg_stored_wraps_instance_graceful) \
+	$(test_bgp_cfg_stored_wraps_instance_timers) \
+	$(test_bgp_cfg_stored_wraps_instance_process) \
+	$(test_bgp_cfg_stored_wraps_instance_lifecycle) \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_instance_graceful.c
+test_bgp_cfg_stored_wraps_instance_graceful = \
+	-Wl,--wrap=bgp_zebra_send_capabilities \
+	# end
+
+
+
+# the stand-ins of test_bgp_cfg_stored_instance_timers.c
+test_bgp_cfg_stored_wraps_instance_timers = \
+	# end
+
+
+
+# the stand-ins of test_bgp_cfg_stored_instance_process.c
+test_bgp_cfg_stored_wraps_instance_process = \
+	-Wl,--wrap=bgp_evpn_local_macip_add \
+	-Wl,--wrap=bgp_evpn_local_macip_del \
+	# end
+
+# the stand-ins of test_bgp_cfg_stored_instance_lifecycle.c
+test_bgp_cfg_stored_wraps_instance_lifecycle = \
+	-Wl,--wrap=bgp_delete \
+	-Wl,--wrap=bgp_lookup_by_as_name_type \
+	-Wl,--wrap=bgp_get_vty \
+	# end
+
+tests_bgpd_test_bgp_cfg_stored_SOURCES = \
+	tests/bgpd/test_bgp_cfg_stored.c \
+	tests/bgpd/test_bgp_cfg_stored.h \
+	tests/bgpd/test_bgp_cfg_stored_instance_graceful.c \
+	tests/bgpd/test_bgp_cfg_stored_instance_timers.c \
+	tests/bgpd/test_bgp_cfg_stored_instance_process.c \
+	tests/bgpd/test_bgp_cfg_stored_instance_lifecycle.c \
+	tests/bgpd/test_bgp_instance_cli_process.h \
+	tests/bgpd/test_bgp_instance_cli_lifecycle.h \
+	# end
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_cfg_stored.py \
+	tests/bgpd/test_bgp_cfg_stored_instance_graceful.py \
+	tests/bgpd/test_bgp_cfg_stored_instance_timers.py \
+	tests/bgpd/test_bgp_cfg_stored_instance_process.py \
+	tests/bgpd/test_bgp_cfg_stored_instance_lifecycle.py \
+	# end
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_instance_cfg_rules
+endif
+tests_bgpd_test_bgp_instance_cfg_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_instance_cfg_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_instance_cfg_rules_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_instance_cfg_rules_SOURCES = \
+	tests/bgpd/test_bgp_instance_cfg_rules.c \
+	tests/bgpd/test_bgp_instance_cfg_rules.h \
+	tests/bgpd/test_bgp_instance_cfg_rules_identity.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_restart_notes.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_graceful.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_timers.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_process.c \
+	tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.c \
+	# end
+EXTRA_DIST += \
+	tests/bgpd/test_bgp_instance_cfg_rules.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_identity.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_restart_notes.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_soft_clear.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_graceful.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_timers.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_process.py \
+	tests/bgpd/test_bgp_instance_cfg_rules_lifecycle.py \
+	# end

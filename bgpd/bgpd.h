@@ -2871,8 +2871,10 @@ extern void bgp_confederation_peers_add(struct bgp *bgp, as_t as,
 					const char *as_str);
 extern void bgp_confederation_peers_remove(struct bgp *bgp, as_t as);
 
-extern void bgp_timers_set(struct vty *vty, struct bgp *bgp, uint32_t keepalive, uint32_t holdtime,
-			   uint32_t connect_retry, uint32_t delayopen);
+/* out: the output of bgp_cfg.h that gets the text of this function, NULL for none. */
+struct bgp_cfg_out;
+extern void bgp_timers_set(struct bgp_cfg_out *out, struct bgp *bgp, uint32_t keepalive,
+			   uint32_t holdtime, uint32_t connect_retry, uint32_t delayopen);
 extern void bgp_timers_unset(struct bgp *bgp);
 
 extern void bgp_default_local_preference_set(struct bgp *bgp,

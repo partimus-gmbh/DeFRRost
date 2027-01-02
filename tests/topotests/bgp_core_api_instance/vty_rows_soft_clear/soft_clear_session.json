@@ -1,0 +1,35 @@
+{
+ "daemon": "bgpd",
+ "start": [
+  [[], "frr defaults traditional"],
+  [[], "hostname r1"],
+  [[], "vrf RED"],
+  [[], "exit-vrf"],
+  [[], "router bgp 65001"],
+  [["router bgp 65001"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001"], "neighbor 192.0.2.2 remote-as 65002"],
+  [[], "exit"],
+  [[], "router bgp 65001 vrf RED"],
+  [["router bgp 65001 vrf RED"], "bgp router-id 10.0.0.1"],
+  [["router bgp 65001 vrf RED"], "neighbor 192.0.2.6 remote-as 65002"],
+  [[], "exit"],
+  [[], "log commands"]
+ ],
+ "rows": [
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "bgp default local-preference 200", "output": "% BGP: Inbound soft reconfig for 192.0.2.2 not possible as it\n      has neither refresh capability, nor inbound soft reconfig\n", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [], "added": [[["router bgp 65001"], "bgp default local-preference 200"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "bgp default local-preference 200", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "bgp default local-preference 300", "output": "% BGP: Inbound soft reconfig for 192.0.2.2 not possible as it\n      has neither refresh capability, nor inbound soft reconfig\n", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [[["router bgp 65001"], "bgp default local-preference 200"]], "added": [[["router bgp 65001"], "bgp default local-preference 300"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no bgp default local-preference", "output": "% BGP: Inbound soft reconfig for 192.0.2.2 not possible as it\n      has neither refresh capability, nor inbound soft reconfig\n", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [[["router bgp 65001"], "bgp default local-preference 300"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no bgp default local-preference", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "bgp disable-ebgp-connected-route-check", "output": "% BGP: Inbound soft reconfig for 192.0.2.2 not possible as it\n      has neither refresh capability, nor inbound soft reconfig\n", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [], "added": [[["router bgp 65001"], "bgp disable-ebgp-connected-route-check"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "bgp disable-ebgp-connected-route-check", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no bgp disable-ebgp-connected-route-check", "output": "% BGP: Inbound soft reconfig for 192.0.2.2 not possible as it\n      has neither refresh capability, nor inbound soft reconfig\n", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [[["router bgp 65001"], "bgp disable-ebgp-connected-route-check"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no bgp disable-ebgp-connected-route-check", "output": "", "code": 0, "setup_delta": [], "delta": [], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "bgp cluster-id 10.0.0.9", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [], "added": [[["router bgp 65001"], "bgp cluster-id 10.0.0.9"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no bgp cluster-id", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [[["router bgp 65001"], "bgp cluster-id 10.0.0.9"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "no bgp client-to-client reflection", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [], "added": [[["router bgp 65001"], "no bgp client-to-client reflection"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001", "output": "", "code": 0}], "line": "bgp client-to-client reflection", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 6, "removed": [[["router bgp 65001"], "no bgp client-to-client reflection"]], "added": []}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}], "line": "bgp default local-preference 200", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 10, "removed": [], "added": [[["router bgp 65001 vrf RED"], "bgp default local-preference 200"]]}], "close_delta": []},
+  {"setup": [{"line": "enable", "output": "", "code": 0}, {"line": "configure terminal", "output": "", "code": 0}, {"line": "router bgp 65001 vrf RED", "output": "", "code": 0}], "line": "bgp disable-ebgp-connected-route-check", "output": "", "code": 0, "setup_delta": [], "delta": [{"at": 11, "removed": [], "added": [[["router bgp 65001 vrf RED"], "bgp disable-ebgp-connected-route-check"]]}], "close_delta": []}
+ ]
+}
