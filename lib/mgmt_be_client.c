@@ -51,6 +51,8 @@ struct mgmt_be_txn_ctx {
 	struct nb_transaction *nb_txn;
 };
 #define MGMTD_BE_TXN_FLAGS_CFGPREP_FAILED (1U << 1)
+/* the full configuration of a commit, to validate only (mgmt_msg_cfg_req, proposed) */
+#define MGMTD_BE_TXN_FLAGS_PROPOSED (1U << 2)
 
 struct mgmt_be_client {
 	struct msg_client client;
@@ -84,8 +86,9 @@ struct mgmt_be_client {
 	 * Of this connection, set at its subscribe: it asked for the full
 	 * configuration first and that has not arrived yet
 	 * (mgmt_msg_cfg_init_done), so a transaction meanwhile is mgmtd's
-	 * snapshot (nb_context.snapshot). replaced: a transaction of that
-	 * snapshot replaced the client's replace_xpaths.
+	 * snapshot (nb_context.snapshot), or the full configuration of a
+	 * commit to validate (mgmt_msg_cfg_req, proposed). replaced: a
+	 * transaction of that snapshot replaced the client's replace_xpaths.
 	 */
 	bool snapshot_pending;
 	bool snapshot_replaced;
@@ -481,10 +484,13 @@ static bool be_client_subtrees_drop(struct mgmt_be_client *client, struct nb_con
  * a per TXN candidate eventually. For now it is assumed that we only have one
  * change TXN at a time.
  *
+ * A proposed configuration (struct mgmt_msg_cfg_req, proposed) builds the
+ * candidate of a first configuration, but is checked as the commit it is.
+ *
  * Return: true if the connection should be dropped.
  */
 static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t txn_id,
-				    const char **config)
+				    const char **config, bool proposed)
 {
 	struct mgmt_be_txn_ctx *txn;
 	struct nb_context nb_ctx = { 0 };
@@ -503,7 +509,7 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 	num_processed = 0;
 	nb_ctx.client = NB_CLIENT_CLI;
 	nb_ctx.user = (void *)client_ctx->user_data;
-	nb_ctx.snapshot = client_ctx->snapshot_pending;
+	nb_ctx.snapshot = client_ctx->snapshot_pending && !proposed;
 	err_buf[0] = 0;
 
 	debug_be_client("Creating new txn-id %" PRIu64, txn_id);
@@ -525,6 +531,8 @@ static bool mgmt_be_txn_cfg_prepare(struct mgmt_be_client *client_ctx, uint64_t 
 		log_err_be_client("Failed to create txn for txn_id: %" PRIu64, txn_id);
 		return true;
 	}
+	if (proposed)
+		SET_FLAG(txn->flags, MGMTD_BE_TXN_FLAGS_PROPOSED);
 
 	/* mgmtd's snapshot replaces what the client holds at its replace roots */
 	if (client_ctx->snapshot_pending && darr_len(client_ctx->replace_xpaths) &&
@@ -644,7 +652,7 @@ static void be_client_handle_cfg(struct mgmt_be_client *client, uint64_t txn_id,
 
 	debug_be_client("CFG_REQ processing");
 
-	if (mgmt_be_txn_cfg_prepare(client, txn_id, config))
+	if (mgmt_be_txn_cfg_prepare(client, txn_id, config, msg->proposed))
 		goto failed;
 
 	darr_free_free(config);
@@ -866,6 +874,12 @@ static void be_client_handle_cfg_apply(struct mgmt_be_client *client, uint64_t t
 	else
 		log_err_be_client("client %s unkonwn config txn-id: %" PRIu64, client->name,
 				  txn_id);
+	if (txn && CHECK_FLAG(txn->flags, MGMTD_BE_TXN_FLAGS_PROPOSED)) {
+		log_err_be_client("client %s: txn-id %" PRIu64
+				  " holds a proposed configuration, it is never applied",
+				  client->name, txn_id);
+		txn = NULL;
+	}
 
 	if (!txn || mgmt_be_txn_proc_cfgapply(txn))
 		msg_conn_disconnect(&client->client.conn, true);

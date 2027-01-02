@@ -38,6 +38,7 @@ mgmtd_libmgmtd_a_SOURCES = \
 	mgmtd/mgmt.c \
 	mgmtd/mgmt_ds.c \
 	mgmtd/mgmt_be_adapter.c \
+	mgmtd/mgmt_startup.c \
 	mgmtd/mgmt_fe_adapter.c \
 	mgmtd/mgmt_history.c \
 	mgmtd/mgmt_memory.c \
@@ -55,6 +56,7 @@ mgmtd_libmgmtd_a_SOURCES = \
 noinst_HEADERS += \
 	mgmtd/mgmt.h \
 	mgmtd/mgmt_be_adapter.h \
+	mgmtd/mgmt_startup.h \
 	mgmtd/mgmt_ds.h \
 	mgmtd/mgmt_fe_adapter.h \
 	mgmtd/mgmt_history.h \

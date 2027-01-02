@@ -362,7 +362,7 @@ class Session:
         Raises:
             AssertionError: If the lock request fails.
         """
-        mdata, _ = self.get_native_msg_header(MSG_CODE_LOCK)
+        mdata, req_id = self.get_native_msg_header(MSG_CODE_LOCK)
         mdata += struct.pack(MSG_FMT_LOCK, ds_id, lock)
         self.send_native_msg(mdata)
         if lock:
@@ -371,7 +371,7 @@ class Session:
             logging.debug("Sent UNLOCK %s message", datastore_name[ds_id])
 
         mhdr, mfixed, _ = self.recv_native_msg()
-        assert mhdr[HDR_FIELD_REQ_ID] == mdata[HDR_FIELD_REQ_ID]
+        assert mhdr[HDR_FIELD_REQ_ID] == req_id
         assert mhdr[HDR_FIELD_CODE] == MSG_CODE_LOCK_REPLY
         assert mfixed[LOCK_FIELD_DATASTORE] == ds_id
         assert mfixed[LOCK_FIELD_LOCK] == lock
@@ -412,11 +412,12 @@ class Session:
         logging.debug("Received GET: %s: %s", mfixed, mdata)
         return result
 
-    def edit(self, op, xpath, data=None):
+    def edit(self, op, xpath, data=None, candidate=False):
         """Edit the running datastore with one native EDIT, committed by
         mgmtd at once: op (a key of EDIT_OPS) at xpath with data, JSON
         text (None for remove and delete). An edit of the root "/" may
-        change the modules of every engine in one commit.
+        change the modules of every engine in one commit. With candidate,
+        edit the candidate only, commit() commits it.
 
         Returns:
             bool: Whether the edit changed the configuration.
@@ -433,8 +434,8 @@ class Session:
         mdata += struct.pack(
             MSG_FMT_EDIT,
             MSG_FORMAT_JSON,
-            EDIT_FLAG_IMPLICIT_COMMIT,
-            RUNNING_DS,
+            0 if candidate else EDIT_FLAG_IMPLICIT_COMMIT,
+            CANDIDATE_DS if candidate else RUNNING_DS,
             EDIT_OPS[op],
         )
         mdata += xdata
@@ -447,6 +448,25 @@ class Session:
         assert mhdr[HDR_FIELD_REQ_ID] == req_id
         assert mhdr[HDR_FIELD_CODE] == MSG_CODE_EDIT_REPLY
         return bool(mfixed[EDIT_REPLY_FIELD_CHANGED])
+
+    def commit(self, action=COMMIT_ACTION_APPLY):
+        """Commit the candidate's modules of the legacy CLI to running, or
+        with COMMIT_ACTION_VALIDATE validate them only. The session must
+        hold the candidate's lock (lock()), and for an apply or an abort
+        running's too.
+
+        Raises:
+            NativeMessageError: mgmtd refused the commit.
+        """
+        mdata, req_id = self.get_native_msg_header(MSG_CODE_COMMIT)
+        mdata += struct.pack(MSG_FMT_COMMIT, CANDIDATE_DS, RUNNING_DS, action, 0)
+        self.send_native_msg(mdata)
+        logging.debug("Sent COMMIT action %d", action)
+
+        mhdr, mfixed, _ = self.recv_native_msg()
+        assert mhdr[HDR_FIELD_REQ_ID] == req_id
+        assert mhdr[HDR_FIELD_CODE] == MSG_CODE_COMMIT_REPLY
+        assert mfixed[COMMIT_REPLY_FIELD_ACTION] == action
 
     def add_notify_select(
         self,

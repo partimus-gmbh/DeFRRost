@@ -14,6 +14,7 @@
 #include "mgmtd/mgmt_fe_adapter.h"
 #include "mgmtd/mgmt_history.h"
 #include "mgmtd/mgmt_memory.h"
+#include "mgmtd/mgmt_startup.h"
 
 struct debug mgmt_debug_be = { .conf = "debug mgmt backend",
 			       .desc = "Management backend adapter" };
@@ -82,7 +83,10 @@ void mgmt_init(void)
 	 * prior to any BE connection. Setting up the server will queue a
 	 * "socket read" event to accept BE connections. So the code is counting
 	 * on the above 2 events to run prior to any `accept` event from here.
+	 * A backend gets no configuration before the startup configuration is
+	 * complete though (mgmt_startup.h).
 	 */
+	mgmt_startup_init(mm->master);
 	mgmt_be_adapter_init(mm->master);
 
 	mgmt_be_client = mgmt_be_client_create("mgmtd", NULL, 0, mm->master);
@@ -90,6 +94,7 @@ void mgmt_init(void)
 
 void mgmt_terminate(void)
 {
+	mgmt_startup_terminate();
 	mgmt_be_client_destroy(mgmt_be_client);
 	mgmt_txn_destroy();
 	mgmt_fe_adapter_destroy();

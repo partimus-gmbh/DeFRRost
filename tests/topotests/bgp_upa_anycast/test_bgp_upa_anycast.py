@@ -34,7 +34,8 @@ ANYCAST CONFIGURATION:
 ======================
 - Target Prefix: 192.168.100.0/24 (anycast service)
 - Leaf1 and Leaf2: Both advertise 192.168.100.0/24 to Spine
-- Spine: Sees ECMP (2 equal-cost paths to 192.168.100.0/24)
+- Spine: Sees a path from each of Leaf1 and Leaf2 (and from Leaf3, which
+  aggregates R2's routes) to 192.168.100.0/24
 - UPA Config: aggregate-address 192.168.100.0/24 upa drop on Leaf1 and Leaf2
 
 BGP SESSIONS:
@@ -53,7 +54,8 @@ TEST SCENARIOS:
    - All leaves learn 192.168.100.0/24 from connected networks
    - Spine receives routes from all leaves
 
-2. **ECMP Baseline**: Verify Spine sees 2 equal-cost paths to 192.168.100.0/24
+2. **ECMP Baseline**: Verify Spine sees one path to 192.168.100.0/24 from
+   each leaf and no other, none with UPA
    - Baseline for anycast: Leaf1 and Leaf2 both advertise the prefix
 
 3. **Link Failure → UPA Origination**: R1-Leaf1 down → Leaf1 originates UPA
@@ -72,7 +74,7 @@ TEST SCENARIOS:
    - Leaf1 advertises normal route again
 
 6. **ECMP Restoration**: After recovery, verify ECMP restored
-   - Spine has 2 equal-cost paths again (Leaf1 and Leaf2)
+   - Spine has its paths from Leaf1, Leaf2 and Leaf3 again
    - No UPA ExtCom on either path
 
 7. **Multi-AS ExtCom Aggregation**: Both leaves lose connectivity → both originate UPA
@@ -223,15 +225,45 @@ def test_bgp_convergence():
     step("✅ Test 1 PASSED: All BGP sessions established")
 
 
+# The router IDs of the leaves whose aggregate 192.168.100.0/24 the spine
+# receives: Leaf1 and Leaf2 for the anycast, Leaf3 for r2's routes
+LEAF_RIDS = {"10.255.1.1", "10.255.2.1", "10.255.3.1"}
+
+
+def _spine_paths_without_upa(spine):
+    """None when the spine's paths of 192.168.100.0/24 are one from each
+    leaf of LEAF_RIDS and no other (no aggregate of the spine's own, which
+    needs a UPA constituent), and none of them carries a UPA ExtCom. The
+    spine has no multipath, so one of the three paths is best and is listed
+    first; which one follows the tie-breaks among equal eBGP paths (the
+    oldest first), so the check reads all paths and no position."""
+    output = spine.vtysh_cmd("show bgp ipv4 unicast 192.168.100.0/24 json")
+    try:
+        parsed = json.loads(output)
+    except ValueError as e:
+        return str(e)
+    paths = parsed.get("paths", [])
+    rids = sorted(path.get("peer", {}).get("routerId") for path in paths)
+    if rids != sorted(LEAF_RIDS):
+        return f"Expected one path from each of {sorted(LEAF_RIDS)}, got {rids}"
+    for path in paths:
+        extcoms = path.get("extendedCommunity", {}).get("string", "")
+        if "upa:" in extcoms:
+            rid = path.get("peer", {}).get("routerId")
+            return f"Path from {rid} carries UPA: {extcoms}"
+    if not any(path.get("bestpath", {}).get("overall") for path in paths):
+        return f"No best path: {paths}"
+    return None
+
+
 def test_ecmp_baseline():
     """
-    Test 2: Verify ECMP baseline (2 paths to anycast prefix)
+    Test 2: Verify the anycast baseline at the spine
 
     Expected:
-    - Spine has 2 equal-cost paths to 192.168.100.0/24
-    - One path via Leaf1
-    - One path via Leaf2
-    - Both paths valid and best
+    - Spine has one path to 192.168.100.0/24 from each of Leaf1, Leaf2 and
+      Leaf3 and no other
+    - None of them carries a UPA ExtCom, one of them is best
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -243,39 +275,11 @@ def test_ecmp_baseline():
 
     spine = tgen.gears["spine"]
 
-    def _check_ecmp():
-        output = spine.vtysh_cmd("show bgp ipv4 unicast 192.168.100.0/24 json")
-        try:
-            parsed = json.loads(output)
-            paths = parsed.get("paths", [])
-
-            if len(paths) < 2:
-                return f"Expected 2 paths, got {len(paths)}"
-
-            # Check both paths are from Leaf1 and Leaf2
-            peer_routers = set()
-            for path in paths[:2]:  # Check first 2 paths
-                peer_rid = path.get("peer", {}).get("routerId")
-                peer_routers.add(peer_rid)
-
-                # Should NOT have UPA ExtCom
-                extcoms = path.get("extendedCommunity", {}).get("string", "")
-                if "upa:" in extcoms:
-                    return f"Unexpected UPA in baseline: {extcoms}"
-
-            # Should have both Leaf1 and Leaf2
-            expected_rids = {"10.255.1.1", "10.255.2.1"}
-            if peer_routers != expected_rids:
-                return f"Expected RIDs {expected_rids}, got {peer_routers}"
-
-            return None
-        except Exception as e:
-            return str(e)
-
+    _check_ecmp = partial(_spine_paths_without_upa, spine)
     _, result = topotest.run_and_expect(_check_ecmp, None, count=30, wait=1)
     assert result is None, f"ECMP baseline check failed: {result}"
 
-    step("✅ Test 2 PASSED: ECMP working (2 paths via Leaf1 and Leaf2)")
+    step("✅ Test 2 PASSED: paths via Leaf1, Leaf2 and Leaf3, no UPA")
 
 
 def test_link_failure_upa_origination():
@@ -595,9 +599,9 @@ def test_ecmp_restoration():
     Test 6: ECMP restored after recovery
 
     Expected after Test 5:
-    - Spine has 2 equal-cost paths again
-    - Both from Leaf1 and Leaf2
-    - Neither has UPA ExtCom
+    - Spine has one path from each of Leaf1, Leaf2 and Leaf3 again and no
+      other
+    - None of them carries a UPA ExtCom, one of them is best
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -609,38 +613,11 @@ def test_ecmp_restoration():
 
     spine = tgen.gears["spine"]
 
-    def _ecmp_restored():
-        output = spine.vtysh_cmd("show bgp ipv4 unicast 192.168.100.0/24 json")
-        try:
-            parsed = json.loads(output)
-            paths = parsed.get("paths", [])
-
-            if len(paths) < 2:
-                return f"Expected 2 paths, got {len(paths)}"
-
-            # Both paths should be reachable (no UPA)
-            for i, path in enumerate(paths[:2]):
-                peer_rid = path.get("peer", {}).get("routerId")
-                extcoms = path.get("extendedCommunity", {}).get("string", "")
-
-                if "upa:" in extcoms:
-                    return f"Path {i} still has UPA: {extcoms}"
-
-            # Should have both Leaf1 and Leaf2
-            peer_rids = {path.get("peer", {}).get("routerId") for path in paths[:2]}
-            expected_rids = {"10.255.1.1", "10.255.2.1"}
-
-            if peer_rids != expected_rids:
-                return f"Expected RIDs {expected_rids}, got {peer_rids}"
-
-            return None
-        except Exception as e:
-            return str(e)
-
+    _ecmp_restored = partial(_spine_paths_without_upa, spine)
     _, result = topotest.run_and_expect(_ecmp_restored, None, count=30, wait=1)
     assert result is None, f"ECMP restoration failed: {result}"
 
-    step("✅ Test 6 PASSED: ECMP restored (2 paths, no UPA)")
+    step("✅ Test 6 PASSED: paths via Leaf1, Leaf2 and Leaf3, no UPA")
 
 
 def test_multi_as_extcom_aggregation():

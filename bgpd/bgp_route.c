@@ -4973,16 +4973,21 @@ void bgp_process_main_one(struct bgp *bgp, struct bgp_dest *dest, afi_t afi, saf
 }
 
 /*
- * Whether bgp restarts as a graceful restarter: its startup or a graceful
- * restart of bgpd runs, and graceful restart is configured for the instance
- * or a neighbor. Its selection deferral is open or still to open.
+ * Whether the EVPN wait of bgp, the EVPN instance, can still open: bgp
+ * restarts as a graceful restarter (graceful restart configured for the
+ * instance or a neighbor) and a peer that comes up still enters its selection
+ * deferral, which opens the wait (bgp_gr_select_deferral_applicable(): its
+ * startup or a graceful restart of bgpd runs and a family has not ended its
+ * deferral). A wait that did not open by the time every family ended its
+ * deferral never opens: also not for an instance that became a restarter
+ * after that, in the same startup window.
  */
-static bool bgp_gr_restarter(struct bgp *bgp)
+static bool bgp_gr_evpn_wait_can_open(struct bgp *bgp)
 {
 	struct listnode *node;
 	struct peer *peer;
 
-	if (!event_is_scheduled(bgp->t_startup) && !bgp_in_graceful_restart())
+	if (!bgp_gr_select_deferral_applicable(bgp))
 		return false;
 
 	if (bgp_global_gr_mode_get(bgp) == GLOBAL_GR)
@@ -4998,7 +5003,7 @@ static bool bgp_gr_restarter(struct bgp *bgp)
 /*
  * Whether the EVPN wait of the EVPN instance has ended: the wait of its
  * L2VPN EVPN table ended (End-of-RIB or timers) and the table is complete,
- * or there is no wait, open or still to open.
+ * or there is no wait, open or one that can still open.
  */
 bool bgp_gr_evpn_wait_ended(void)
 {
@@ -5012,7 +5017,7 @@ bool bgp_gr_evpn_wait_ended(void)
 	if (gr_info->af_enabled)
 		return gr_info->route_sync_tier2;
 
-	return !bgp_gr_restarter(bgp_evpn);
+	return !bgp_gr_evpn_wait_can_open(bgp_evpn);
 }
 
 /*
@@ -5036,7 +5041,8 @@ bool bgp_gr_waits_for_evpn(const struct bgp *bgp, afi_t afi, safi_t safi)
 /*
  * Whether zebra is told now that the routes of a table are complete: its
  * wait ended and it waits for no EVPN wait. The L2VPN EVPN table of a
- * restarter is the EVPN wait itself: it ends only after it opened.
+ * restarter is the EVPN wait itself: it ends only after it opened, or when
+ * it can no longer open.
  */
 static bool bgp_gr_table_completes(struct bgp *bgp, afi_t afi, safi_t safi)
 {
@@ -5046,7 +5052,7 @@ static bool bgp_gr_table_completes(struct bgp *bgp, afi_t afi, safi_t safi)
 		return false;
 
 	if (afi == AFI_L2VPN && safi == SAFI_EVPN)
-		return gr_info->af_enabled || !bgp_gr_restarter(bgp);
+		return gr_info->af_enabled || !bgp_gr_evpn_wait_can_open(bgp);
 
 	return !bgp_gr_waits_for_evpn(bgp, afi, safi);
 }

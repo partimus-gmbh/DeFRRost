@@ -631,8 +631,28 @@ extern int cmd_execute_command(vector vline, struct vty *vty, const struct cmd_e
 extern int cmd_execute_command_strict(vector vline, struct vty *vty,
 				      const struct cmd_element **cmd);
 extern void cmd_init(int terminal);
+/*
+ * A load of configuration on a vty: vtysh -b and -f send a daemon
+ * XFRR_await_configuration, XFRR_start_configuration, the lines of the file
+ * and XFRR_end_configuration (vtysh/vtysh_config.c, vtysh_read_file()).
+ *
+ * The load begins when its loader arrives: at XFRR_await_configuration, as
+ * that line comes in and before it waits for the daemon's first
+ * configuration from mgmtd (lib/vty.c), so what that configuration brings is
+ * brought during the load. A vty that sends no such line begins it with
+ * XFRR_start_configuration. Each load begins once: start_config_cb.
+ *
+ * It ends at XFRR_end_configuration: end_config_cb (also for a vty without a
+ * begin). When the vty closes before that, no line of the load comes any
+ * more and it ends there: abandon_config_cb. A daemon that ends calls
+ * neither for the loads it has open.
+ */
 extern void cmd_init_config_callbacks(void (*start_config_cb)(struct vty *vty),
-				      void (*end_config_cb)(struct vty *vty));
+				      void (*end_config_cb)(struct vty *vty),
+				      void (*abandon_config_cb)(struct vty *vty));
+/* The loader of vty arrived, the vty of a load closed (lib/vty.c). */
+extern void cmd_config_load_begin(struct vty *vty);
+extern void cmd_config_load_abandon(struct vty *vty);
 extern void cmd_terminate(void);
 extern void cmd_exit(struct vty *vty);
 extern int cmd_list_cmds(struct vty *vty, int do_permute);

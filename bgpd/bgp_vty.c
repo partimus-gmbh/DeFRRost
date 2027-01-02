@@ -6009,6 +6009,9 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		if (CHECK_FLAG(p->flags, PEER_FLAG_SHUTDOWN) ||
 		    CHECK_FLAG(p->bgp->flags, BGP_FLAG_SHUTDOWN))
 			json_object_boolean_true_add(json_neigh, "adminShutDown");
+		/* Created during a configuration load, held until its end. */
+		if (p->shut_during_cfg)
+			json_object_boolean_true_add(json_neigh, "heldUntilConfigLoadEnd");
 
 		/* BGP Version. */
 		json_object_int_add(json_neigh, "bgpVersion", 4);
@@ -6079,6 +6082,8 @@ static void bgp_show_peer(struct vty *vty, struct peer *p, uint16_t sh_flags, bo
 		if (CHECK_FLAG(p->flags, PEER_FLAG_SHUTDOWN) ||
 		    CHECK_FLAG(p->bgp->flags, BGP_FLAG_SHUTDOWN))
 			vty_out(vty, " Administratively shut down\n");
+		if (p->shut_during_cfg)
+			vty_out(vty, " Held until the configuration load ends\n");
 
 		/* BGP Version. */
 		vty_out(vty, "  BGP version 4");
@@ -10458,7 +10463,11 @@ bool bgp_config_inprocess(void)
 	return event_is_scheduled(t_bgp_cfg);
 }
 
-/* Max wait time for config to load before post-config processing */
+/*
+ * Max wait time for config to load before post-config processing: the bound
+ * of a load whose loader stays and sends no end mark. A loader that goes
+ * away ends its load when its vty closes (lib/command.h).
+ */
 #define BGP_PRE_CONFIG_MAX_WAIT_SECONDS 600
 
 static void bgp_config_finish(struct event *t)
@@ -10477,6 +10486,11 @@ static void bgp_config_end_timeout(struct event *t)
 	bgp_config_finish(t);
 }
 
+/*
+ * A load of the configuration begins, from the arrival of its loader on: a
+ * neighbour created from now to bgp_config_finish() is held until then
+ * (shut_during_cfg), also one of the first configuration from mgmtd.
+ */
 static void bgp_config_start(struct vty *vty)
 {
 	event_cancel(&t_bgp_cfg);
@@ -10488,6 +10502,8 @@ static void bgp_config_start(struct vty *vty)
  * we start a timer to make sure we postpone sending
  * EoR before route-maps are processed.
  * This is especially valid if using `bgp route-map delay-timer`.
+ * A load whose vty closed before its end mark ends here as well: no line
+ * of it comes any more.
  */
 static void bgp_config_end(struct vty *vty)
 {
@@ -10566,7 +10582,7 @@ void bgp_vty_init(void)
 	cmd_variable_handler_register(bgp_var_neighbor);
 	cmd_variable_handler_register(bgp_var_peergroup);
 
-	cmd_init_config_callbacks(bgp_config_start, bgp_config_end);
+	cmd_init_config_callbacks(bgp_config_start, bgp_config_end, bgp_config_end);
 
 	/*
 	 * "bgp local-mac" hidden commands: an action that stores nothing

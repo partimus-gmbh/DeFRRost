@@ -67,6 +67,12 @@ struct txn_req_commit {
 	 */
 	uint64_t clients;      /* interested clients */
 	uint64_t clients_wait; /* set when cfg_req sent */
+	/*
+	 * Of clients, those that wait for their full configuration: they
+	 * validate it as the target holds it, and nothing is applied to them
+	 * (txn_cfg_add_proposed()).
+	 */
+	uint64_t proposed;
 
 	char *info_msgs; /* darr: collected info messages from backends */
 
@@ -78,8 +84,49 @@ struct txn_req_commit {
 		(struct txn_req_commit *)(txn_req);                                               \
 	})
 
-/* The number of init txn's in progress, we lock on 0->1 and unlock on 1->0 */
-uint txn_init_readers;
+/*
+ * The first configurations in flight (txn_cfg_be_client_connect()) hold
+ * running together, the way the transaction of a commit holds it: the
+ * session lock of every engine and the transaction lock, taken by the
+ * first of them under its txn-id and released by the last. So a commit of
+ * any kind and a first configuration exclude each other. A commit, a
+ * validate-only one included, is refused as busy while running is held by
+ * another transaction (mgmt_fe_adapter.c); a first configuration retries
+ * while a commit holds running. No backend is sent a commit's CFG_REQ while
+ * its first configuration is open, nor its first configuration while a
+ * commit's is open: a second transaction is a fault to a backend
+ * (lib/mgmt_be_client.c, mgmt_be_txn_cfg_prepare()).
+ */
+static uint txn_init_readers;
+static uint64_t txn_init_lock_id;
+
+static bool txn_init_hold(struct mgmt_ds_ctx *running, uint64_t txn_id)
+{
+	if (txn_init_readers++)
+		return true;
+	if (mgmt_ds_lock_all(running, 0) != 0) {
+		txn_init_readers--;
+		return false;
+	}
+	/* cannot fail: mgmt_ds_lock() refuses a datastore a transaction holds */
+	assert(!mgmt_ds_txn_lock(running, txn_id));
+	txn_init_lock_id = txn_id;
+	return true;
+}
+
+bool mgmt_txn_is_init_lock(uint64_t txn_id)
+{
+	return txn_init_readers && txn_id == txn_init_lock_id;
+}
+
+static void txn_init_release(struct mgmt_ds_ctx *running)
+{
+	if (--txn_init_readers)
+		return;
+	mgmt_ds_txn_unlock(running, txn_init_lock_id);
+	txn_init_lock_id = MGMTD_TXN_ID_NONE;
+	mgmt_ds_unlock_all(running, 0);
+}
 
 static void txn_cfg_timeout(struct event *event);
 static void txn_cfg_adapter_acked(struct txn_req_commit *ccreq,
@@ -174,6 +221,7 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 		clients = ccreq->clients_wait;
 		ccreq->clients_wait = 0;
 		ccreq->clients = 0;
+		ccreq->proposed = 0;
 		FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
 			_dbg("Disconnect client: %s for txn-id: %" PRIu64 " resync required",
 			     adapter->name, txn_id);
@@ -185,6 +233,7 @@ void txn_cfg_cleanup(struct txn_req *txn_req)
 		clients = ccreq->clients;
 		ccreq->clients_wait = 0;
 		ccreq->clients = 0;
+		ccreq->proposed = 0;
 		FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
 			if (!txn_cfg_send_txn_delete(adapter, txn_id))
 				continue;
@@ -266,6 +315,150 @@ static int txn_cfg_send_txn_delete(struct mgmt_be_client_adapter *adapter, uint6
  * Can disconnect backends, but this is not called from backends, so it's safe.
  */
 
+/* The config messages of a commit under construction, by client id (darrs). */
+struct txn_cfg_msgs {
+	struct mgmt_msg_cfg_req **msgs;
+	char **actions;
+	uint64_t *num_data;
+	uint items;
+};
+
+/*
+ * Add the change chg, of the node at xpath, to the config message of every
+ * connected client of clients. Returns those clients.
+ */
+static uint64_t txn_cfg_msgs_add(struct txn_cfg_msgs *m, struct txn_req_commit *ccreq,
+				 uint64_t clients, const struct nb_config_change *chg,
+				 const char *xpath)
+{
+	struct txn_req *txn_req = &ccreq->req;
+	struct mgmt_be_client_adapter *adapter;
+	mgmt_be_client_id_t id;
+	uint64_t chg_clients = 0;
+	const char *value;
+	char op;
+
+	value = lyd_get_value(chg->cb.dnode);
+	if (!value)
+		value = MGMTD_BE_CONTAINER_NODE_VAL;
+
+	_dbg("XPATH: %s, Value: '%s'", xpath, value);
+
+	FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
+		SET_IDBIT(chg_clients, id);
+
+		darr_ensure_i(m->msgs, id);
+		darr_ensure_i(m->actions, id);
+		if (!m->msgs[id]) {
+			/* Allocate a new config message */
+			struct mgmt_msg_cfg_req *msg;
+
+			msg = mgmt_msg_native_alloc_msg(struct mgmt_msg_cfg_req, 0,
+							MTYPE_MSG_NATIVE_CFG_REQ);
+			msg->code = MGMT_MSG_CODE_CFG_REQ;
+			msg->refer_id = txn_req->txn->txn_id;
+			msg->req_id = txn_req->req_id;
+			m->msgs[id] = msg;
+		}
+
+		/*
+		 * On the backend, we don't really care if it's CREATE
+		 * or MODIFY, because the existence was already checked
+		 * on the frontend. Therefore we use SET for both.
+		 *
+		 * A change whose target is an implicit default is a reset
+		 * to the default (a leaf's MODIFY, or a CREATE of a
+		 * leaf-list instance that the schema defaults brought
+		 * back). Send it as a delete, so the backend
+		 * re-materializes the default itself instead of storing it
+		 * as an explicitly configured value.
+		 */
+		if (chg->cb.operation == NB_CB_DESTROY ||
+		    CHECK_FLAG(chg->cb.dnode->flags, LYD_DEFAULT))
+			op = 'd';
+		else
+			op = 'm';
+		darr_push(m->actions[id], op);
+
+		mgmt_msg_native_add_str(m->msgs[id], xpath);
+		if (op == 'm')
+			mgmt_msg_native_add_str(m->msgs[id], value);
+		if (DEBUG_MODE_CHECK(&mgmt_debug_txn, DEBUG_MODE_ALL)) {
+			darr_ensure_i(m->num_data, id);
+			m->num_data[id]++;
+			_dbg(" -- %s item: %" PRIu64, adapter->name, m->num_data[id]);
+		}
+
+		m->items++;
+	}
+
+	if (clients && clients != chg_clients)
+		_dbg("Some daemons interested in XPATH are not currently connected");
+
+	return chg_clients;
+}
+
+/*
+ * The clients of proposed wait for their full configuration (struct
+ * mgmt_msg_subscribe, fresh): while mgmtd holds it back until its startup
+ * configuration is complete (mgmtd/mgmt_startup.h), or for the moment
+ * until it is sent. Applying a commit to them would give them a part of
+ * their configuration before the whole. Leaving them out would let the
+ * commit into running without their validation, and they would refuse
+ * their full configuration later, on every new connection, while running
+ * holds what they refused.
+ *
+ * So each of them validates the full configuration the commit would give
+ * it: its configuration in the commit's target, the same changes as its
+ * first configuration, marked proposed (struct mgmt_msg_cfg_req). Its
+ * answer counts as any other client's: a refusal refuses the commit. What
+ * it prepared is never applied (txn_cfg_send_cfg_apply()). Its first
+ * configuration reads running when it is sent, after this commit (which
+ * holds the lock on running, see txn_init_hold()): it carries the commit.
+ *
+ * What such a client has a say in is narrower than every commit:
+ * - only a commit whose changed paths it subscribed to (proposed is taken
+ *   from them), and only when its full configuration in the target is not
+ *   empty: otherwise nothing is sent to it;
+ * - not a commit sent before it subscribed: it gets running as its first
+ *   configuration, which carries the commit and which it does not refuse
+ *   for what the process cannot apply now (nb_context.snapshot);
+ * - only a client that subscribed with fresh set: one without it is not
+ *   pending and takes ordinary changes, also while mgmtd holds its first
+ *   configuration (mgmt_be_adapter.c, be_adapter_conn_init()). Every
+ *   client of lib with configuration subscribes with fresh set
+ *   (lib/mgmt_be_client.c, mgmt_be_send_subscribe()).
+ */
+static void txn_cfg_add_proposed(struct txn_cfg_msgs *m, struct txn_req_commit *ccreq,
+				 uint64_t proposed)
+{
+	struct mgmt_be_client_adapter *adapter;
+	struct nb_config_cbs full;
+	struct nb_config_cb *cb;
+	mgmt_be_client_id_t id;
+	char *xpath;
+
+	FOREACH_BE_ADAPTER_BITS (id, adapter, proposed) {
+		full = mgmt_be_adapter_get_config(adapter, ccreq->target);
+		RB_FOREACH (cb, nb_config_cbs, &full) {
+			xpath = lyd_path(cb->dnode, LYD_PATH_STD, NULL, 0);
+			assert(xpath);
+			txn_cfg_msgs_add(m, ccreq, IDBIT_MASK(id),
+					 (const struct nb_config_change *)cb, xpath);
+			free(xpath);
+		}
+		nb_config_diff_del_changes(&full);
+		/* none: its first configuration is empty, there is nothing to validate */
+		if (id >= darr_len(m->msgs) || !m->msgs[id])
+			continue;
+		_dbg("txn-id: %" PRIu64 " has %s validate its full config", ccreq->req.txn->txn_id,
+		     adapter->name);
+		m->msgs[id]->proposed = 1;
+		SET_IDBIT(ccreq->clients, id);
+		SET_IDBIT(ccreq->proposed, id);
+	}
+}
+
 static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 					 const struct nb_config_cbs *changes,
 					 uint64_t init_client_mask)
@@ -273,42 +466,24 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 	struct nb_config_cb *cb, *nxt;
 	struct nb_config_change *chg;
 	struct nb_config_cbs mgmtd_changes = { 0 };
-	char *xpath = NULL, *value = NULL;
+	char *xpath = NULL;
 	mgmt_be_client_id_t id;
 	struct mgmt_be_client_adapter *adapter;
 	struct txn_req *txn_req = &ccreq->req;
-	struct mgmt_msg_cfg_req **cfg_msgs = NULL;
-	char **cfg_actions = NULL;
-	uint64_t *num_cfg_data = NULL;
+	struct txn_cfg_msgs m = {};
 	bool mgmtd_interest;
-	uint batch_items = 0;
 	uint num_chgs = 0;
-	uint64_t clients, chg_clients;
-	/*
-	 * An ordinary commit, validate-only included, leaves out the backends
-	 * that wait for their full configuration (struct mgmt_msg_subscribe,
-	 * fresh). This commit holds the txn lock on running, so their initial
-	 * configuration reads running after it ended and carries its changes.
-	 */
+	uint64_t clients;
+	/* the clients that wait for their full configuration (txn_cfg_add_proposed()) */
 	uint64_t pending = init_client_mask ? 0 : mgmt_be_cfg_pending_clients();
-	char op;
+	uint64_t proposed = 0;
 	int ret = -1;
-
-	if (pending)
-		_dbg("txn-id: %" PRIu64 " leaves out clients before their full config: %pMBM",
-		     txn_req->txn->txn_id, &pending);
 
 	RB_FOREACH_SAFE (cb, nb_config_cbs, changes, nxt) {
 		chg = (struct nb_config_change *)cb;
 
 		xpath = lyd_path(chg->cb.dnode, LYD_PATH_STD, NULL, 0);
 		assert(xpath);
-
-		value = (char *)lyd_get_value(chg->cb.dnode);
-		if (!value)
-			value = (char *)MGMTD_BE_CONTAINER_NODE_VAL;
-
-		_dbg("XPATH: %s, Value: '%s'", xpath, value ? value : "NIL");
 
 		/* Collect changes for mgmtd itself */
 		mgmtd_interest = false;
@@ -322,74 +497,26 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 		}
 		if (init_client_mask)
 			clients = init_client_mask;
-		else
-			clients = mgmt_be_cfg_clients(xpath, chg->cb.dnode->schema, "SEND-CFG") &
-				  ~pending;
+		else {
+			clients = mgmt_be_cfg_clients(xpath, chg->cb.dnode->schema, "SEND-CFG");
+			proposed |= clients & pending;
+			clients &= ~pending;
+		}
 		if (!clients)
 			_dbg("No backends interested in xpath: %s", xpath);
 
 		if (mgmtd_interest || clients)
 			num_chgs++;
 
-		chg_clients = 0;
-		FOREACH_BE_ADAPTER_BITS (id, adapter, clients) {
-			SET_IDBIT(chg_clients, id);
-
-			darr_ensure_i(cfg_msgs, id);
-			darr_ensure_i(cfg_actions, id);
-			if (!cfg_msgs[id]) {
-				/* Allocate a new config message */
-				struct mgmt_msg_cfg_req *msg;
-
-				msg = mgmt_msg_native_alloc_msg(struct mgmt_msg_cfg_req, 0,
-								MTYPE_MSG_NATIVE_CFG_REQ);
-				msg->code = MGMT_MSG_CODE_CFG_REQ;
-				msg->refer_id = txn_req->txn->txn_id;
-				msg->req_id = txn_req->req_id;
-				cfg_msgs[id] = msg;
-			}
-
-			/*
-			 * On the backend, we don't really care if it's CREATE
-			 * or MODIFY, because the existence was already checked
-			 * on the frontend. Therefore we use SET for both.
-			 *
-			 * A change whose target is an implicit default is a reset
-			 * to the default (a leaf's MODIFY, or a CREATE of a
-			 * leaf-list instance that the schema defaults brought
-			 * back). Send it as a delete, so the backend
-			 * re-materializes the default itself instead of storing it
-			 * as an explicitly configured value.
-			 */
-			if (chg->cb.operation == NB_CB_DESTROY ||
-			    CHECK_FLAG(chg->cb.dnode->flags, LYD_DEFAULT))
-				op = 'd';
-			else
-				op = 'm';
-			darr_push(cfg_actions[id], op);
-
-			mgmt_msg_native_add_str(cfg_msgs[id], xpath);
-			if (op == 'm')
-				mgmt_msg_native_add_str(cfg_msgs[id], value);
-			if (DEBUG_MODE_CHECK(&mgmt_debug_txn, DEBUG_MODE_ALL)) {
-				darr_ensure_i(num_cfg_data, id);
-				num_cfg_data[id]++;
-				_dbg(" -- %s item: %" PRIu64, adapter->name, num_cfg_data[id]);
-			}
-
-			batch_items++;
-		}
-
-		if (clients && clients != chg_clients)
-			_dbg("Some daemons interested in XPATH are not currently connected");
-
-		ccreq->clients |= chg_clients;
+		ccreq->clients |= txn_cfg_msgs_add(&m, ccreq, clients, chg, xpath);
 
 		free(xpath);
 	}
 	_dbg("Total xpath changes processed: %u sent", num_chgs);
 
-	ccreq->cmt_stats->last_batch_cnt = batch_items;
+	txn_cfg_add_proposed(&m, ccreq, proposed);
+
+	ccreq->cmt_stats->last_batch_cnt = m.items;
 
 	if (!RB_EMPTY(nb_config_cbs, &mgmtd_changes)) {
 		/* Create a northbound transaction for local mgmtd config changes */
@@ -428,15 +555,16 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 	/* Send the messages to the backends */
 	FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->clients) {
 		/* NUL terminate actions string and add to tail of message */
-		darr_ensure_i(cfg_actions, id); /* required for clang SA NULL ptr check */
-		darr_push(cfg_actions[id], 0);
-		mgmt_msg_native_add_str(cfg_msgs[id], cfg_actions[id]);
+		darr_ensure_i(m.actions, id); /* required for clang SA NULL ptr check */
+		darr_push(m.actions[id], 0);
+		mgmt_msg_native_add_str(m.msgs[id], m.actions[id]);
 		_dbg("Finished CFG_REQ for '%s' txn-id: %" PRIu64 " with actions: %s",
-		     adapter->name, txn_req->txn->txn_id, cfg_actions[id]);
+		     adapter->name, txn_req->txn->txn_id, m.actions[id]);
 
-		if (mgmt_be_adapter_send(adapter, cfg_msgs[id])) {
+		if (mgmt_be_adapter_send(adapter, m.msgs[id])) {
 			/* remove this client and reset the connection */
 			UNSET_IDBIT(ccreq->clients, id);
+			UNSET_IDBIT(ccreq->proposed, id);
 			msg_conn_disconnect(adapter->conn, false);
 		}
 		ccreq->cmt_stats->last_num_cfgdata_reqs++;
@@ -461,9 +589,9 @@ static int txn_cfg_make_and_send_cfg_req(struct txn_req_commit *ccreq,
 
 	ret = 0;
 done:
-	darr_free(num_cfg_data);
-	darr_free_func(cfg_msgs, mgmt_msg_native_free_msg);
-	darr_free_free(cfg_actions);
+	darr_free(m.num_data);
+	darr_free_func(m.msgs, mgmt_msg_native_free_msg);
+	darr_free_free(m.actions);
 	return ret;
 }
 
@@ -507,6 +635,17 @@ static void txn_cfg_send_cfg_apply(struct txn_req_commit *ccreq)
 
 	if (mm->perf_stats_en)
 		gettimeofday(&ccreq->cmt_stats->apply_cfg_start, NULL);
+
+	/*
+	 * The clients that validated their full configuration are done: what
+	 * they prepared is aborted, as when another client refused the commit.
+	 */
+	FOREACH_BE_ADAPTER_BITS (id, adapter, ccreq->proposed) {
+		UNSET_IDBIT(ccreq->clients, id);
+		if (txn_cfg_send_txn_delete(adapter, txn_id))
+			msg_conn_disconnect(adapter->conn, false);
+	}
+	ccreq->proposed = 0;
 	/*
 	 * Handle mgmtd internal special case
 	 */
@@ -624,8 +763,7 @@ static void txn_finish_commit(struct txn_req_commit *ccreq, enum mgmt_result res
 		 * This is the backend init request. Unlock the running
 		 * datastore if we are the last reader.
 		 */
-		if (!--txn_init_readers)
-			mgmt_ds_unlock_all(ccreq->dst_ds_ctx, 0);
+		txn_init_release(ccreq->dst_ds_ctx);
 		/*
 		 * A backend that applied the configuration has all of it, see
 		 * struct mgmt_msg_cfg_init_done. One that rejected it gets it
@@ -944,41 +1082,26 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 	}
 
 	/*
-	 * If this is the first set of changes we are sending to a
-	 * backend, obtain a lock on running. We will release the lock
-	 * when the last init cfg request completes. This allows for
-	 * initializing the backends in parallel.
+	 * A CONFIG transaction to push the configuration to the backend. It
+	 * holds running with the first configurations in parallel to it
+	 * (txn_init_hold()) until it ends (txn_finish_commit()).
 	 */
-
-	if (!txn_init_readers++ && mgmt_ds_lock_all(ds_ctx, 0) != 0) {
+	txn = txn_create(MGMTD_TXN_TYPE_CONFIG);
+	if (!txn_init_hold(ds_ctx, txn->txn_id)) {
 		_log_warn("Unable to lock DS:%s for init config of BE client '%s' will retry",
 			  mgmt_ds_id2name(MGMTD_DS_RUNNING), adapter->name);
-		--txn_init_readers;
+		TXN_DECREF(txn);
 		return -1;
 	}
 
 	/* Get config for this single backend client */
-	adapter_cfgs = mgmt_be_adapter_get_config(adapter);
+	adapter_cfgs = mgmt_be_adapter_get_config(adapter, mgmt_ds_get_nb_config(ds_ctx));
 	if (RB_EMPTY(nb_config_cbs, &adapter_cfgs)) {
-		if (!--txn_init_readers)
-			mgmt_ds_unlock_all(ds_ctx, 0);
+		txn_init_release(ds_ctx);
+		TXN_DECREF(txn);
 		/* nothing to wait for: the backend has its (empty) config */
 		mgmt_be_adapter_send_cfg_init_done(adapter);
 		return 0;
-	}
-
-	/*
-	 * Create a CONFIG transaction to push the config changes
-	 * provided to the backend client.
-	 */
-	txn = txn_create(MGMTD_TXN_TYPE_CONFIG);
-	if (!txn) {
-		_log_warn("Unable to create init config txn for BE client '%s' will retry",
-			  adapter->name);
-		if (!--txn_init_readers)
-			mgmt_ds_unlock_all(ds_ctx, 0);
-		nb_config_diff_del_changes(&adapter_cfgs);
-		return -1;
 	}
 
 	_dbg("Created initial txn-id: %" PRIu64 " for BE client '%s'", txn->txn_id,
@@ -1014,6 +1137,7 @@ int txn_cfg_be_client_connect(struct mgmt_be_client_adapter *adapter)
 		return;
 
 	UNSET_IDBIT(ccreq->clients, adapter->id);
+	UNSET_IDBIT(ccreq->proposed, adapter->id);
 	if (IS_IDBIT_SET(ccreq->clients_wait, adapter->id))
 		txn_cfg_adapter_acked(ccreq, adapter);
 }

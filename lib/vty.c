@@ -2286,7 +2286,9 @@ void vty_pass_fd(struct vty *vty, int fd)
  * (mgmt_be_client_config_awaited()), within the same bound. A backend that
  * did not ask is not held. A load that locks mgmtd's datastores ("configure
  * terminal file-lock") would hold up that configuration itself, so it waits
- * for it before it takes the lock (VTYSH_AWAIT_CONFIGURATION).
+ * for it before it takes the lock (VTYSH_AWAIT_CONFIGURATION). The load
+ * begins as that line comes in: the first configuration is part of it, as
+ * the commits of the load are (cmd_config_load_begin()).
  *
  * When the wait runs out the line runs, the log says so, and the session
  * does not wait for the same cause again: a load into a daemon that never
@@ -2324,9 +2326,14 @@ enum vtysh_nb_cause {
  */
 #define VTYSH_AWAIT_CONFIGURATION "XFRR_await_configuration"
 
+static bool vtysh_line_awaits_configuration(struct vty *vty)
+{
+	return !strcmp(vty->buf, VTYSH_AWAIT_CONFIGURATION);
+}
+
 static enum vtysh_nb_cause vtysh_nb_wait_cause(struct vty *vty)
 {
-	bool marker = !strcmp(vty->buf, VTYSH_AWAIT_CONFIGURATION);
+	bool marker = vtysh_line_awaits_configuration(vty);
 	uint64_t txn;
 
 	if (vty_mgmt_candidate_config || (!vty->config && !marker))
@@ -2379,6 +2386,13 @@ static enum vtysh_line vtysh_line_execute(struct vty *vty)
 	uint8_t header[4] = { 0, 0, 0, 0 };
 	int ret;
 
+	/*
+	 * The loader arrived: its load begins before the line waits for the
+	 * first configuration, so what that configuration brings is brought
+	 * during the load (lib/command.h).
+	 */
+	if (vtysh_line_awaits_configuration(vty))
+		cmd_config_load_begin(vty);
 	if (vtysh_nb_wait(vty))
 		return VTYSH_LINE_HELD;
 
@@ -2647,6 +2661,9 @@ void vty_close(struct vty *vty)
 
 	/* Drop out of configure / transaction if needed. */
 	vty_config_exit(vty);
+
+	/* a load whose vty closes gets no more lines: it ends here */
+	cmd_config_load_abandon(vty);
 
 	if (vty_close_mgmt_cb)
 		vty_close_mgmt_cb(vty);
@@ -3737,6 +3754,9 @@ void vty_terminate(void)
 	struct vty *vty;
 
 	memset(vty_cwd, 0x00, sizeof(vty_cwd));
+
+	/* the daemon ends: the loads it has open end with it, unannounced */
+	cmd_init_config_callbacks(NULL, NULL, NULL);
 
 	vty_reset();
 

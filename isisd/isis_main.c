@@ -344,7 +344,7 @@ int main(int argc, char **argv, char **envp)
 	 *  initializations
 	 */
 	libagentx_init();
-	cmd_init_config_callbacks(isis_config_start, isis_config_end);
+	cmd_init_config_callbacks(isis_config_start, isis_config_end, isis_config_end);
 	isis_error_init();
 	/* mgmtd owns the lists: no commands of their own (FRR_POLICY_BACKEND) */
 	access_list_init_new(true);

@@ -14,11 +14,13 @@ r1 runs mgmtd, zebra, staticd, ripd, ripngd and ospfd from one frr.conf.
 mgmtd is stopped, frr.conf changed and mgmtd started again, the other
 daemons keep running. Each one's own show output must then follow the
 file: an entry deleted from a list, a route-map deleted, and at last no
-policy at all.
+policy at all. mgmtd restarted with the file they hold, they apply
+nothing in between.
 """
 
 import json
 import os
+import re
 
 import pytest
 from lib import topotest
@@ -222,6 +224,55 @@ def test_policy_back_after_restart(tgen):
     r1 = tgen.gears["r1"]
     restart_mgmtd(r1, r1.cmd_raises("cat /etc/frr/frr.conf"))
     wait_held(r1, STARTED)
+
+
+def policy_callbacks(router, daemon, offset):
+    """The northbound callbacks daemon logged after offset of its log for
+    a node under a route-map or list root, as (event, op, xpath)."""
+    with open(os.path.join(router.gearlogdir, daemon + ".log"), "rb") as log:
+        log.seek(offset)
+        text = log.read().decode("utf-8", "replace")
+    return re.findall(
+        r"northbound callback: event \[(\w+)\] op \[(\w+)\] "
+        r"xpath \[(/(?:%s|%s)[^\]]*)\]" % (FILTER, ROUTE_MAP),
+        text,
+    )
+
+
+def test_policy_kept_across_restart_of_mgmtd(tgen):
+    """mgmtd restarts alone with the file every daemon holds: none of them
+    drops a route-map or a list and creates it again, not even for a
+    moment. Each daemon logs every callback it runs, a flap of any length
+    shows as an apply callback. A daemon that is back before the load's
+    first commit validates each commit of the load as the whole
+    configuration it would give it, the text part without the section's
+    policy objects among them: those validation callbacks are by design,
+    nothing of them is applied."""
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    r1 = tgen.gears["r1"]
+    wait_held(r1, STARTED)
+    debug = "debug northbound callbacks configuration"
+    offsets = {}
+    for daemon in SURVIVORS:
+        r1.vtysh_cmd(debug, daemon=daemon)
+        offsets[daemon] = os.path.getsize(os.path.join(r1.gearlogdir, daemon + ".log"))
+    try:
+        restart_mgmtd(r1, r1.cmd_raises("cat /etc/frr/frr.conf"))
+        wait_held(r1, STARTED)
+        flapped = {}
+        for daemon in SURVIVORS:
+            found = [
+                cb
+                for cb in policy_callbacks(r1, daemon, offsets[daemon])
+                if cb[0] == "apply"
+            ]
+            if found:
+                flapped[daemon] = found
+        assert not flapped, "apply callbacks across the restart of mgmtd: %s" % flapped
+    finally:
+        for daemon in SURVIVORS:
+            r1.vtysh_cmd("no " + debug, daemon=daemon)
 
 
 def test_memory_leak():
