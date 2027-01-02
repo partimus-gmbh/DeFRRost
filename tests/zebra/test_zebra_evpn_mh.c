@@ -41,6 +41,7 @@
 #include "zebra/zebra_evpn_lease.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_evpn_mh_dp.h"
+#include "zebra/zebra_evpn_mh_hosts_wire.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_ns.h"
@@ -289,7 +290,7 @@ static uint64_t life(vni_t vni)
 
 static void word(vni_t vni, enum evpn_df_word word)
 {
-	zebra_evpn_es_role_said(vni, &esi, life(vni), word, session);
+	zebra_evpn_es_role_said(vni, &esi, life(vni), word, 0, session);
 }
 
 /* The VLANs for which the segment's filters let the overlay's broadcast out, of those they ask for */
@@ -444,7 +445,7 @@ static void rows(void)
 	before = life(VNI_10);
 	zebra_evpn_es_if_oper_state_change(port, false);
 	check("the port goes down", "closed, 1 peers, group");
-	zebra_evpn_es_role_said(VNI_10, &esi, before, EVPN_DF_WORD_FORWARDER, session);
+	zebra_evpn_es_role_said(VNI_10, &esi, before, EVPN_DF_WORD_FORWARDER, 0, session);
 	zebra_evpn_es_if_oper_state_change(port, true);
 	check("the port comes up, bgpd's last word was for the time before", "");
 	word(VNI_10, EVPN_DF_WORD_FORWARDER);
@@ -483,7 +484,7 @@ static void rows(void)
 	check_vlans("the VLAN of the other one stays closed", "10 open, 20 closed");
 	word(VNI_10, EVPN_DF_WORD_NOT);
 	check("and for none again", "closed, 1 peers, group");
-	zebra_evpn_es_role_said(VNI_20, &esi, before, EVPN_DF_WORD_FORWARDER, session);
+	zebra_evpn_es_role_said(VNI_20, &esi, before, EVPN_DF_WORD_FORWARDER, 0, session);
 	instance_ready(second, true);
 	check("it is announced again, the last word was for the time before", "");
 	check_vlans("it waits for its word again", "10 closed, 20 closed");
@@ -1321,6 +1322,80 @@ static void one_domain_rows(void)
 	check_form("one domain: an all-active port is not closed", "open");
 }
 
+/* the rows of the port that the kernel has still to take away */
+static unsigned int rows_owed;
+
+__typeof__(zfdb_br_owed) __wrap_zfdb_br_owed;
+
+unsigned int __wrap_zfdb_br_owed(const struct interface *ifp, vlanid_t vlan)
+{
+	return rows_owed;
+}
+
+__typeof__(zebra_evpn_es_evi_left) __wrap_zebra_evpn_es_evi_left;
+
+/* bgpd is told that an EVI has left a segment */
+void __wrap_zebra_evpn_es_evi_left(struct zebra_evpn_es *es, const struct zebra_evpn *zevpn)
+{
+	snprintfrr(told + strlen(told), sizeof(told) - strlen(told), "%s%u left",
+		   told[0] ? " | " : "", zevpn->vni);
+}
+
+/* The one domain of a bridge that does not filter gets another VNI, rows of its hosts are owed */
+static void replaced_domain_rows(void)
+{
+	struct interface *bridge = port->brslave_info.br_if;
+	struct zebra_evpn *evpn_10 = zebra_evpn_lookup(VNI_10);
+	struct zebra_evpn *evpn_20 = instance_new(VNI_20, bridge, 0);
+
+	configure(true, false);
+	bridge_filters(false);
+	instance_look(VNI_10, false);
+	instance_look(VNI_20, false);
+	word(VNI_10, EVPN_DF_WORD_OPEN);
+	settle();
+	told[0] = '\0';
+	rows_owed = 1;
+	zebra_evpn_acc_bd_follow(evpn_10, NULL, 0);
+	zebra_evpn_acc_bd_follow(evpn_20, bridge, 10);
+	check("one domain: it gets another VNI, and a row is owed", "closed, 0 peers");
+	rows_owed = 0;
+	zevpn_hosts_rows_gone(port->ns_tree_link->ifindex, 0);
+	check("one domain: the row went, bgpd is told that the VNI of before has left",
+	      "1010 left");
+	zevpn_hosts_rows_gone(port->ns_tree_link->ifindex, 0);
+	check("one domain: once", "");
+
+	configure(false, false);
+	zebra_evpn_acc_bd_follow(evpn_20, NULL, 0);
+	zebra_evpn_acc_bd_follow(evpn_10, bridge, 10);
+	zebra_evpn_del(evpn_20);
+	instance_look(VNI_10, false);
+	settle();
+	told[0] = '\0';
+}
+
+/* Two bgpd that are there at once count alike */
+static void counted_words_rows(void)
+{
+	const struct zebra_evpn_es *es = port->es_info.es;
+	const struct zevpn_hosts_word *key;
+
+	configure(true, false);
+	zebra_evpn_es_role_said(VNI_10, &esi, life(VNI_10), EVPN_DF_WORD_NOT, 1, session);
+	zebra_evpn_es_role_said(VNI_10, &esi, life(VNI_10), EVPN_DF_WORD_NOT, 1, session + 1);
+	key = &zebra_evpn_es_evi_find((struct zebra_evpn_es *)es, zebra_evpn_lookup(VNI_10))
+		       ->hosts.word;
+	settle();
+	snprintfrr(told, sizeof(told), "count %u, session +%u", key->count, key->session - session);
+	check("counted words: the hosts are looked at for the word of the new bgpd",
+	      "count 1, session +1");
+	session++;
+	configure(false, false);
+	settle();
+	told[0] = '\0';
+}
+
 /* Whether this node is one of the segment's, and the mode that it says of it with that */
 static void check_member(const char *name, const char *want)
 {
@@ -1743,7 +1818,7 @@ static void late_run(enum late_start start, int one, int two, unsigned int more,
 			said_life = es_life;
 	} else {
 		counts = evi_life == evi_lives;
-		zebra_evpn_es_role_said(VNI_10, &esi, evi, w->evi, session);
+		zebra_evpn_es_role_said(VNI_10, &esi, evi, w->evi, 0, session);
 	}
 	behind = late_form();
 	if (!counts && !strmatch(before, behind))
@@ -1919,6 +1994,8 @@ int main(int argc, char **argv)
 	mode_rows();
 	lease_rows();
 	one_domain_rows();
+	replaced_domain_rows();
+	counted_words_rows();
 	member_rows();
 	word_of_before_rows();
 	segment_leaves_rows();

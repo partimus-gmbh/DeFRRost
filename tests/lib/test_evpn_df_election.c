@@ -996,7 +996,7 @@ static void party_look(struct scene *scene, unsigned int i, uint64_t now)
 	if (delivery_fault == WAIT_FROM_ES)
 		stands = party->out & 1U << ES;
 	evpn_df_first_look(&first, party->out & 1U << ES, true, now);
-	evpn_df_wait_look(&wait, &first, false, stands, false, &received, now);
+	evpn_df_wait_look(&wait, &first, false, stands, &received, now);
 	if (delivery_fault == NO_WAIT && stands)
 		wait.wait = EVPN_DF_WAIT_OVER;
 
@@ -1352,7 +1352,7 @@ static bool one_beginning(const struct beginning *b)
 			evpn_df_first_end(&first, 1, 1, started);
 		if (beginning_fault == IN_FRONT_OF_THE_LOOKS) {
 			for (unsigned int i = 0; i < was_evis; i++) {
-				evpn_df_wait_look(&wait[i], &first, false, i || !b->never, false,
+				evpn_df_wait_look(&wait[i], &first, false, i || !b->never,
 						  &received, now);
 				served += wait[i].wait == EVPN_DF_WAIT_OVER;
 			}
@@ -1360,8 +1360,7 @@ static bool one_beginning(const struct beginning *b)
 			served = 0;
 		}
 		for (unsigned int i = 0; i < BEGINNING_EVIS && now >= came[i]; i++) {
-			evpn_df_wait_look(&wait[i], &first, false, i || !b->never, false,
-					  &received, now);
+			evpn_df_wait_look(&wait[i], &first, false, i || !b->never, &received, now);
 			evis++;
 			served += wait[i].wait == EVPN_DF_WAIT_OVER;
 			if ((wait[i].wait == EVPN_DF_WAIT_OVER) !=
@@ -1377,26 +1376,17 @@ static bool one_beginning(const struct beginning *b)
 
 /*
  * Every order of eight events at the wait of one EVI behind the beginning of its segment. On
- * a single-active segment it is over once this node stood for the EVI for 3 s in which nobody
- * who forwarded left, and what was received counts, or did not for a minute. It is not begun
+ * a single-active segment it is over once this node stood for the EVI for 3 s, and what was
+ * received counts, or did not for a minute. It is not begun
  * by work that comes later. On an all-active one it is over at once.
  */
-static bool waits_for_who_left(bool single_active)
+static bool waits_each_time(bool single_active)
 {
-	enum {
-		AT_NOTHING,
-		AT_LEFT,
-		AT_STANDS,
-		AT_STANDS_NOT,
-		AT_SECOND,
-		AT_MINUTE,
-		AT_WORK,
-		AT_EVENTS
-	};
+	enum { AT_NOTHING, AT_STANDS, AT_STANDS_NOT, AT_SECOND, AT_MINUTE, AT_WORK, AT_EVENTS };
 	const struct evpn_df_timer first = { .wait = EVPN_DF_WAIT_OVER };
 	bool right = true;
 
-	for (unsigned int order = 0; order < 5764801; order++) {
+	for (unsigned int order = 0; order < 1679616; order++) {
 		struct evpn_df_received received = { .until = UINT64_MAX };
 		struct evpn_df_timer wait = {};
 		uint64_t now = 1000, since = 0;
@@ -1412,13 +1402,12 @@ static bool waits_for_who_left(bool single_active)
 						    : 1;
 			if (event == AT_WORK)
 				received.owed = received.owed ? 0 : now;
-			if ((stands && !stood) || event == AT_LEFT) {
+			if (stands && !stood) {
 				since = now;
 				over = false;
 			}
 			over |= now - since >= (received.owed ? EVPN_DF_FIRST_MS : EVPN_DF_WAIT_MS);
-			evpn_df_wait_look(&wait, &first, single_active, stands, event == AT_LEFT,
-					  &received, now);
+			evpn_df_wait_look(&wait, &first, single_active, stands, &received, now);
 			if (single_active)
 				right &= (wait.wait == EVPN_DF_WAIT_OVER) == (stands && over);
 			else
@@ -1548,9 +1537,9 @@ int main(int argc, char **argv)
 	check("no two are open while each route arrives within the wait", delivery_right());
 	printf("at most %u states behind one start\n", scenes_most);
 	check("each EVI that comes at the beginning of a segment has its wait", beginning_right());
-	check("a single-active EVI waits for all 3 s behind the end of the one that forwarded",
-	      waits_for_who_left(true));
-	check("an all-active one does not", waits_for_who_left(false));
+	check("a single-active EVI waits each time this node comes to stand for it",
+	      waits_each_time(true));
+	check("an all-active one does not", waits_each_time(false));
 
 	/* the text itself is right, and wrong with each fault */
 	given("the text", every_segment(by_the_text, 2, &every, EVERY_PATTERN) &&

@@ -14,23 +14,25 @@ bool evpn_df_forget(struct evpn_df_said *said)
 
 	said->word = EVPN_DF_WORD_NONE;
 	said->session = 0;
+	said->count = 0;
 	said->kept = false;
 	return had;
 }
 
 bool evpn_df_hear(struct evpn_df_said *said, uint64_t of_segment, uint64_t number,
-		  enum evpn_df_word word, uint32_t session, bool over)
+		  enum evpn_df_word word, uint32_t count, uint32_t session, bool over)
 {
-	const enum evpn_df_word was = said->word;
+	const bool same = said->word == word && said->count == count && said->session == session;
 
 	if (number != evpn_df_life(of_segment, said->number) || session < said->session)
 		return false;
 	if (word == EVPN_DF_WORD_NONE || (word == EVPN_DF_WORD_OPEN && over))
 		return evpn_df_forget(said);
 	said->word = word;
+	said->count = count;
 	said->session = session;
 	said->kept = false;
-	return word != was;
+	return !same;
 }
 
 bool evpn_df_sweep(struct evpn_df_said *said, bool stale)
@@ -188,8 +190,8 @@ static bool work_given_up(const struct evpn_df_timer *wait, const struct evpn_df
 }
 
 void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-		       bool single_active, bool stands, bool left,
-		       const struct evpn_df_received *received, uint64_t now)
+		       bool single_active, bool stands, const struct evpn_df_received *received,
+		       uint64_t now)
 {
 	/* before the updates of the instance leave no time begins */
 	const bool each_time = single_active && first->wait != EVPN_DF_WAIT_BEFORE;
@@ -198,8 +200,6 @@ void evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *f
 		*wait = (struct evpn_df_timer){};
 	else if (wait->wait == EVPN_DF_WAIT_BEFORE)
 		*wait = (struct evpn_df_timer){ each_time ? EVPN_DF_WAIT_RUNS : first->wait, now };
-	else if (single_active && left)
-		*wait = (struct evpn_df_timer){ EVPN_DF_WAIT_RUNS, now };
 	else if (wait->wait == EVPN_DF_WAIT_RUNS && !evpn_df_wait_rest(wait, now))
 		wait->wait = EVPN_DF_WAIT_WORK;
 	if (wait->wait == EVPN_DF_WAIT_WORK &&

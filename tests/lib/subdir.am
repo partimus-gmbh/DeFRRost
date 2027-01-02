@@ -673,7 +673,7 @@ check_PROGRAMS += tests/lib/test_evpn_handover
 tests_lib_test_evpn_handover_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_evpn_handover_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_evpn_handover_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_test_evpn_handover_SOURCES = tests/lib/test_evpn_handover.c
+tests_lib_test_evpn_handover_SOURCES = tests/lib/test_evpn_handover.c tests/helpers/c/prng.c
 EXTRA_DIST += tests/lib/test_evpn_handover.py
 check_PROGRAMS += tests/lib/test_evpn_lease
 tests_lib_test_evpn_lease_CFLAGS = $(TESTS_CFLAGS)
@@ -689,6 +689,22 @@ tests_lib_test_evpn_lease_file_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_evpn_lease_file_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_evpn_lease_file_SOURCES = tests/lib/test_evpn_lease_file.c
 EXTRA_DIST += tests/lib/test_evpn_lease_file.py
+
+
+# one step of the machine that hands an EVI over, from every state
+check_PROGRAMS += tests/lib/test_evpn_handover_step
+tests_lib_test_evpn_handover_step_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_handover_step_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_handover_step_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_handover_step_SOURCES = tests/lib/test_evpn_handover_step.c
+EXTRA_DIST += tests/lib/test_evpn_handover_step.py
+
+check_PROGRAMS += tests/lib/test_evpn_handover_walk
+tests_lib_test_evpn_handover_walk_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_evpn_handover_walk_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_evpn_handover_walk_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_evpn_handover_walk_SOURCES = tests/lib/test_evpn_handover_walk.c
+EXTRA_DIST += tests/lib/test_evpn_handover_walk.py
 
 
 check_PROGRAMS += tests/lib/test_nhg_numbers

@@ -136,7 +136,22 @@ extern void bgp_evpn_df_es_end(struct bgp_evpn_es *es);
 /* The memory of a segment, or of an EVI of one, local or not. */
 extern void bgp_evpn_df_es_new(struct bgp_evpn_es *es);
 extern void bgp_evpn_df_es_free(struct bgp_evpn_es *es);
+/* What the handover of the EVI stands on is another one (bgp_evpn_handover.h). */
+extern void bgp_evpn_df_evi_ask(struct bgp_evpn_es_evi *es_evi);
+/* The same, and what this node heard may lack a node: its wait for the others begins anew. */
+extern void bgp_evpn_df_evi_waits_anew(struct bgp_evpn_es_evi *es_evi);
+/*
+ * zebra saw the EVI closed behind the word with this count, of the life with that number.
+ * False: that is not the word of now, and the report says nothing any more.
+ */
+extern bool bgp_evpn_df_evi_closed(struct bgp_evpn_es_evi *es_evi, uint64_t number, uint32_t count);
 extern void bgp_evpn_df_evi_free(struct bgp_evpn_es_evi *es_evi);
+
+/*
+ * The number of an EVI in the election: the `evi' of its bridge domain, else its
+ * VLAN ID. 0: it has none, and is elected as 0.
+ */
+extern uint32_t bgp_evpn_df_evi_number(const struct bgp_evpn_es_evi *es_evi);
 
 /* The local half of the EVI ends: so does what zebra was told of it. */
 extern void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi);

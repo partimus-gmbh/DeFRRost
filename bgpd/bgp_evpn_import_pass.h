@@ -33,20 +33,25 @@ struct evpn_import_scope {
 		EVPN_IMPORT_ONE,
 		/* the copy in the VPN table, and no target */
 		EVPN_IMPORT_VPN_TABLE,
+		/* the records of what a node of a segment says (bgp_evpn_handover.h) */
+		EVPN_IMPORT_MEMBERS,
 	} kind;
 	const void *target;
 };
 
 extern const struct evpn_import_scope evpn_import_everywhere;
+extern const struct evpn_import_scope evpn_import_members;
 
 /*
  * The only function that makes, writes, restores or ends the copies of a
  * received EVPN route in the bridge domains, the tenants and the Ethernet
- * segment. A path that came from no neighbor has none and is left alone.
+ * segment, and what it says in the records of a segment. A path that came from
+ * no neighbor has none and is left alone.
  *
- * UPDATE asks which places want the route as it is now. A route that is not
- * valid, is removed, has no route target or is of the own site is wanted
- * nowhere. A target takes the routes of its own EVPN instance and no others, so
+ * UPDATE asks which places want the route as it is now. A route that is
+ * removed, has no route target or is of the own site is wanted nowhere, and
+ * one that is not valid by the records alone: a node whose next hop does not
+ * resolve here can be open all the same. A target takes the routes of its own EVPN instance and no others, so
  * a walk over the table of one instance sees every route that can have a copy
  * in it. Then every copy in the scope that stands in no such place ends, and
  * each place takes its step (bgp_evpn_import_plan.h): no event ends copies

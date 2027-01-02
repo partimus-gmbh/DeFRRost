@@ -2609,7 +2609,7 @@ static void segment_word(const struct interface *port)
 	assert(es_evi);
 	zebra_evpn_es_role_said(es_evi->zevpn->vni, &es->esi,
 				evpn_df_life(es->df_number, es_evi->df_said.number),
-				EVPN_DF_WORD_FORWARDER, client->generation);
+				EVPN_DF_WORD_FORWARDER, 0, client->generation);
 }
 
 /* The underlay's VRF loses its name and gets it back, each seen with another VRF's event. */

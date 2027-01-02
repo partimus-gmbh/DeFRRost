@@ -34,7 +34,8 @@ enum fault {
 	FAULT_REPORT_LOST,
 	FAULT_LOOK_NOT_ASKED,
 	FAULT_TURN_LOST,
-	FAULT_LATE_ANSWER_IS_THE_STATE,
+	FAULT_LEFT_WITHOUT_A_LOOK,
+	FAULT_LEFT_WITH_ITS_ROWS,
 	FAULT_TAKEN_BY_THE_STATE,
 	FAULT_REFUSED_ROW_STAYS,
 	FAULT_SAME_SEGMENT_IS_A_MOVE,
@@ -95,13 +96,16 @@ static struct zevpn_hosts_do step(enum zevpn_hosts_state state, const struct zev
 	return todo;
 }
 
-static bool gone_now(enum zevpn_hosts_state state, const struct zevpn_hosts_now *now)
+/* What the VLAN that left is asked, with a fault or without */
+static bool left_is_over(const struct zevpn_left_now *now)
 {
-	const struct zevpn_hosts_now f = hidden(now);
+	struct zevpn_left_now f = *now;
 
-	if (fault == FAULT_LATE_ANSWER_IS_THE_STATE)
-		return state == ZEVPN_HOSTS_DONE;
-	return zevpn_hosts_gone_now(state, &f);
+	if (fault == FAULT_LEFT_WITHOUT_A_LOOK)
+		f.shut_seen = true;
+	if (fault == FAULT_LEFT_WITH_ITS_ROWS)
+		f.rows = false;
+	return zevpn_left_is_over(&f);
 }
 
 static struct zevpn_hosts_gate gate_of(enum zevpn_hosts_state state,
@@ -173,9 +177,6 @@ static void one_step(enum zevpn_hosts_state state, const struct zevpn_hosts_now 
 	    event != ZEVPN_HOSTS_TURN || now == ZEVPN_HOSTS_DONE);
 	/* somebody opens the port behind the report: the loop closes it, it is not said anew */
 	ASK(state != ZEVPN_HOSTS_DONE || !closed || f->new_number || now == ZEVPN_HOSTS_DONE);
-	/* who asks later hears of now */
-	ASK(gone_now(state, f) ==
-	    (state == ZEVPN_HOSTS_DONE && shown && f->empty && !f->rows && f->read));
 }
 
 static void every_step(void)
@@ -267,6 +268,20 @@ static void every_route(void)
 		ASK(stays(i & 1, i & 2, i & 4) == ((i & 1) && (i & 2) && !(i & 4)));
 }
 
+/* One that is somebody else's now cannot be opened by the row of before */
+static void every_end(void)
+{
+	for (unsigned int i = 0; i < 8; i++) {
+		const struct zevpn_left_now now = {
+			.elsewhere = i & 1,
+			.shut_seen = i & 2,
+			.rows = i & 4,
+		};
+
+		ASK(left_is_over(&now) == ((i & 1) || (i & 6) == 2));
+	}
+}
+
 static void all_of_it(void)
 {
 	every_step();
@@ -274,6 +289,7 @@ static void all_of_it(void)
 	every_row();
 	every_number();
 	every_route();
+	every_end();
 }
 
 int main(void)
@@ -287,6 +303,7 @@ int main(void)
 		{ "hosts: every row the bridge learns", every_row },
 		{ "hosts: the number behind the routes that are kept", every_number },
 		{ "hosts: a route of the same segment", every_route },
+		{ "hosts: a VLAN that left the port", every_end },
 	};
 	static const struct {
 		const char *name;
@@ -303,7 +320,8 @@ int main(void)
 		{ "the report is lost", FAULT_REPORT_LOST },
 		{ "no look is asked for", FAULT_LOOK_NOT_ASKED },
 		{ "no turn is asked for", FAULT_TURN_LOST },
-		{ "a late question hears the state", FAULT_LATE_ANSWER_IS_THE_STATE },
+		{ "the end of a VLAN is told before a look", FAULT_LEFT_WITHOUT_A_LOOK },
+		{ "the end of a VLAN is told before its rows went", FAULT_LEFT_WITH_ITS_ROWS },
 		{ "a host is taken behind the word", FAULT_TAKEN_BY_THE_STATE },
 		{ "a refused row stays", FAULT_REFUSED_ROW_STAYS },
 		{ "the same segment is a move", FAULT_SAME_SEGMENT_IS_A_MOVE },

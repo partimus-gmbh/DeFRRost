@@ -86,14 +86,14 @@ unsigned int __wrap_evpn_df_wait_rest(const struct evpn_df_timer *wait, uint64_t
 /* How often the word of each EVI was computed */
 static unsigned int evi_looks[2];
 void __real_evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-			      bool single_active, bool stands, bool left,
+			      bool single_active, bool stands,
 			      const struct evpn_df_received *received, uint64_t now);
 void __wrap_evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-			      bool single_active, bool stands, bool left,
+			      bool single_active, bool stands,
 			      const struct evpn_df_received *received, uint64_t now);
 
 void __wrap_evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_timer *first,
-			      bool single_active, bool stands, bool left,
+			      bool single_active, bool stands,
 			      const struct evpn_df_received *received, uint64_t now)
 {
 	const struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
@@ -104,7 +104,7 @@ void __wrap_evpn_df_wait_look(struct evpn_df_timer *wait, const struct evpn_df_t
 		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
 			if (wait == &es_evi->df_wait)
 				evi_looks[es_evi->vpn->vni != 100]++;
-	__real_evpn_df_wait_look(wait, first, single_active, stands, left, received, now);
+	__real_evpn_df_wait_look(wait, first, single_active, stands, received, now);
 }
 
 /* What the passes ask: A-D routes, the mode in an attribute, whether the table waits. */
@@ -226,6 +226,10 @@ static enum evpn_df_own_state own_at_words;
 static int messages_left = -1;
 static enum zclient_send_status sent_as = ZCLIENT_SEND_SUCCESS;
 
+/* What zebra saw closed since, a darr. It says so unless a case holds it. */
+static struct zapi_evpn_es_closed *seen_closed;
+static bool zebra_reports = true;
+
 static void words_read(struct stream *s)
 {
 	static const char *const words[] = { "none", "not", "forwarder", "alone", "open" };
@@ -241,6 +245,12 @@ static void words_read(struct stream *s)
 		snprintfrr(told_zebra + strlen(told_zebra), sizeof(told_zebra) - strlen(told_zebra),
 			   "%u %s %" PRIu64 "%s", role.name.wire.vni, words[role.word],
 			   role.number, count > 1 ? ", " : "");
+		if (role.word == EVPN_DF_WORD_NOT && role.count)
+			*darr_append(seen_closed) = (struct zapi_evpn_es_closed){
+				.name = role.name,
+				.number = role.number,
+				.count = role.count,
+			};
 	}
 	given("nothing is behind the last word", STREAM_READABLE(s) == 0);
 }
@@ -327,7 +337,7 @@ static void turn_ends(struct event *event)
 	*(bool *)EVENT_ARG(event) = true;
 }
 
-static void settled(void)
+static void turn(void)
 {
 	struct event ev = { .arg = base->process_queue, .master = bm->master };
 	struct event event;
@@ -341,6 +351,23 @@ static void settled(void)
 	event_add_event(bm->master, turn_ends, &over, 0, NULL);
 	while (!over && event_fetch(bm->master, &event))
 		event_call(&event);
+}
+
+/* zebra reports what it closed, and that leads to a step, a route and a step for the route. */
+static void settled(void)
+{
+	struct zapi_evpn_es_closed *reports, *closed;
+
+	turn();
+	while (darr_len(seen_closed) && zebra_reports) {
+		reports = seen_closed;
+		seen_closed = NULL;
+		darr_foreach_p (reports, closed)
+			bgp_evpn_local_es_evi_closed(base, &segment, closed);
+		darr_free(reports);
+		for (int i = 0; i < 3; i++)
+			turn();
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -1330,6 +1357,27 @@ static bool time_since_back(void)
 	return true;
 }
 
+/* The ms that passed for bgpd since the start beside those that the cases give each wait. */
+static unsigned int clock_ahead;
+
+__typeof__(clock_gettime) __real_clock_gettime, __wrap_clock_gettime;
+
+/* It stands still however slow this machine is. */
+int __wrap_clock_gettime(clockid_t clock, struct timespec *ts)
+{
+	static struct timespec start;
+
+	if (clock != CLOCK_MONOTONIC)
+		return __real_clock_gettime(clock, ts);
+	if (!start.tv_sec)
+		__real_clock_gettime(clock, &start);
+	*ts = (struct timespec){
+		.tv_sec = start.tv_sec + clock_ahead / 1000,
+		.tv_nsec = clock_ahead % 1000 * 1000000,
+	};
+	return 0;
+}
+
 /* The EVI i had the time to wait for the routes of the others, i below 0: all of the segment. */
 static bool time_passes(int i)
 {
@@ -1339,11 +1387,13 @@ static bool time_passes(int i)
 	struct bgp_evpn_es_evi *es_evi;
 	struct listnode *node;
 
+	if (i < 0)
+		clock_ahead += EVPN_DF_WAIT_MS;
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
-		if (i < 0 || es_evi->vpn->vni == vnis[i])
+		if (i >= 0 && es_evi->vpn->vni == vnis[i])
 			es_evi->df_wait.since -= EVPN_DF_WAIT_MS;
 	/* the wait of the port began with the first of them */
-	if (i <= 0)
+	if (i == 0)
 		es->port_wait.since -= EVPN_DF_WAIT_MS;
 	if (!es->t_df_wait) {
 		printf("the segment does not wait\n");
@@ -1396,7 +1446,8 @@ static bool beginning_ends_by_itself(void)
 		printf("nothing comes at the end of the beginning\n");
 		return false;
 	}
-	if (event_timer_remain_second(es->t_df_wait) < 58) {
+	/* the wait of the port was a part of it */
+	if (event_timer_remain_second(es->t_df_wait) < 55) {
 		printf("it comes too early\n");
 		return false;
 	}
@@ -1763,7 +1814,7 @@ static bool single_active_looks_at_the_new_evi(void)
 	given("the mode", configured(""));
 	zebra_names_segment(9, true);
 	settled();
-	right = looks_at_the_new_evi("");
+	right = looks_at_the_new_evi("200 not 10");
 	right &= time_passes(1) && looked_at_the_new_one("its wait is over");
 	return zebra_heard("200 open 10") && right && !waits();
 }
@@ -2118,10 +2169,10 @@ static bool single_active_named_again(void)
 	right = zebra_heard("") && !waits();
 	first_routes(EVPN_FIRST_ROUTES_IN);
 	right &= zebra_heard("");
-	/* another number is another life, and its wait is over */
+	/* another number is another life: it is closed first, and its wait is over */
 	zebra_names_evi(1, 10, EVPN_DF_OLDER_NONE);
 	settled();
-	return right && zebra_heard("200 open 10");
+	return right && zebra_heard("200 not 10 | 200 open 10");
 }
 
 /* A single-active segment opens each EVI by its word, behind a wait each time. */
@@ -2136,11 +2187,11 @@ static bool single_active_opens(void)
 	leaves = SINGLE_ACTIVE;
 	given("the mode", configured(""));
 	/* zebra has not read the commit: the port is shut, and no word opens it */
-	right = port_heard("shut 7 member") && zebra_heard("") && waits();
+	right = port_heard("shut 7 member") && zebra_heard("100 not 6, 200 not 7") && waits();
 	right &= !bgp_evpn_es_answers_local(&segment);
 	zebra_names_segment(9, true);
 	settled();
-	right &= port_heard("shut 9 member") && zebra_heard("");
+	right &= port_heard("shut 9 member") && zebra_heard("100 not 9, 200 not 9");
 	right &= wait_ends() && zebra_heard("100 open 9, 200 open 9") && port_heard("");
 	/* the port goes and comes: another wait, though it had one */
 	zebra_names_segment(10, false);
@@ -2196,7 +2247,7 @@ static bool single_active_opens_while_it_is_held(void)
 
 /*
  * Another node forwards and leaves, by each of its routes: it can be open for a moment
- * longer. One that did not forward is waited for no more.
+ * longer. One that comes beside an open EVI and does not forward closes nothing.
  */
 static bool single_active_waits_for_who_left(void)
 {
@@ -2216,9 +2267,9 @@ static bool single_active_waits_for_who_left(void)
 	given("the wait", wait_ends());
 	told_zebra[0] = '\0';
 	node_route(ABOVE, 0, false);
-	right = words_heard("") && waits() && wait_ends() && words_heard("100 open 9");
+	right = words_heard("") && wait_ends() && words_heard("100 open 9");
 	node_goes(ABOVE);
-	right &= words_heard("") && waits() && wait_ends() && words_heard("200 open 9");
+	right &= words_heard("") && wait_ends() && words_heard("200 open 9");
 	node_says(OTHER, &below_us, 1, false);
 	node_route(OTHER, PER_ES, true);
 	node_route(OTHER, 0, true);
@@ -2973,13 +3024,16 @@ static void answer_comes(struct question *question)
 	bnc_free(question->entry);
 }
 
+#define GOES_ON_MS 300
+
 /* bgpd looks by itself whether the work is over. */
 static void work_goes_on(void)
 {
 	struct event event;
 	bool over = false;
 
-	event_add_timer_msec(bm->master, turn_ends, &over, 300, NULL);
+	clock_ahead += GOES_ON_MS;
+	event_add_timer_msec(bm->master, turn_ends, &over, GOES_ON_MS, NULL);
 	while (!over && event_fetch(bm->master, &event))
 		event_call(&event);
 	settled();

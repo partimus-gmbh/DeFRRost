@@ -245,7 +245,12 @@ static void z_say(struct state *s, struct msg msg)
 
 static struct evpn_df_said said_get(const struct state *s)
 {
-	return (struct evpn_df_said){ s->evi_number, s->word, s->word_session, s->kept };
+	return (struct evpn_df_said){
+		.number = s->evi_number,
+		.word = s->word,
+		.session = s->word_session,
+		.kept = s->kept,
+	};
 }
 
 static void said_put(struct state *s, const struct evpn_df_said *said)
@@ -356,7 +361,7 @@ static void z_hear(struct state *s, const struct msg *msg)
 	if (!s->told && fault != SAME_EVI_NOT_ASKED)
 		return;
 	evpn_df_hear(&said, s->es_number, fault == NUMBER_NOT_ASKED ? life : msg->number,
-		     msg->value, msg->session,
+		     msg->value, 0, msg->session,
 		     msg->session != s->session && fault != LATE_OPEN_COUNTS);
 	if (said.word == s->word && said.session == was)
 		return;
@@ -474,7 +479,7 @@ static void b_look(struct state *s, uint64_t now)
 			  s->evi && s->out &&
 				  (!single_active || s->first_routes ||
 				   fault == BEFORE_FIRST_ROUTES),
-			  false, &received, now);
+			  &received, now);
 	evpn_df_first_end(&first, s->evi, wait.wait == EVPN_DF_WAIT_OVER && !s->importing,
 			  !s->hold && !s->replay_open);
 	s->first = first.wait;
@@ -1731,7 +1736,7 @@ static void work_look(struct work_world *w)
 
 	if (w->now >= WORK_END && !left && !w->clear)
 		w->clear = w->now;
-	evpn_df_wait_look(&w->wait, &first, single_active, true, false, &received, w->now);
+	evpn_df_wait_look(&w->wait, &first, single_active, true, &received, w->now);
 	if (w->wait.wait == EVPN_DF_WAIT_OVER) {
 		for (unsigned int i = 0; i < w->came; i++)
 			if (w->at[i] < WORK_END && (i >= w->taken || !(w->answered & (1U << i))))
@@ -1944,6 +1949,25 @@ static void test_told_again(void)
 	result("told again: another life has none", gone);
 }
 
+/* What zebra takes for another word than before: all that a report to bgpd is made for. */
+static void test_hear(void)
+{
+	struct evpn_df_said said = { .number = 2 };
+	const uint64_t life = evpn_df_life(1, 2);
+	bool right;
+
+	right = evpn_df_hear(&said, 1, life, EVPN_DF_WORD_NOT, 1, 5, false) &&
+		!evpn_df_hear(&said, 1, life, EVPN_DF_WORD_NOT, 1, 5, false);
+	result("a word is another one once", right);
+	right = evpn_df_hear(&said, 1, life, EVPN_DF_WORD_NOT, 2, 5, false) && said.count == 2;
+	result("the next count is another word", right);
+	/* the new bgpd counts anew, and the old session ends behind its first words */
+	right = evpn_df_hear(&said, 1, life, EVPN_DF_WORD_NOT, 2, 6, false) && said.session == 6 &&
+		!evpn_df_hear(&said, 1, life, EVPN_DF_WORD_NOT, 3, 5, true) &&
+		!evpn_df_sweep(&said, false) && said.count == 2 && said.session == 6;
+	result("the same count of another session is another word", right);
+}
+
 static void test_walk(void)
 {
 	single_active = WALK_SINGLE_ACTIVE;
@@ -1991,6 +2015,7 @@ int main(int argc, char **argv)
 	test_other_mode();
 	test_closing();
 	test_told_again();
+	test_hear();
 
 	test_faults();
 	XFREE(MTYPE_STATES, passed);

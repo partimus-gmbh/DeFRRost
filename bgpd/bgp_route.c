@@ -7630,8 +7630,10 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	bgp_dest_unlock_node(dest);
 
 	/* If this is an EVPN route, process for import. */
-	if (safi == SAFI_EVPN && CHECK_FLAG(new->flags, BGP_PATH_VALID))
-		bgp_evpn_import_pass(new, EVPN_IMPORT_UPDATE, evpn_import_everywhere);
+	if (safi == SAFI_EVPN)
+		bgp_evpn_import_pass(new, EVPN_IMPORT_UPDATE,
+				     CHECK_FLAG(new->flags, BGP_PATH_VALID) ? evpn_import_everywhere
+									    : evpn_import_members);
 	/* If this is a route we should export for EVPN, process for export */
 
 	bgp_ls_originate_bgp_prefix(bgp, afi, safi, dest, new);

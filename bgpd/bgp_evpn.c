@@ -35,6 +35,7 @@
 #include "bgpd/bgp_evpn_bd_link.h"
 #include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_gateway_owner.h"
+#include "bgpd/bgp_evpn_handover.h"
 #include "bgpd/bgp_evpn_router_mac.h"
 #include "bgpd/bgp_evpn_mh.h"
 #include "bgpd/bgp_ecommunity.h"
@@ -7734,6 +7735,7 @@ void bgp_evpn_map_vni_to_its_rts(struct bgp *bgp, struct evpn_bd *vpn)
 		/* Add VNI to the hash list for this RT. */
 		listnode_add(fq_irt->evis, vpn->evi);
 	}
+	bgp_evpn_handover_targets_changed(vpn);
 }
 
 /*
@@ -8846,6 +8848,7 @@ static void bgp_evpn_vni_zebra_lost(struct hash_bucket *bucket, void *arg)
 
 	bgp_evpn_local_type2_mark(bgp, vpn->ip_table, false);
 	bgp_evpn_local_type2_mark(bgp, vpn->mac_table, true);
+	SET_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_STALE);
 	bgp_evpn_irb_mark_stale(vpn);
 }
 
@@ -8881,11 +8884,11 @@ void bgp_evpn_zebra_connected(struct bgp *bgp)
 
 /*
  * The local type-2 routes of vpn the new zebra did not replay, deleted if
- * its reads were complete (drop). An incomplete read proves nothing: the
+ * its reads were complete. An incomplete read proves nothing: the
  * routes keep their mark until zebra sends them (bgp_evpn_local_macip_add())
- * or a complete read leaves them out.
+ * or a complete read leaves them out. esi: those of this segment alone, NULL: all.
  */
-static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct evpn_bd *vpn, bool drop)
+static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct evpn_bd *vpn, const esi_t *esi)
 {
 	struct prefix_evpn *stale = NULL, *p;
 	struct bgp_table *tables[] = { vpn->ip_table, vpn->mac_table };
@@ -8895,13 +8898,15 @@ static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct evpn_bd *vpn, boo
 	struct ethaddr mac;
 	struct ipaddr ip;
 
-	if (!drop)
+	if (!CHECK_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_STALE))
 		return;
 	for (uint t = 0; t < array_size(tables); t++) {
 		for (dest = bgp_table_top(tables[t]); dest; dest = bgp_route_next(dest)) {
 			pi = bgp_evpn_local_type2_path(bgp, dest);
 			if (!pi || !pi->extra || !pi->extra->evpn ||
 			    !CHECK_FLAG(pi->extra->evpn->af_flags, BGP_EVPN_MACIP_ZEBRA_STALE))
+				continue;
+			if (esi && memcmp(esi, bgp_evpn_attr_get_esi(pi->attr), sizeof(*esi)))
 				continue;
 			UNSET_FLAG(pi->extra->evpn->af_flags, BGP_EVPN_MACIP_ZEBRA_STALE);
 			key = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
@@ -8917,6 +8922,13 @@ static void bgp_evpn_local_type2_sweep(struct bgp *bgp, struct evpn_bd *vpn, boo
 		delete_evpn_route(bgp, vpn, p, BGP_EVPN_OWN_GONE);
 	}
 	darr_free(stale);
+	if (!esi)
+		UNSET_FLAG(vpn->flags, EVPN_BD_FLAG_ZEBRA_STALE);
+}
+
+void bgp_evpn_es_hosts_gone(struct bgp *bgp, struct evpn_bd *vpn, const esi_t *esi)
+{
+	bgp_evpn_local_type2_sweep(bgp, vpn, esi);
 }
 
 static void evpn_bd_collect(struct hash_bucket *bucket, void *arg)
@@ -9014,7 +9026,8 @@ void bgp_evpn_zebra_replay_synced(struct bgp *bgp, uint32_t id)
 
 void bgp_evpn_vni_zebra_sweep(struct bgp *bgp, struct evpn_bd *vpn, bool complete)
 {
-	bgp_evpn_local_type2_sweep(bgp, vpn, complete);
+	if (complete)
+		bgp_evpn_local_type2_sweep(bgp, vpn, NULL);
 	bgp_evpn_irb_sweep_stale(bgp, vpn);
 }
 

@@ -1248,6 +1248,56 @@ from before it, or none, and the ``vteps`` have the change already. Each of the
 ``show evpn mac vni <VNI> mac <MAC>`` says for one host which node its frames go
 to and why.
 
+.. _evpn-single-active-words:
+
+What the nodes of a single-active segment say to each other
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A node whose segment has ``mode single-active`` says for each VNI, in its Ethernet A-D
+per EVI route:
+
+- in the Layer 2 Attributes community, whether it is the primary: the VNI is open at the
+  port, or nothing has shown yet that it is closed. And whether it is the elected backup;
+- in an extended community of its own a *question*. It is type ``0x8d`` with the sub-type
+  ``0x01``, transitive, of the types that are kept for experiments (RFC 7153). Its last
+  six octets are the number of the EVI in the election, three octets, and a count. With
+  the count 0 it asks nothing. It only marks the node as one that knows these communities.
+  The sub-type ``0x02`` is the *answer* to the question of another node.
+
+What they lead to is in :ref:`evpn-single-active-segments`. The routes of an all-active segment
+have none of this, and neither have those of the Ethernet A-D per ES. Other products pass
+the community on and ignore it. A route map can take it out, or a BGP neighbor that filters
+unknown communities.
+
+``show bgp l2vpn evpn es-evi vni <VNI> detail`` has under ``Handover`` what this node says,
+and each other node of the segment that has sent such a route: what it says by all its
+routes together, since when, and below it every path of its route, with the neighbor it came
+from and its RD. A node is there also while its next hop cannot be resolved. In JSON this is
+``handover``:
+
+- ``state``: ``open``, ``closing``, ``closed`` or ``asking``, ``stateMsecs`` since the last word
+  to zebra, ``reportAwaited`` while zebra has not seen it closed behind that, and
+  ``routeAwaitsReport`` while the first route is held for it;
+- ``waitsFor`` and ``waitsForReason``: the node that one that asks waits for;
+- ``says``: ``primary``, ``backup``, ``mark``, ``question`` and ``answer`` of this node;
+- ``members``: for each other node ``nextHop``, ``primary`` if one of its paths says so,
+  ``mark``, the last ``question``, an ``answer`` to this node, ``changedMsecsAgo``, and its
+  ``paths``: ``peer``, ``addpathId``, ``rd``, ``layer2Attributes``, ``primary``,
+  ``backup``, ``mark``, ``question`` and ``answer`` as they count, ``ignored``,
+  ``nextHopResolved`` and ``stale``.
+
+A question or an answer does not count when the route has two of the same kind, when its
+Layer 2 Attributes are missing or contradict each other, and an answer also without a
+question beside it, without a count, or from a node that says it is the primary.
+``show bgp l2vpn evpn es <ESI>`` counts the routes with one that does not count
+(``handover``, ``ignored``), and the VNIs in each state (``closing``, ``closed``, ``asking``,
+``open``), with those that ask for more than 10 seconds (``waitsLong``).
+
+Each VNI of the segment needs import route targets of its own. Two that take the same ones
+hear each other's nodes when these do not name the EVI in a question. The log warns of it
+once, and the show of the segment names the first two such VNIs and how many there are
+(``sameRouteTargets``: ``firstVnis``, ``vnis``).
+
 .. note::
 
    A script that reads ``forwarders`` in the JSON of ``show evpn es`` or of
@@ -3772,74 +3822,68 @@ A VLAN is on no node for 3 seconds when its node goes, also when that is planned
 takes over waits that long, since the other one can still be open. It is the same when the
 node with the better preference comes back.
 
-**When the election moves a VLAN between two nodes that are both there, it can be open on
-both for a moment, which is a loop for that time.** Nobody waits 3 seconds then. The new
-forwarder opens when its bgpd has the news, the one before closes when its own has it, and
-neither asks the other. So it goes by who hears first: if the new one does, the VLAN is
-open on both, else on none.
+**When the election moves a VLAN between two nodes that are both there, the new one asks and
+the one before answers.** The new forwarder asks with its Ethernet A-D per EVI route. The one
+that has the VLAN open goes on until the question is there. Then it closes the VLAN, looks at
+the filters of its kernel, withdraws the hosts it had there, and answers. Only then does the
+new one open. So the VLAN is never open on both, and it is dark for the time of a question
+and an answer. That holds for every change that moves a VLAN: a preference, another algorithm,
+a third node that comes or goes, the number of an EVI, a node that comes back.
 
-A host of another node that sends in that moment can be taken for one at the segment. What
-goes to it is lost then, until it sends again.
+Measured on idle nodes with two route reflectors, and a frame every 5 ms in each VLAN:
 
-These changes move a VLAN that way:
+- Another preference, better or worse, 20 changes of each kind: dark for 105 to 115 ms.
+- The same with reflectors that pass each route on 200 ms late: dark for 0.3 to 0.6 s.
+- A third node that comes back with ``modulo``: dark for up to 0.44 s, the VLANs that move.
+- All 3,970 VLANs of a segment at once: dark for 0.6 s in the middle, and 0.7 s at most.
 
-- **A preference**, also one of an ``evi-range``, and a node with ``non-revertive`` that
-  says its own preference again.
-- **A third node that comes or goes, with** ``modulo``: the number of nodes is another one,
-  and VLANs move between the nodes that stay. With ``hrw`` and the preferences only the
-  VLANs move that the third node gets or had, and those wait their 3 seconds.
-- **Another** ``algorithm``, at the first node that says it: while two nodes say different
-  ones all use ``modulo``.
-- **A VLAN that a node gets or loses**, with ``ac-influenced`` and ``modulo``: the third
-  node comes or goes for this VLAN alone.
-- **The number of an EVI** or the address of a VXLAN endpoint, with ``modulo`` and
-  ``hrw``.
+These are no bounds: a node that is busy answers later, and the VLAN is dark until then.
 
-Measured on idle nodes with a session between each two of them, 20 changes of each kind on
-each of two kernels:
+There is no setting for it, and time decides only where a node says nothing:
 
-- The other node gets a better preference: open on both for 37 to 49 ms.
-- The node that forwards gets a worse preference: never open on both, on none for about
-  50 ms.
-- Another algorithm, first said by the node that gains VLANs: open on both for up to 37 ms.
-  First said by the other one: never on both, on none for about 35 ms.
-- A third node comes or goes with ``modulo``: 1 ms at most, as all hear the same route at
-  the same time. When its routes come 200 ms later to the node that has to close: open on
-  both for 137 to 177 ms.
-- A third node comes or goes with ``hrw``: no VLAN moves between the other two.
+- A node whose routes are gone is waited for, for 3 seconds. So a VLAN is dark for that long
+  behind a port that goes down, an FRR that is stopped or a node that dies.
+- A node that does not know the question (an older FRR, SR OS) gets the VLAN at once when it
+  is elected, and is waited for, for 3 seconds, when this node is.
+- It is the same with a node that has **another number for the EVI**, where the preference
+  alone elects.
+- A node that says it is closed and does not answer is waited for, for 30 seconds. That
+  happens when it hangs, or when a filter takes the communities out of its routes.
+- A node that says it is open is waited for **without a limit**, however slow it is. Two
+  nodes that are not configured alike can each elect themselves: the one that is open stays
+  it, and the other one asks until they agree.
 
-**These are no bounds. None is promised**: a node hears later when its bgpd is busy, or when
-a route reflector passes the route on late, and the VLAN is open on both for that time.
+**The number of an EVI has to be the same on all nodes of the segment** with ``modulo``, with
+``hrw`` and with an ``evi-range``. It decides who is elected, so two nodes with different numbers
+can each elect themselves, for good. A node that hears another number for a VNI than its own
+keeps the VLAN closed, until the numbers agree or the other node is gone. Then no node has the
+VLAN. ``show bgp l2vpn evpn es-evi vni <VNI> detail`` says ``kept closed`` with both numbers and
+the node, and bgpd writes one warning for the segment. Without an ``evi`` the number is the
+VLAN ID that the VNI has on that node, and 0 where the bridge does not filter VLANs. So set the
+same ``evi`` on all nodes where that differs. The number of a node that does not know the
+question is not known, and not compared.
+
+``show bgp l2vpn evpn es-evi vni <VNI> detail`` says under ``Handover`` where this node is
+with the VLAN (``open``, ``closing``, ``closed``, ``asking``), whom it waits for and why.
+``show bgp l2vpn evpn es <ESI>`` counts them. bgpd writes one warning for a segment when a
+VNI asks for more than 10 seconds, and one line when none does any more.
+
+A node cannot answer while something keeps zebra from seeing that the VLAN is closed, such as
+a filter of somebody else in front of FRR's on the port. It says that it is open then, and no
+other node takes the VLAN over before that filter or the node's routes are gone.
 
 In a planned maintenance:
 
-- **Move the VLANs by a worse preference at the node that forwards**, not by a better one
-  at the other node. The one that closes knows it first then, and the other opens by its
-  route.
-- With three nodes or more use a preference, not ``modulo``. A node that comes with a worse
-  preference than the forwarder's moves nothing.
-- If no loop at all is allowed, however short, disable the segment on the node that
-  forwards first (``admin-state disable``). The other one opens 3 seconds later. Change the
-  election then, and enable the segment again.
-- Make one change, and look that the VLANs have moved before the next one: ``show bgp l2vpn
-  evpn es-evi detail`` has the forwarder of each.
+1. Give the node that forwards a worse ``preference`` than the other one's, or the other one
+   a better one. Its VLANs move.
+2. Look that they have moved: ``show bgp l2vpn evpn es-evi detail`` has the forwarder of
+   each. Disable the segment on this node then (``admin-state disable``), or stop FRR. Done
+   without the first step, the VLANs are dark for 3 seconds.
+3. Bring the node back. With its preference of before it asks for its VLANs once it has heard
+   its neighbors, and the other node serves them until then.
 
-So, to take a node out and bring it back:
-
-1. Give this node, which forwards, a worse ``preference`` than the other one's. Its VLANs
-   move.
-2. Disable the segment on this node, or stop FRR.
-3. Bring the node back. It stands by, its preference is the worse one.
-4. To move the VLANs back, wait until ``show bgp l2vpn evpn es ESI`` on the other node has
-   the configured preference of this one, and give the other node a still worse one. When
-   the VLANs have moved, set the first preference of this node again, and then the one of
-   the other. Neither of the two moves anything.
-
-With ``non-revertive`` on all nodes the same order holds. For some seconds the node that
-comes back says a preference of 0 there, so wait for its own in step 4. If the other node
-gets the worse preference before this one is back, the VLANs move when it comes, with the
-3 seconds. With ``non-revertive`` they stay on the other node then until it goes, or until
-a commit changes a preference.
+With ``non-revertive`` the VLANs stay on the other node until it goes, or until a commit
+changes a preference.
 
 .. _evpn-single-active-hosts:
 

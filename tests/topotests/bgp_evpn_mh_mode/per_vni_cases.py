@@ -464,8 +464,8 @@ def maintenance_by_worse_preferences(tgen, driver, stays):
 
 def preference_goes_first(tgen, driver, stays):
     """The preference of leaf2 is as before while leaf1 is still away. leaf1 takes the
-    role when it is back, for which both are closed 3 s. With non-revertive leaf2 has it
-    on, and no frame is missed."""
+    role when it is back, and leaf2 has it until then. With non-revertive leaf2 has it on,
+    and no frame is missed."""
     start_with(tgen, driver, stays)
     with Ruler(tgen, VLANS) as ruler:
         driver.set("leaf2", preference=300)
@@ -484,10 +484,7 @@ def preference_goes_first(tgen, driver, stays):
         ruler.passes("leaf1 is there", frames=600, to_end=True)
         within(20, forwards(tgen, "leaf2" if stays else "leaf1"), "the forwarder")
     check_sound(ruler)
-    limit = 1 if stays else 5
-    dark(ruler, "the preference goes first, non-revertive %s" % stays, limit)
-    if not stays:
-        assert ruler.silence() > 2, "leaf1 opened without its wait"
+    dark(ruler, "the preference goes first, non-revertive %s" % stays, 1)
 
 
 def sub_interfaces_stay_closed(tgen):
