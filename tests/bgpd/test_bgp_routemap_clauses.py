@@ -85,6 +85,7 @@ CASES = [
     "bgpd: a route distinguisher of type 1 with a number out of its range is refused",
     "bgpd: a route distinguisher of type 2 with a number out of its range is refused",
     "bgpd: a commit with a route distinguisher that bgpd cannot read is refused",
+    "bgpd: the values that each rule takes are those of the list, and the table says so",
 ]
 
 for case in CASES:

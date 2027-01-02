@@ -70,6 +70,7 @@
 #include "bgpd/bgp_routemap_nb.h"
 
 #include "tests/lib/routemap_family.h"
+#include "tests/lib/routemap_takers.h"
 
 /* need these to link in libbgp */
 struct zebra_privs_t bgpd_privs = {};
@@ -1786,6 +1787,8 @@ int main(void)
 	vni_map_cases();
 	alias_cases();
 	rd_cases();
+	check("bgpd: the values that each rule takes are those of the list, and the table says so",
+	      routemap_takers_check(ROUTEMAP_DAEMON_BGPD));
 
 	printf("end.\n");
 	/* a leak report at exit ends the program without a flush */

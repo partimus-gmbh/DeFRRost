@@ -2095,6 +2095,7 @@ tests_zebra_test_zebra_routemap_clauses_LDADD = $(tests_zebra_test_zebra_tc_iden
 tests_zebra_test_zebra_routemap_clauses_SOURCES = \
 	tests/zebra/test_zebra_routemap_clauses.c \
 	tests/lib/routemap_family.h \
+	tests/lib/routemap_takers.h \
 	# end
 EXTRA_DIST += tests/zebra/test_zebra_routemap_clauses.py
 

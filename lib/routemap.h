@@ -409,6 +409,21 @@ extern void route_map_rule_cmd_walk(bool set,
 extern bool route_map_rule_takes(bool set, const char *name, const char *arg, char *errmsg,
 				 size_t errmsg_len);
 
+struct nb_config;
+struct nb_config_cbs;
+/*
+ * Whether each map that a place of the candidate names has only values that
+ * the process takes, where another daemon takes more of them
+ * (routemap_clause.narrow): asked about the clauses, the places and the calls
+ * that the changes write. False: errmsg has the refusal. A map that no place
+ * names keeps such a value, its entry never matches here. It is part of the
+ * validate_candidate hook of the route-maps, and has to be part of that of
+ * each module with a place in a daemon that has such clauses.
+ */
+extern bool route_map_values_check(const struct nb_config *candidate,
+				   const struct nb_config_cbs *changes, char *errmsg,
+				   size_t errmsg_len);
+
 /* Lookup route map by name. */
 extern struct route_map *route_map_lookup_by_name(const char *name);
 

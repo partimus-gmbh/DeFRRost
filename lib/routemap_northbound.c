@@ -35,8 +35,10 @@
  *   is not installed in this run (a module not loaded, a build without the
  *   feature);
  * - with a value that the rule does not take.
- * Only a snapshot of mgmtd gets here with one of the last two, other commits
- * refuse it (rmap_clause_check()). Without this the entry would hold the
+ * A commit gets here with a value that is for another daemon alone, in a map
+ * that this one does not use (route_map_values_check()). With one of the last
+ * two otherwise only a snapshot of mgmtd does, other commits refuse it
+ * (rmap_clause_check()). Without this the entry would hold the
  * clauses the process applies only, and a permit entry whose only clause is
  * another daemon's would permit everything.
  */
@@ -212,7 +214,9 @@ static bool rmap_clause_leaves_check(const struct routemap_clause *row,
  * rule (rpki and aspa without bgpd -M rpki, script without scripting);
  * another clause of the entry installs the same rule, so that the engine
  * would keep one of the two the tree holds (the rule table is
- * lib/routemap_clauses.c); the rule does not take the value.
+ * lib/routemap_clauses.c); the rule does not take the value. A value that
+ * the rule of another daemon takes is not refused here, but by
+ * route_map_values_check() where the process uses the map.
  */
 static bool rmap_clause_check(const struct lyd_node *node, bool set, char *errmsg,
 			      size_t errmsg_len)
@@ -245,7 +249,8 @@ static bool rmap_clause_check(const struct lyd_node *node, bool set, char *errms
 
 	ok = routemap_clause_runtime_ok(row, errmsg, errmsg_len);
 	if (ok && routemap_clause_applied_here(row) && routemap_clause_text(row, node, &text)) {
-		ok = route_map_rule_takes(set, row->rule, text, errmsg, errmsg_len);
+		ok = routemap_clause_narrow_here(row) ||
+		     route_map_rule_takes(set, row->rule, text, errmsg, errmsg_len);
 		if (!ok && !errmsg[0])
 			snprintfrr(errmsg, errmsg_len, "%s %s: the value \"%s\" is not valid here",
 				   set ? "set" : "match", row->rule, text ? text : "");
@@ -294,6 +299,163 @@ static bool rmap_clauses_check(const struct nb_config_cbs *changes, char *errmsg
 			return false;
 	}
 	return true;
+}
+
+/* node is the call of an entry, which names a map by a plain string */
+static bool rmap_is_call(const struct lyd_node *node)
+{
+	return node->schema && !strcmp(node->schema->name, "call") &&
+	       !strcmp(node->schema->module->name, "frr-route-map");
+}
+
+/* node is a place: a leaf of another module that refers to the name of a map */
+static bool rmap_is_place(const struct lyd_node *node)
+{
+	const struct lysc_node *target;
+
+	if (!node->schema || node->schema->nodetype != LYS_LEAF ||
+	    ((const struct lysc_node_leaf *)node->schema)->type->basetype != LY_TYPE_LEAFREF)
+		return false;
+	target = lysc_node_lref_target(node->schema);
+	return target && target->parent && !strcmp(target->name, "name") &&
+	       !strcmp(target->parent->name, "route-map") &&
+	       !strcmp(target->module->name, "frr-route-map");
+}
+
+/* The map that a place or a call names, NULL when it is not there. */
+static const struct lyd_node *rmap_named(const struct lyd_node *node)
+{
+	return yang_dnode_getf(node, "/frr-route-map:lib/route-map[name='%s']",
+			       lyd_get_value(node));
+}
+
+static void rmap_set_add(struct ly_set *maps, const struct lyd_node *map)
+{
+	/* the set takes a map once */
+	if (map)
+		ly_set_add(maps, (void *)map, false, NULL);
+}
+
+/* The maps that those of the set call go into it, at any depth. */
+static void rmap_set_add_called(struct ly_set *maps)
+{
+	const struct lyd_node *entry, *call;
+	uint32_t i;
+
+	/* the set grows behind i */
+	for (i = 0; i < maps->count; i++)
+		LY_LIST_FOR (lyd_child(maps->dnodes[i]), entry) {
+			if (strcmp(entry->schema->name, "entry"))
+				continue;
+			call = yang_dnode_get(entry, "call");
+			if (call)
+				rmap_set_add(maps, rmap_named(call));
+		}
+}
+
+/* The maps that a place of the tree names, and those that they call. */
+static void rmap_set_add_used(struct ly_set *maps, const struct lyd_node *tree)
+{
+	const struct lyd_node *top;
+	struct lyd_node *node;
+
+	LY_LIST_FOR (tree, top) {
+		if (!top->schema || !strcmp(top->schema->module->name, "frr-route-map"))
+			continue;
+		LYD_TREE_DFS_BEGIN ((struct lyd_node *)top, node) {
+			if (rmap_is_place(node))
+				rmap_set_add(maps, rmap_named(node));
+			LYD_TREE_DFS_END(top, node);
+		}
+	}
+	rmap_set_add_called(maps);
+}
+
+/* A clause of a map that the process uses: whether its rule takes the value. */
+static bool rmap_used_clause_check(const struct lyd_node *clause, char *errmsg, size_t errmsg_len)
+{
+	bool set = !strcmp(clause->schema->name, "set-action"), ok;
+	const struct routemap_clause *row = routemap_clause_by_value(
+		yang_dnode_get_string(clause, set ? "action" : "condition"));
+	char reason[128] = "", *text;
+
+	if (!routemap_clause_narrow_here(row) || !routemap_clause_text(row, clause, &text))
+		return true;
+	ok = route_map_rule_takes(set, row->rule, text, reason, sizeof(reason));
+	if (!ok)
+		snprintfrr(errmsg, errmsg_len,
+			   "%s %s: the value \"%s\" is not valid here, where route-map %s is used%s%s",
+			   set ? "set" : "match", row->rule, text ? text : "",
+			   yang_dnode_get_string(clause, "../../name"), reason[0] ? ": " : "",
+			   reason);
+	routemap_clause_text_free(&text);
+	return ok;
+}
+
+/* The clauses of the maps of the set, up to the first that the process does not take. */
+static bool rmap_set_check(const struct ly_set *maps, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *entry, *clause;
+	uint32_t i;
+
+	for (i = 0; i < maps->count; i++)
+		LY_LIST_FOR (lyd_child(maps->dnodes[i]), entry) {
+			if (strcmp(entry->schema->name, "entry"))
+				continue;
+			LY_LIST_FOR (lyd_child(entry), clause)
+				if ((!strcmp(clause->schema->name, "set-action") ||
+				     !strcmp(clause->schema->name, "match-condition")) &&
+				    !rmap_used_clause_check(clause, errmsg, errmsg_len))
+					return false;
+		}
+	return true;
+}
+
+/*
+ * What the commit writes: a clause of a map in use is asked alone, a place or
+ * a call that names a map asks for all of that map and of those it calls.
+ */
+static bool rmap_changes_check(const struct nb_config_cbs *changes, const struct ly_set *used,
+			       struct ly_set *named, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *clause;
+	struct nb_config_cb *cb;
+
+	RB_FOREACH (cb, nb_config_cbs, (struct nb_config_cbs *)changes) {
+		if (cb->same_value || cb->operation == NB_CB_DESTROY || cb->deleted || !cb->dnode)
+			continue;
+		clause = rmap_written_clause(cb);
+		if (clause) {
+			if (ly_set_contains(used, lyd_parent(lyd_parent(clause)), NULL) &&
+			    !rmap_used_clause_check(clause, errmsg, errmsg_len))
+				return false;
+			continue;
+		}
+		if (rmap_is_call(cb->dnode)
+			    ? ly_set_contains(used, lyd_parent(lyd_parent(cb->dnode)), NULL)
+			    : rmap_is_place(cb->dnode))
+			rmap_set_add(named, rmap_named(cb->dnode));
+	}
+	rmap_set_add_called(named);
+	return rmap_set_check(named, errmsg, errmsg_len);
+}
+
+bool route_map_values_check(const struct nb_config *candidate, const struct nb_config_cbs *changes,
+			    char *errmsg, size_t errmsg_len)
+{
+	struct ly_set *used = NULL, *named = NULL;
+	bool ok = true;
+
+	if (!routemap_clauses_narrow_here() ||
+	    nb_runtime_check(nb_validate_candidate_context(), false) != NB_RUNTIME_REFUSE)
+		return true;
+	if (ly_set_new(&used) == LY_SUCCESS && ly_set_new(&named) == LY_SUCCESS) {
+		rmap_set_add_used(used, candidate->dnode);
+		ok = rmap_changes_check(changes, used, named, errmsg, errmsg_len);
+	}
+	ly_set_free(used, NULL);
+	ly_set_free(named, NULL);
+	return ok;
 }
 
 /* The first entry or clause of the walk that breaks a rule. */
@@ -537,7 +699,8 @@ static int rmap_validate_candidate(const struct nb_config *candidate,
 		yang_dnode_iterate(rmap_operands_clause, &walk, candidate->dnode,
 				   "/frr-route-map:lib/route-map/entry/set-action");
 	}
-	if (walk.found || !rmap_clauses_check(changes, errmsg, errmsg_len))
+	if (walk.found || !rmap_clauses_check(changes, errmsg, errmsg_len) ||
+	    !route_map_values_check(candidate, changes, errmsg, errmsg_len))
 		return NB_ERR_VALIDATION;
 	return NB_OK;
 }

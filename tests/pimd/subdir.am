@@ -63,6 +63,7 @@ tests_pimd_test_pim_routemap_clauses_LDADD = $(ALL_TESTS_LDADD)
 tests_pimd_test_pim_routemap_clauses_SOURCES = \
 	tests/pimd/test_pim_routemap_clauses.c \
 	tests/lib/routemap_family.h \
+	tests/lib/routemap_takers.h \
 	pimd/pim_memory.c \
 	pimd/pim_util.c \
 	# end
@@ -92,6 +93,7 @@ tests_pimd_test_pim6_routemap_clauses_LDADD = $(ALL_TESTS_LDADD)
 tests_pimd_test_pim6_routemap_clauses_SOURCES = \
 	tests/pimd/test_pim_routemap_clauses.c \
 	tests/lib/routemap_family.h \
+	tests/lib/routemap_takers.h \
 	pimd/pim_memory.c \
 	pimd/pim_util.c \
 	# end

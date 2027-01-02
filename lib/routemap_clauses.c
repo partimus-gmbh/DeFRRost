@@ -108,6 +108,8 @@ const struct routemap_clause routemap_clauses[] = {
 	  D_BGP | D_OSPF | D_OSPF6 | D_ISIS,
 	  OPS("value|add-metric|subtract-metric|use-round-trip-time|add-round-trip-time|"
 	      "subtract-round-trip-time|use-igp|use-aigp"),
+	  /* a number up to the largest metric of a wide path */
+	  .narrow = D_ISIS,
 	  RANK(REPLACE, "metric"), .flags = F_RIB },
 	/* set-metric cuts its value to the bounds: they are set before it */
 	{ MOD_RM, "set-min-metric", CL_SET, "min-metric", D_OSPF,
@@ -852,8 +854,8 @@ const struct routemap_process *routemap_process_find(const char *name)
 	return NULL;
 }
 
-static void clause_finding(routemap_clause_report_fn report, void *arg,
-			   const struct routemap_clause *row, const char *fmt, ...)
+static void PRINTFRR(4, 5) clause_finding(routemap_clause_report_fn report, void *arg,
+					  const struct routemap_clause *row, const char *fmt, ...)
 {
 	char text[256];
 	va_list ap;
@@ -966,6 +968,21 @@ void routemap_clauses_daemon_set(unsigned int daemon)
 bool routemap_clause_applied_here(const struct routemap_clause *row)
 {
 	return row && CHECK_FLAG(row->daemons, process_daemon);
+}
+
+bool routemap_clause_narrow_here(const struct routemap_clause *row)
+{
+	return row && CHECK_FLAG(row->narrow, process_daemon);
+}
+
+bool routemap_clauses_narrow_here(void)
+{
+	size_t i;
+
+	for (i = 0; i < routemap_clauses_count; i++)
+		if (routemap_clause_narrow_here(&routemap_clauses[i]))
+			return true;
+	return false;
 }
 
 /*

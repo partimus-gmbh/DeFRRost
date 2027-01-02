@@ -125,7 +125,10 @@ def kernel(node, prefix, table=None, extra=""):
         extra,
     )
     out = node.run(cmd).strip()
-    return json.loads(out) if out else []
+    # a table that no route is in yet is not there for the kernel
+    if not out or "FIB table does not exist" in out:
+        return []
+    return json.loads(out)
 
 
 def labels_of(route):

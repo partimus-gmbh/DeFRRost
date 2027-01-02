@@ -32,6 +32,8 @@
 #include "ospfd/ospf_lsa.h"
 #include "ospfd/ospf_zebra.h"
 
+#include "tests/lib/routemap_takers.h"
+
 #define ROUTE_METRIC 10
 /* no metric of the map's own */
 #define UNSET	     -1
@@ -179,5 +181,8 @@ int main(int argc, char **argv)
 		if (!ok)
 			failures++;
 	}
-	return failures ? 1 : 0;
+	ok = routemap_takers_check(ROUTEMAP_DAEMON_OSPFD);
+	printf("the values that each rule takes are those of the list, and the table says so: %s\n",
+	       ok ? "OK" : "failed!");
+	return failures || !ok ? 1 : 0;
 }

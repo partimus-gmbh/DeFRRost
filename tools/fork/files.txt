@@ -637,6 +637,7 @@ tests/helpers/c/root_list_module.h
 tests/isisd/test_isis_cfg_hold.c
 tests/isisd/test_isis_pdu_counter.c
 tests/isisd/test_isis_routemap_clauses.c
+tests/isisd/test_isis_routemap_commit.c
 tests/isisd/test_isis_routemap_object.c
 tests/isisd/test_isis_te.c
 tests/isisd/test_isis_tilfa_max_metric.c
@@ -665,6 +666,7 @@ tests/lib/northbound/test_yang_xpathf.c
 tests/lib/policy_cases.h
 tests/lib/routemap_family.h
 tests/lib/routemap_object.h
+tests/lib/routemap_takers.h
 tests/lib/test_buffer_octets.c
 tests/lib/test_config_load.c
 tests/lib/test_event_execute_threads.c
