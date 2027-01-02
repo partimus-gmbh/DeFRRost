@@ -13,6 +13,7 @@
 #include "lib/yang_wrappers.h"
 
 #include "zebra/interface.h"
+#include "zebra/zebra_host_setting.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrrp_ra.h"
 #include "zebra/zebra_vrrp_serve.h"
@@ -149,6 +150,28 @@ static void remember(size_t group, const struct zvgrp_elect *e, ifindex_t parent
 		seen[group].ipv4 = f;
 }
 
+/*
+ * With IPv4 addresses on the interface: it is not to answer for them itself, and no device of
+ * the operator's for a virtual MAC there either
+ */
+static void settings_want(const struct zvgrp_elect *elects, ifindex_t parent)
+{
+	bool ipv4 = false;
+
+	for (size_t i = 0; i < darr_len(elects); i++)
+		ipv4 = ipv4 || elects[i].group->shape.ipv4;
+	if (!ipv4 || !parent)
+		return;
+	zhost_want(parent, parent, ZHOST_ARP_ANSWERS);
+	for (size_t i = 0; i < darr_len(elects); i++)
+		for (uint8_t l = 0; l < elects[i].n; l++) {
+			const ifindex_t dev = zvown_dev(parent, &elects[i].leg[l].mac);
+
+			if (dev && !zvown_made(dev))
+				zhost_want(parent, dev, ZHOST_ARP_ANSWERS);
+		}
+}
+
 void zvgrps_wants(const char *interface, struct interface *ifp, struct zvgrp_if *on,
 		  struct zvown_want **wants, zvgrps_waits waits)
 {
@@ -167,6 +190,7 @@ void zvgrps_wants(const char *interface, struct interface *ifp, struct zvgrp_if 
 	for (size_t i = first; i < first + n; i++)
 		seen[i] = (struct zvgrps_seen){};
 	elects = zvgrp_decide(&groups[first], n, on);
+	settings_want(elects, parent);
 	for (size_t i = 0; i < darr_len(elects); i++) {
 		struct zvgrp_elect *e = &elects[i];
 		struct zvown_want *w = darr_appendz(*wants);
@@ -283,12 +307,21 @@ static struct yang_data *state_elem(struct nb_cb_get_elem_args *args)
 
 static struct yang_data *detail_elem(struct nb_cb_get_elem_args *args)
 {
-	char why[256] = "";
+	char why[256 + 1024] = "";
+	size_t n;
 
-	if (!has_family(args) || state_of(args, why, sizeof(why)) != ZSVC_VRRP_INITIALIZE ||
-	    !why[0])
+	if (!has_family(args))
 		return NULL;
-	return yang_data_new_string(args->xpath, why);
+	if (state_of(args, why, 256) != ZSVC_VRRP_INITIALIZE)
+		why[0] = '\0';
+	/* it counts as soon as the instance runs, so one that does not run has it too */
+	if (!of_ipv6(args)) {
+		n = why[0] ? strlcat(why, "; ", sizeof(why)) : 0;
+		if (!zhost_detail(parent_of(args), ZHOST_ARP_ANSWERS, why + n, sizeof(why) - n) &&
+		    n)
+			why[n - 2] = '\0';
+	}
+	return why[0] ? yang_data_new_string(args->xpath, why) : NULL;
 }
 
 static struct yang_data *mac_elem(struct nb_cb_get_elem_args *args)

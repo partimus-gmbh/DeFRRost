@@ -993,6 +993,7 @@ tests/zebra/test_evpn_teach_kernel.c
 tests/zebra/test_evpn_teach_pair.c
 tests/zebra/test_evpn_vlan.c
 tests/zebra/test_fec_label.c
+tests/zebra/test_host_setting.c
 tests/zebra/test_label_chunks.c
 tests/zebra/test_netlink_dplane.c
 tests/zebra/test_netlink_dump.c
@@ -1303,6 +1304,8 @@ zebra/zebra_fpm_conf.c
 zebra/zebra_fpm_conf.h
 zebra/zebra_gr_record.c
 zebra/zebra_gr_record.h
+zebra/zebra_host_setting.c
+zebra/zebra_host_setting.h
 zebra/zebra_if_addr.c
 zebra/zebra_if_addr.h
 zebra/zebra_if_told.c

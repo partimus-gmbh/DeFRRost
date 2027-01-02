@@ -1651,10 +1651,15 @@ static void a_group(void)
 	result("a group: the master serves",
 	       group_elects(PLAIN, 10, true) && open_with(made_on(PLAIN), gw4) &&
 		       state_is("eth0", 10, "ipv4/state", "master") &&
-		       state_is("eth0", 10, "ipv4/state-detail", NULL) &&
 		       state_is("eth0", 10, "ipv4/device/name", "frr-v") &&
 		       state_is("eth0", 10, "ipv4/device/state", "serving") &&
 		       state_is("eth0", 10, "ipv4/device/detail", NULL));
+	result("a group: arp_ignore of its interface is named, and left",
+	       state_is("eth0", 10, "ipv4/state-detail", "eth0.arp_ignore is 0, set it to 1") &&
+		       !kdev[PLAIN].arp_ignore);
+	kdev[PLAIN].arp_ignore = 1;
+	result("a group: and no more when it is set",
+	       state_is("eth0", 10, "ipv4/state-detail", NULL));
 	result("a group: a backup stands by",
 	       group_elects(PLAIN, 10, false) && kdev[made_on(PLAIN)].down &&
 		       state_is("eth0", 10, "ipv4/state", "backup") &&

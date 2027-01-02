@@ -209,12 +209,53 @@ which devices are FRR's:
   the interface of a device that FRR is about to make, if zebra is killed in that
   moment: the next zebra can not tell the two apart.
 
+.. _vrrp-arp-ignore:
+
+One MAC for the IPv4 address
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 The kernel answers an ARP request on each device that it reaches, for any address of
-the node. So that a group's address has one MAC alone, FRR sets
-``net.ipv4.conf.DEVICE.arp_ignore`` to 1 on the interface of a group with IPv4
-addresses and on the group's devices, also on one that you made. It does so only
-where neither the device nor ``all`` has a value other than 0, and the value stays
-when the group goes.
+the node. With the kernel's default the interface of a group answers for the group's
+address too, with its own MAC, beside the group's device: a host gets two answers,
+and can keep the MAC of the router instead of the virtual one. So a group with IPv4
+addresses needs ``arp_ignore`` 1 on its interface. FRR does not set it, the setting
+is yours. For a group on ``eth0``:
+
+.. code-block:: shell
+
+   sysctl -w net.ipv4.conf.eth0.arp_ignore=1
+   # and for the next boot
+   echo "net.ipv4.conf.eth0.arp_ignore = 1" > /etc/sysctl.d/90-vrrp.conf
+
+- With 1 the interface still answers for its own addresses. 2 is enough as well,
+  and so is a value of 1 or 2 for ``all``: the kernel takes the higher one of the
+  interface's and that of ``all``. 3 is not enough.
+- A macvlan that you made for a group needs the same, as ``eth0`` above.
+- On the macvlans that FRR makes, and only there, it sets ``arp_ignore`` itself, where
+  that and the value of ``all`` are 0.
+
+While the value stands ``ipv4/state-detail`` of the group says so, behind the reason
+if the group does not run. For example:
+
+.. code-block:: none
+
+   eth0 answers ARP with its own MAC for the addresses of other interfaces too: net.ipv4.conf.eth0.arp_ignore is 0, set it to 1
+
+The log has the same line once, and once more when the value has changed to another
+that does not do. The kernel tells nobody of a change of ``arp_ignore``. FRR reads it
+when the group comes, when this router becomes the master, and whenever
+``state-detail`` is asked for.
+
+**After an upgrade** from a version that set ``arp_ignore`` on the interface itself: the
+value stays until the node boots, and is 0 then. Look at it and set it as above before
+the next boot. In this example an older FRR has set it, and no file does:
+
+.. code-block:: console
+
+   # sysctl net.ipv4.conf.eth0.arp_ignore
+   net.ipv4.conf.eth0.arp_ignore = 1
+   # grep -rs arp_ignore /etc/sysctl.conf /etc/sysctl.d
+   #
 
 .. _vrrp-router-advertisements:
 
