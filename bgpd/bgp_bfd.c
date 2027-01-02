@@ -361,6 +361,7 @@ static bool bgp_peer_bfd_sync(struct peer *p)
 	struct bfd_session_params *session = p->bfd_config->session;
 	const union sockunion *source = NULL;
 	bool changed = false;
+	bool source_unknown = false;
 	int family;
 	union {
 		struct in_addr v4;
@@ -370,21 +371,28 @@ static bool bgp_peer_bfd_sync(struct peer *p)
 	struct interface *egress_ifp;
 	union sockunion addr;
 
-	/* Figure out the correct source to use. */
-	if (CHECK_FLAG(p->flags, PEER_FLAG_UPDATE_SOURCE)) {
+	/*
+	 * The source: while the BGP session is up, the address its TCP session
+	 * uses, whatever the update-source interface holds at the moment (an
+	 * address event there, a flag change among them, must neither move nor
+	 * empty it). Before, the configured source. An update-source interface
+	 * without an address yet leaves the addresses as they are.
+	 */
+	if (peer_established(p->connection) && p->connection->su_local) {
+		source = p->connection->su_local;
+	} else if (CHECK_FLAG(p->flags, PEER_FLAG_UPDATE_SOURCE)) {
 		if (p->update_source) {
 			source = p->update_source;
 		} else if (p->update_if) {
 			ifp = if_lookup_by_name(p->update_if, p->bgp->vrf_id);
-			if (ifp) {
-				sockunion_init(&addr);
-				if (bgp_update_address(ifp, &p->connection->su, &addr)) {
-					if (BGP_DEBUG(bfd, BFD_LIB))
-						zlog_debug("%s: can't find the source address for interface %s",
-							   __func__, p->update_if);
-				}
-
+			sockunion_init(&addr);
+			if (ifp && !bgp_update_address(ifp, &p->connection->su, &addr))
 				source = &addr;
+			else {
+				if (BGP_DEBUG(bfd, BFD_LIB))
+					zlog_debug("%s: can't find the source address for interface %s",
+						   __func__, p->update_if);
+				source_unknown = true;
 			}
 		}
 	} else {
@@ -409,7 +417,9 @@ static bool bgp_peer_bfd_sync(struct peer *p)
 
 	/* Update peer's source/destination addresses. */
 	bfd_sess_addresses(session, &family, &src.v6, &dst.v6);
-	if (family == AF_INET) {
+	if (source_unknown) {
+		/* the session keeps its addresses */
+	} else if (family == AF_INET) {
 		if ((source && source->sin.sin_addr.s_addr != src.v4.s_addr) ||
 		    p->connection->su.sin.sin_addr.s_addr != dst.v4.s_addr) {
 			if (BGP_DEBUG(bfd, BFD_LIB))
@@ -461,7 +471,7 @@ static bool bgp_peer_bfd_sync(struct peer *p)
 	 *
 	 * Two cases:
 	 * - We detected that the peer is a hop away from us (remove multi hop).
-	 *   (this happens when `p->shared_network` is set to `true`)
+	 *   (this happens when `p->nexthop.shared_network` is set to `true`)
 	 * - eBGP multi hop / TTL security changed.
 	 */
 	if (!PEER_IS_MULTIHOP(p) && bfd_sess_hop_count(session) > 1) {

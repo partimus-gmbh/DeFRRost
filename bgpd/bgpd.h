@@ -1366,7 +1366,11 @@ struct bgp_notify {
 	uint8_t *raw_data;
 };
 
-/* Next hop self address. */
+/*
+ * The next hops of a peer's session, derived state: bgp_nexthop_derive()
+ * makes it from the connection, the peer's configuration and the addresses
+ * of the interfaces, and nothing else writes it.
+ */
 struct bgp_nexthop {
 	struct interface *ifp;
 	struct in_addr v4;
@@ -1377,6 +1381,8 @@ struct bgp_nexthop {
 	 * else IPv4 (an unnumbered session too).
 	 */
 	afi_t afi;
+	/* The remote address is on a link of this node. */
+	bool shared_network;
 };
 
 /* BGP addpath values */
@@ -1869,7 +1875,6 @@ struct peer {
 	char *update_if;
 	union sockunion *update_source;
 
-	bool shared_network;	    /* Is this peer shared same network. */
 	struct bgp_nexthop nexthop; /* Nexthop */
 
 	/* Roles in bgp session */
@@ -3781,7 +3786,7 @@ static inline afi_t bgp_ls_nexthop_afi(const struct peer *peer)
  * The family of the next hop of a network's EVPN route on peer's session:
  * the session's (struct bgp_nexthop). Every other EVPN route keeps the
  * family of its own next hop. An unnumbered session's IPv4 next hop is
- * its interface's address or the router-id (bgp_zebra_nexthop_set()). The
+ * its interface's address or the router-id (bgp_nexthop_derive()). The
  * update group's copy of the peer keeps it.
  */
 static inline afi_t bgp_evpn_self_nexthop_afi(const struct peer *peer)
