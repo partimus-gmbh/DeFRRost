@@ -271,6 +271,8 @@ static int group_announce_route_walkcb(struct update_group *updgrp, void *arg)
 	safi = UPDGRP_SAFI(updgrp);
 	peer = UPDGRP_PEER(updgrp);
 	addpath_capable = bgp_addpath_encode_tx(peer, afi, safi);
+	if (ctx->addpath_only && !addpath_capable)
+		return UPDWALK_CONTINUE;
 
 	if (BGP_DEBUG(update, UPDATE_OUT)) {
 		struct bgp_debug_vrf dv = bgp_dest_debug_vrf(ctx->dest);
@@ -1671,12 +1673,10 @@ void subgroup_announce_all(struct update_subgroup *subgrp)
  * Go through all update subgroups and set up the adv queue for the
  * input route.
  */
-void group_announce_route(struct bgp *bgp, afi_t afi, safi_t safi,
-			  struct bgp_dest *dest, struct bgp_path_info *pi)
+static void receivers_announce(struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *dest,
+			       struct bgp_path_info *pi, bool addpath_only)
 {
-	struct updwalk_context ctx;
-	ctx.pi = pi;
-	ctx.dest = dest;
+	struct updwalk_context ctx = { .pi = pi, .dest = dest, .addpath_only = addpath_only };
 
 	/* If suppress fib is enabled, the route will be advertised when
 	 * FIB status is received
@@ -1685,6 +1685,12 @@ void group_announce_route(struct bgp *bgp, afi_t afi, safi_t safi,
 		return;
 
 	update_group_af_walk(bgp, afi, safi, group_announce_route_walkcb, &ctx);
+}
+
+void group_announce_route(struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *dest,
+			  struct bgp_path_info *pi)
+{
+	receivers_announce(bgp, afi, safi, dest, pi, false);
 }
 
 /*
@@ -1734,18 +1740,18 @@ static void lu_out_withdraw(struct bgp_dest *dest, afi_t afi)
  * the owner's selection is announced, so a receiver has the prefix from
  * one of them, never from both and never from neither while one has it.
  */
-void group_announce_dest(struct bgp *bgp, afi_t afi, safi_t rib_safi, struct bgp_dest *dest,
-			 struct bgp_path_info *pi)
+static void dest_announce(struct bgp *bgp, afi_t afi, safi_t rib_safi, struct bgp_dest *dest,
+			  struct bgp_path_info *pi, bool addpath_only)
 {
 	const struct prefix *p = bgp_dest_get_prefix(dest);
 	struct bgp_table *unicast = bgp->rib[afi][SAFI_UNICAST];
 	struct bgp_dest *other;
 
 	if (rib_safi != SAFI_LABELED_UNICAST)
-		group_announce_route(bgp, afi, rib_safi, dest, pi);
+		receivers_announce(bgp, afi, rib_safi, dest, pi, addpath_only);
 	if (rib_safi == SAFI_UNICAST) {
 		if (bgp_lu_out_owner(bgp, afi, p) == SAFI_UNICAST)
-			group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, dest, pi);
+			receivers_announce(bgp, afi, SAFI_LABELED_UNICAST, dest, pi, addpath_only);
 		return;
 	}
 	if (rib_safi != SAFI_LABELED_UNICAST)
@@ -1756,16 +1762,33 @@ void group_announce_dest(struct bgp *bgp, afi_t afi, safi_t rib_safi, struct bgp
 		/* the record is taken over: the unicast RIB's goes */
 		if (other)
 			lu_out_withdraw(other, afi);
-		group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, dest, pi);
+		receivers_announce(bgp, afi, SAFI_LABELED_UNICAST, dest, pi, addpath_only);
 	} else {
 		/* the record is given back: the unicast RIB's selection goes out */
-		group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, dest, NULL);
+		receivers_announce(bgp, afi, SAFI_LABELED_UNICAST, dest, NULL, addpath_only);
 		if (other && bgp_dest_selected(other))
-			group_announce_route(bgp, afi, SAFI_LABELED_UNICAST, other,
-					     bgp_dest_selected(other));
+			receivers_announce(bgp, afi, SAFI_LABELED_UNICAST, other,
+					   bgp_dest_selected(other), addpath_only);
 	}
 	if (other)
 		bgp_dest_unlock_node(other);
+}
+
+void group_announce_dest(struct bgp *bgp, afi_t afi, safi_t rib_safi, struct bgp_dest *dest,
+			 struct bgp_path_info *pi)
+{
+	dest_announce(bgp, afi, rib_safi, dest, pi, false);
+}
+
+/*
+ * The selected path pi of dest is as it was announced, and another path may not be:
+ * for the receivers that take more than the selected one. The version of dest does
+ * not change, so nobody else is behind it.
+ */
+void group_announce_dest_addpath(struct bgp *bgp, afi_t afi, safi_t rib_safi,
+				 struct bgp_dest *dest, struct bgp_path_info *pi)
+{
+	dest_announce(bgp, afi, rib_safi, dest, pi, true);
 }
 
 void update_group_show_adj_queue(struct bgp *bgp, afi_t afi, safi_t safi,

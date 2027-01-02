@@ -1976,13 +1976,11 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 	 * SYNCED_FROM_PEER flag) need to updated to zebra on any attr
 	 * change.
 	 */
-	if (old_select && old_select == new_select
-	    && old_select->type == ZEBRA_ROUTE_BGP
-	    && (old_select->sub_type == BGP_ROUTE_IMPORTED ||
-			bgp_evpn_attr_is_sync(old_select->attr))
-	    && !CHECK_FLAG(dest->flags, BGP_NODE_USER_CLEAR)
-	    && !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED)
-	    && !bgp_addpath_is_addpath_used(&bgp->tx_addpath, afi, safi)) {
+	if (old_select && old_select == new_select && old_select->type == ZEBRA_ROUTE_BGP &&
+	    (old_select->sub_type == BGP_ROUTE_IMPORTED ||
+	     bgp_evpn_attr_is_sync(old_select->attr)) &&
+	    !CHECK_FLAG(dest->flags, BGP_NODE_USER_CLEAR) &&
+	    !CHECK_FLAG(old_select->flags, BGP_PATH_ATTR_CHANGED)) {
 		if (bgp_zebra_has_route_changed(old_select) ||
 		    bgp_evpn_immutable_told_other(old_select)) {
 			/* an instance that ends has no queue */

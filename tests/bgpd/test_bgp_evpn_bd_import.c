@@ -63,6 +63,8 @@ static struct peer *from;
 static int failed;
 /* what zebra was told to take back */
 static unsigned int taken_back;
+/* and to have */
+static unsigned int told;
 /* the walks over the whole EVPN table that no walk in steps is */
 static unsigned int whole_walks;
 
@@ -87,6 +89,7 @@ void __wrap_bgp_zebra_route_install(struct bgp_dest *dest, struct bgp_path_info 
 				    bool is_sync)
 {
 	taken_back += !install;
+	told += install;
 }
 
 struct bgp_table *__wrap_bgp_rd_first(struct bgp_rd_iter *it, struct bgp_table *root)
@@ -913,6 +916,39 @@ static void other_targets_and_out(void)
 	drain();
 }
 
+/* The selections of a bridge domain run once more, as another path of a route brings them. */
+static void selections_again(struct evpn_bd *bd)
+{
+	struct bgp_table *tables[] = { bd->mac_table, bd->ip_table };
+	struct bgp_dest *dest;
+
+	for (size_t i = 0; i < array_size(tables); i++)
+		for (dest = bgp_table_top(tables[i]); dest; dest = bgp_route_next(dest))
+			if (bgp_dest_selected(dest))
+				evpn_route_select_install(base, bd, dest, bgp_dest_selected(dest));
+}
+
+/* A neighbor takes each path of an EVPN route. None is sent from the tables of a domain. */
+static void selected_with_addpath(void)
+{
+	domains_set(true);
+	bgp_evpn_import_finish(base);
+	/* what bgp_addpath_type_changed() counts, without the reset of the session */
+	base->tx_addpath.total_peercount[AFI_L2VPN][SAFI_EVPN]++;
+	told = 0;
+	selections_again(domain(ONE));
+	check("with Add-Path zebra hears nothing of routes that stay as they are", told == 0);
+	via = "192.0.2.3";
+	receive(MAC, ONE);
+	check("and it hears of one that moves", told == 1);
+	via = "192.0.2.2";
+	receive(MAC, ONE);
+	check("which moves back", told == 2 && domains_whole());
+	base->tx_addpath.total_peercount[AFI_L2VPN][SAFI_EVPN]--;
+	domains_set(false);
+	drain();
+}
+
 /* The tenants. */
 
 static void tenants_one_walk(void)
@@ -1444,6 +1480,7 @@ int main(int argc, char **argv)
 	there_and_back();
 	there_and_moved();
 	other_targets_and_out();
+	selected_with_addpath();
 	tenants_one_walk();
 	tenants_while_waiting();
 	tenants_other_targets();

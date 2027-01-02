@@ -357,6 +357,62 @@ def test_two_tenants_come_to_rest(tgen, feeds):
         assert comparisons(r1, "both") == compared
 
 
+def test_neighbor_again_with_add_path(tgen, feeds):
+    """r2 takes each path of green. The neighbor of red restarts and sends its route
+    again, as it was: zebra hears nothing. Then the route of green that is not the
+    best one changes: r2 hears of it, zebra does not."""
+    r1, prefix = tgen.gears["r1"], prefix_of("name", 30)
+    address = net("red", "name")
+    setting = vrf_xpath(
+        "green-name",
+        "/frr-bgp:bgp/neighbor[address='%s.3']/address-family/ipv4-unicast/addpath"
+        % net("green", "name"),
+    )
+
+    def red_feed(**kwargs):
+        feeds[("red", "name")].stop()
+        feeds[("red", "name")] = bgp_feed.Feed(
+            tgen.gears[speaker("red", "name")],
+            address + ".2",
+            address + ".1",
+            SPEAKERS_AS,
+            **kwargs,
+        )
+        expect(check_sessions, r1, count=120)
+
+    edit_ok(r1, "merge", setting, {"frr-bgp:addpath": {"send": "all"}})
+    red_feed(restart=(600, 600))
+    send(feeds, "red", "name", prefix, med=10)
+    send(feeds, "green", "name", prefix, med=50)
+    expect(check_taken, tgen, "name", prefix, "red")
+    expect(
+        lambda: None if len(paths(tgen.gears["r2"], "", prefix)[0]) == 2 else "one path"
+    )
+    all_went_through(tgen, feeds, "name", prefix_of("name", 31))
+
+    version = paths(r1, "vrf green-name", prefix)[1]
+    sent, told = updates_sent(r1, "name"), zebra_told(r1)
+    red_feed(restart=(600, 600))
+    send(feeds, "red", "name", prefix, med=10)
+    all_went_through(tgen, feeds, "name", prefix_of("name", 32))
+    assert paths(r1, "vrf green-name", prefix)[1] == version
+    # the last prefix: once to r2, and to zebra for red and for green
+    assert updates_sent(r1, "name") - sent == 1
+    assert zebra_told(r1) - told == 2
+
+    send(feeds, "green", "name", prefix, med=50, behind=[65010])
+    all_went_through(tgen, feeds, "name", prefix_of("name", 33))
+    assert paths(r1, "vrf green-name", prefix)[1] == version
+    assert updates_sent(r1, "name") - sent == 3
+    assert zebra_told(r1) - told == 4
+    assert sorted(
+        path["aspath"]["length"] for path in paths(tgen.gears["r2"], "", prefix)[0]
+    ) == [2, 3]
+
+    edit_ok(r1, "delete", setting)
+    red_feed()
+
+
 def test_memory_leaks(tgen):
     "Run the memory leak test and report results."
     if not tgen.is_memleak_enabled():
