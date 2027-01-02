@@ -355,6 +355,23 @@ zebra_nhg_connect_depends(struct nhg_hash_entry *nhe,
 	}
 }
 
+/*
+ * The AFI of the nhe that holds the nexthops nh of a route of afi. A
+ * nexthop without an address (an interface alone, a blackhole) is created
+ * in the kernel for the route's family (see zebra_nhg_find()), and an IPv6
+ * route cannot use an IPv4 one, alone or in a group. An nhe with such a
+ * nexthop, a singleton or a group, belongs to the route's family. Every
+ * other nhe serves both families (AFI_UNSPEC): its leaves take the family
+ * of their addresses.
+ */
+static afi_t zebra_nhe_afi(const struct nexthop *nh, afi_t afi)
+{
+	for (; nh; nh = nh->next)
+		if (nh->type == NEXTHOP_TYPE_IFINDEX || nh->type == NEXTHOP_TYPE_BLACKHOLE)
+			return afi;
+	return AFI_UNSPEC;
+}
+
 /* Init an nhe, for use in a hash lookup for example */
 void zebra_nhe_init(struct nhg_hash_entry *nhe, afi_t afi,
 		    const struct nexthop *nh)
@@ -364,45 +381,27 @@ void zebra_nhe_init(struct nhg_hash_entry *nhe, afi_t afi,
 	nhe->type = ZEBRA_ROUTE_NHG;
 
 	/*
-	 * Default to AFI_UNSPEC: nhes built through this function represent
-	 * a route's parent NHE -- they get wrapped in a kernel NHA_GROUP
-	 * even when the route has a single (gateway) nexthop, so that ECMP
-	 * grow/shrink can reuse the same parent id with NLM_F_REPLACE. The
-	 * leaf singletons that hang off the parent are built via
-	 * zebra_nhg_find / zebra_nhg_find_nexthop and use specific AFIs, so
-	 * the parent-vs-leaf split is what keeps them from hash-colliding.
+	 * nhes built through this function represent a route's parent NHE:
+	 * they get wrapped in a kernel NHA_GROUP even when the route has a
+	 * single (gateway) nexthop, so that ECMP grow/shrink can reuse the
+	 * same parent id with NLM_F_REPLACE. The leaf singletons that hang
+	 * off the parent are built via zebra_nhg_find /
+	 * zebra_nhg_find_nexthop and use specific AFIs.
 	 *
-	 * The exception is IFINDEX-only and BLACKHOLE single-nh routes:
-	 * those nh types are afi-agnostic in zebra (the same "dev lo" nh
-	 * can satisfy both an IPv4 and an IPv6 route) but the kernel
-	 * singleton that ultimately gets programmed is afi-specific via
-	 * NHM nh_family. If we let those parents live at AFI_UNSPEC, the
-	 * hash would collapse the IPv4 and IPv6 parents onto the same id
-	 * and the second-installed family would be rejected by the kernel
-	 * because the underlying singleton was created for the first
-	 * family. Pin those parents to a specific AFI so each family gets
-	 * its own parent/leaf pair. zebra_nhe_find treats afi != UNSPEC
-	 * single-nh nhes as leaves (no depend wrapping), so these stay as
-	 * direct kernel singletons -- they do not need ECMP grow/shrink
-	 * support anyway.
+	 * A parent with an IFINDEX-only or BLACKHOLE nexthop takes the
+	 * route's AFI (zebra_nhe_afi()): zebra compares such a nexthop
+	 * without its family, so at AFI_UNSPEC the IPv4 and IPv6 parents would collapse
+	 * onto one id whose leaves were created for the first family, and the
+	 * kernel would reject the route of the other. zebra_nhe_find treats
+	 * a single-nh nhe with afi != UNSPEC as a leaf (no depend wrapping),
+	 * so a lone IFINDEX nexthop stays a direct kernel singleton; a group
+	 * keeps its depends, built for the route's family. A lone BLACKHOLE
+	 * nexthop is a leaf of AFI_IP6, which routes of both families can use.
 	 */
-	nhe->afi = AFI_UNSPEC;
-
-	if (nh && nh->next == NULL) {
-		switch (nh->type) {
-		case NEXTHOP_TYPE_IFINDEX:
-			nhe->afi = afi;
-			break;
-		case NEXTHOP_TYPE_BLACKHOLE:
-			nhe->afi = AFI_IP6;
-			break;
-		case NEXTHOP_TYPE_IPV4:
-		case NEXTHOP_TYPE_IPV4_IFINDEX:
-		case NEXTHOP_TYPE_IPV6:
-		case NEXTHOP_TYPE_IPV6_IFINDEX:
-			break;
-		}
-	}
+	if (nh && nh->next == NULL && nh->type == NEXTHOP_TYPE_BLACKHOLE)
+		nhe->afi = AFI_IP6;
+	else
+		nhe->afi = zebra_nhe_afi(nh, afi);
 }
 
 struct nhg_hash_entry *zebra_nhg_alloc(void)
@@ -956,9 +955,12 @@ static bool zebra_nhg_find(struct nhg_hash_entry **nhe, uint32_t id,
 	lookup.nhg = *nhg;
 
 	lookup.vrf_id = vrf_id;
-	if (nhg_depends || lookup.nhg.nexthop->next) {
-		/* Groups can have all vrfs and AF's in them */
+	if (nhg_depends) {
+		/* A kernel group: its depends have their own AFIs */
 		lookup.afi = AFI_UNSPEC;
+	} else if (lookup.nhg.nexthop->next) {
+		/* Groups can have all vrfs and AF's in them */
+		lookup.afi = zebra_nhe_afi(lookup.nhg.nexthop, afi);
 	} else {
 		switch (lookup.nhg.nexthop->type) {
 		case (NEXTHOP_TYPE_IFINDEX):

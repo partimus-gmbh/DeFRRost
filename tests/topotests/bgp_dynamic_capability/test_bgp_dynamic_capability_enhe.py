@@ -94,13 +94,6 @@ def test_bgp_dynamic_capability_enhe():
                             "interfaceName": "r1-eth0",
                             "active": True,
                         },
-                        {
-                            "duplicate": True,
-                            "ip": "192.168.1.2",
-                            "afi": "ipv4",
-                            "interfaceName": "r1-eth0",
-                            "active": True,
-                        },
                     ],
                 }
             ]
@@ -112,6 +105,26 @@ def test_bgp_dynamic_capability_enhe():
     )
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "Can't see 10.10.10.10/32 with IPv4 only nexthops"
+
+    # Both sessions carry the route with the same next hop, which zebra sees
+    # once. Wait for the path of each session, so that the session start,
+    # with the collision it may resolve, is over before the change resets
+    # the IPv6 session.
+    def _bgp_check_paths_of_both_sessions():
+        output = json.loads(r1.vtysh_cmd("show bgp ipv4 unicast 10.10.10.10/32 json"))
+        expected = {
+            "paths": [
+                {"peer": {"peerId": "192.168.1.2"}},
+                {"peer": {"peerId": "2001:db8::2"}},
+            ]
+        }
+        return topotest.json_cmp(output, expected)
+
+    test_func = functools.partial(
+        _bgp_check_paths_of_both_sessions,
+    )
+    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
+    assert result is None, "Can't see 10.10.10.10/32 from both sessions"
 
     step("Enable ENHE capability")
 

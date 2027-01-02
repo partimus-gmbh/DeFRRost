@@ -320,7 +320,6 @@ def test_bgp_shutdown_some_links():
     tgen = get_topogen()
     net = tgen.net
     first_nhg = None
-    skipped_updates_before = None
 
     # Skip if previous fatal error condition is raised
     if tgen.routers_have_failure():
@@ -373,22 +372,6 @@ def test_bgp_shutdown_some_links():
     )
 
     assert success, "BGP routes are not using the same nexthop group"
-
-    step("Collect route update skips before link shutdown")
-
-    def get_route_updates_skipped():
-        output = net["r2"].cmd('vtysh -c "show zebra dplane detailed"')
-        match = re.search(r"Route updates skipped:\s+(\d+)", output)
-        if not match:
-            logger.error("Failed to parse route updates skipped from zebra dplane")
-            return -1
-        return int(match.group(1))
-
-    skipped_updates_before = get_route_updates_skipped()
-    assert (
-        skipped_updates_before != -1
-    ), "Could not retrieve route updates skipped before shutdown"
-    logger.info(f"Route updates skipped before shutdown: {skipped_updates_before}")
 
     # Shutdown interfaces r2-eth30 through r2-eth49
     step("Shutdown interfaces r2-eth30 through r2-eth49")
@@ -466,27 +449,39 @@ def test_bgp_shutdown_some_links():
 
     assert success, "Nexthop group ID changed after interface shutdowns"
 
-    step("Verify route update skips increased after shutdowns")
+    step("Verify the kernel holds every BGP route through the same group")
 
-    def check_route_updates_skipped_increase():
-        skipped_now = get_route_updates_skipped()
-        if skipped_now < 0:
+    def check_kernel_routes_through_nhg():
+        output = net["r2"].cmd('vtysh -c "show ip route bgp json"')
+        try:
+            zebra_prefixes = set(json.loads(output).keys())
+            kernel_routes = json.loads(net["r2"].cmd("ip -4 -j route show proto bgp"))
+        except json.JSONDecodeError:
+            logger.error("Failed to parse the routes of zebra or the kernel")
             return False
+        kernel_prefixes = set()
+        for route in kernel_routes:
+            if route.get("nhid") != first_nhg:
+                continue
+            dst = route.get("dst", "")
+            kernel_prefixes.add(dst if "/" in dst else dst + "/32")
+        missing = zebra_prefixes - kernel_prefixes
         logger.info(
-            "Route updates skipped after shutdown: %s (before: %s)",
-            skipped_now,
-            skipped_updates_before,
+            "BGP routes: %d in zebra, %d of them not in the kernel through %s",
+            len(zebra_prefixes),
+            len(missing),
+            first_nhg,
         )
-        return skipped_now > skipped_updates_before
+        return not missing
 
     success, result = topotest.run_and_expect(
-        check_route_updates_skipped_increase,
+        check_kernel_routes_through_nhg,
         True,
         count=60,
         wait=1,
     )
 
-    assert success, "Route updates skipped did not increase after shutdowns"
+    assert success, "The kernel lacks BGP routes through the group after shutdowns"
 
     step("Bring interfaces r2-eth30 through r2-eth49 back up")
     # Bring interfaces r2-eth30 through r2-eth49 back up

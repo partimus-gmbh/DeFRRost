@@ -1376,6 +1376,45 @@ static bool bgp_zebra_use_nhop_weighted(struct bgp *bgp, struct bgp_path_info *b
 	return true;
 }
 
+/*
+ * The next hop of the count ones of api that forwards as nh does, NULL
+ * without one. The weight is no part of the forwarding.
+ */
+static struct zapi_nexthop *bgp_zebra_nexthop_find(struct zapi_route *api, unsigned int count,
+						   const struct zapi_nexthop *nh)
+{
+	struct zapi_nexthop same = *nh;
+	unsigned int i;
+
+	for (i = 0; i < count; i++) {
+		struct zapi_nexthop *other = &api->nexthops[i];
+
+		same.weight = other->weight;
+		if (!zapi_nexthop_cmp(&same, other) && same.flags == other->flags &&
+		    !memcmp(&same.rmac, &other->rmac, sizeof(same.rmac)))
+			return other;
+	}
+	return NULL;
+}
+
+/*
+ * The weight of one next hop for two paths through it of weights a and b.
+ * An absent weight (0) is one that zebra takes as 1: so it counts next to
+ * a weight, and two absent weights stay absent, the share of a next hop
+ * that one path without a weight gives. A sum beyond UINT64_MAX is
+ * UINT64_MAX.
+ */
+static uint64_t bgp_zebra_weight_sum(uint64_t a, uint64_t b)
+{
+	if (!a && !b)
+		return 0;
+	if (!a)
+		a = BGP_ZEBRA_DEFAULT_NHOP_WEIGHT;
+	if (!b)
+		b = BGP_ZEBRA_DEFAULT_NHOP_WEIGHT;
+	return a > UINT64_MAX - b ? UINT64_MAX : a + b;
+}
+
 static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const struct prefix *p,
 					     struct bgp *bgp, struct zapi_route *api,
 					     unsigned int *valid_nh_count, afi_t afi, safi_t safi,
@@ -1393,19 +1432,13 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	mpls_label_t *labels;
 	uint8_t num_labels = 0;
 	mpls_label_t nh_label;
-	int nh_othervrf = 0;
+	int nh_othervrf;
 	bool nh_updated = false;
 	uint32_t ttl = 0;
 	uint32_t bos = 0;
 	uint32_t exp = 0;
 
 	struct bgp_route_evpn *bre = NULL;
-
-	/*
-	 * vrf leaking support (will have only one nexthop)
-	 */
-	if (info->extra && info->extra->vrfleak && info->extra->vrfleak->bgp_orig)
-		nh_othervrf = 1;
 
 	/*
 	 * EVPN MAC-IP routes are installed with a L3 NHG id. The table-map
@@ -1429,9 +1462,10 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 	}
 
 	for (; mpinfo; mpinfo = bgp_path_info_mpath_next(mpinfo)) {
+		struct zapi_nexthop *same;
 		uint64_t nh_weight;
 		bool is_evpn;
-		bool is_parent_evpn;
+		bool forwards_by_evpn;
 
 		if (*valid_nh_count >= multipath_num)
 			break;
@@ -1465,7 +1499,8 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 		zapi_nexthop_init(api_nh);
 
-		api_nh->srte_color = bgp_path_info_get_srte_color(info);
+		/* the color of this path, which steers it, not the best path's */
+		api_nh->srte_color = bgp_path_info_get_srte_color(mpinfo);
 
 		if (bgp_debug_zebra(&api->prefix)) {
 			if (BGP_PATH_INFO_NUM_LABELS(mpinfo)) {
@@ -1499,13 +1534,22 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 		BGP_ORIGINAL_UPDATE(bgp_orig, mpinfo, bgp);
 
-		is_parent_evpn = is_route_parent_evpn(mpinfo);
+		/*
+		 * a path leaked from another instance, decided per path: the
+		 * multipaths of a route may be leaked copies and paths of its
+		 * own instance alike, whichever the best one is
+		 */
+		nh_othervrf = mpinfo->extra && mpinfo->extra->vrfleak &&
+			      mpinfo->extra->vrfleak->bgp_orig;
+
+		/* the path's own forwarding, not the one of its origin */
+		forwards_by_evpn = bgp_path_forwards_by_evpn(mpinfo);
 
 		if (nh_family == AF_INET) {
-			nh_updated = update_ipv4nh_for_route_install(
-				nh_othervrf, bgp_orig,
-				&mpinfo_cp->attr->nexthop, mpinfo_cp->attr,
-				is_parent_evpn, api_nh);
+			nh_updated = update_ipv4nh_for_route_install(nh_othervrf, bgp_orig,
+								     &mpinfo_cp->attr->nexthop,
+								     mpinfo_cp->attr,
+								     forwards_by_evpn, api_nh);
 		} else {
 			ifindex_t ifindex = IFINDEX_INTERNAL;
 			struct in6_addr *nexthop;
@@ -1514,15 +1558,17 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 								&ifindex);
 
 			if (!nexthop)
-				nh_updated = update_ipv4nh_for_route_install(
-					nh_othervrf, bgp_orig,
-					&mpinfo_cp->attr->nexthop,
-					mpinfo_cp->attr, is_parent_evpn,
-					api_nh);
+				nh_updated =
+					update_ipv4nh_for_route_install(nh_othervrf, bgp_orig,
+									&mpinfo_cp->attr->nexthop,
+									mpinfo_cp->attr,
+									forwards_by_evpn, api_nh);
 			else
-				nh_updated = update_ipv6nh_for_route_install(
-					nh_othervrf, bgp_orig, nexthop, ifindex,
-					mpinfo, info, is_parent_evpn, api_nh);
+				nh_updated = update_ipv6nh_for_route_install(nh_othervrf, bgp_orig,
+									     nexthop, ifindex,
+									     mpinfo, info,
+									     forwards_by_evpn,
+									     api_nh);
 		}
 
 		is_evpn = !!CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN);
@@ -1545,12 +1591,16 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 		labels = num_labels ? mpinfo->extra->labels->label : NULL;
 
 		/*
-		 * The label of a path imported from EVPN is a VNI, which only
+		 * The label of a path that forwards by EVPN is a VNI, which only
 		 * goes with an EVPN nexthop. A gateway IP overlay index nexthop
 		 * has no label: zebra resolves it through the route to the
 		 * gateway, which brings its own encapsulation if it needs one.
+		 * The label of every other path is an MPLS label, also where the
+		 * path descends from an EVPN route (an import by route target of
+		 * its VPN copy).
 		 */
-		if (num_labels && (is_evpn || (!is_parent_evpn && bgp_is_valid_label(&labels[0])))) {
+		if (num_labels &&
+		    (is_evpn || (!forwards_by_evpn && bgp_is_valid_label(&labels[0])))) {
 			enum lsp_types_t nh_label_type = ZEBRA_LSP_NONE;
 
 			if (is_evpn) {
@@ -1622,6 +1672,19 @@ static void bgp_zebra_announce_parse_nexthop(struct bgp_path_info *info, const s
 
 			api_nh->seg_num = 1;
 			SET_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_SEG6);
+		}
+
+		/*
+		 * Paths that forward the same way are one next hop of the
+		 * route, which carries the weight of all of them: the copies
+		 * of a route leaked through the source's VRF device, whatever
+		 * paths the source has, or a route learned twice with the same
+		 * next hop and label.
+		 */
+		same = bgp_zebra_nexthop_find(api, *valid_nh_count, api_nh);
+		if (same) {
+			same->weight = bgp_zebra_weight_sum(same->weight, api_nh->weight);
+			continue;
 		}
 
 		(*valid_nh_count)++;
@@ -1720,6 +1783,7 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 	struct bgp_table *table = bgp_dest_table(dest);
 	const struct prefix *p = bgp_dest_get_prefix(dest);
 	enum bgp_wecmp_behavior do_wt_ecmp = BGP_WECMP_BEHAVIOR_NONE;
+	unsigned int i;
 
 	if (table->safi == SAFI_FLOWSPEC) {
 		bgp_pbr_update_entry(bgp, p, info, table->afi, table->safi,
@@ -1762,9 +1826,6 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 		api.tableid = info->attr->rmap_table_id;
 	}
 
-	if (bgp_path_info_get_srte_color(info))
-		SET_FLAG(api.message, ZAPI_MESSAGE_SRTE);
-
 	/* Metric is currently based on the best-path only */
 	metric = info->attr->med;
 
@@ -1782,6 +1843,13 @@ enum zclient_send_status bgp_zebra_announce_actual(struct bgp_dest *dest,
 	 */
 	if (!valid_nh_count && !nhg_id)
 		return bgp_zebra_withdraw_actual(dest, info, bgp);
+
+	/* the colors go with the nexthops where one of them has one */
+	for (i = 0; i < valid_nh_count; i++)
+		if (api.nexthops[i].srte_color) {
+			SET_FLAG(api.message, ZAPI_MESSAGE_SRTE);
+			break;
+		}
 
 	if (do_wt_ecmp == BGP_WECMP_BEHAVIOR_USE_RECURSIVE_VALUE)
 		SET_FLAG(api.flags, ZEBRA_FLAG_USE_RECURSIVE_WEIGHT);

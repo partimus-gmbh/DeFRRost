@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: ISC
 
 """
-Test that IPv4 EVPN RT-2 routes learned over an IPv6 VTEP keep their IPv6
-nexthop when leaked again with BGP import vrf.
+Test IPv4 EVPN RT-2 routes learned over an IPv6 VTEP, leaked again with
+BGP import vrf: by default through the VRF device of the source, with
+evpn-route-next-hop direct with their IPv6 nexthop.
 
 pe1 and pe2 run bgpd --model: BGP and EVPN are the YANG section of their
 frr.conf. Each has the tenant vrf10 with the L3VNI 10 and the bridge domain
@@ -24,7 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topogen import Topogen, get_topogen
-from lib.mgmt_edit import config_loads_ok
+from lib.mgmt_edit import config_loads_ok, edits_ok
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
 
@@ -138,10 +139,76 @@ def test_the_configuration_loads():
         config_loads_ok(router)
 
 
+def _leaked(pe1):
+    """The leaked route in pe1's default VRF: the next hop addresses and
+    interfaces of bgpd's best path and of zebra's selected route."""
+    bgp = pe1.vtysh_cmd("show bgp ipv4 unicast 192.168.0.2/32 json", isjson=True)
+    rib = pe1.vtysh_cmd("show ip route 192.168.0.2/32 json", isjson=True)
+    bgp_nhs = [
+        nh
+        for path in bgp.get("paths", [])
+        if path.get("valid") and path.get("bestpath", {}).get("overall")
+        for nh in path.get("nexthops", [])
+        if nh.get("scope", "global") == "global"
+    ]
+    zebra_nhs = [
+        nh
+        for route in rib.get("192.168.0.2/32", [])
+        if route.get("protocol") == "bgp" and route.get("selected")
+        for nh in route.get("nexthops", [])
+    ]
+    return {
+        "bgp": [nh.get("ip") for nh in bgp_nhs],
+        "bgp interfaces": [nh.get("interface") for nh in bgp_nhs],
+        "zebra": [nh.get("ip") for nh in zebra_nhs],
+        "zebra interfaces": [nh.get("interfaceName") for nh in zebra_nhs],
+    }
+
+
+def _expect_leaked(pe1, expected, what):
+    "The parts of _leaked() that expected names are as it says."
+
+    def test_func():
+        leaked = _leaked(pe1)
+        return {key: leaked[key] for key in expected}
+
+    _, result = topotest.run_and_expect(test_func, expected, count=30, wait=1)
+    assert result == expected, "%s: %s, expected %s" % (what, result, expected)
+
+
+def _evpn_route_next_hop(value):
+    "evpn-route-next-hop of the default VRF's IPv4 import, removed for None."
+    xpath = (
+        "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+        "/address-family/ipv4-unicast/vpn-leaking/evpn-route-next-hop"
+    )
+    if value is None:
+        return [("remove", xpath, None)]
+    content = {
+        "frr-services:services": {
+            "l3vpn": [
+                {
+                    "name": "default",
+                    "frr-bgp:bgp": {
+                        "address-family": {
+                            "ipv4-unicast": {
+                                "vpn-leaking": {"evpn-route-next-hop": value}
+                            }
+                        }
+                    },
+                }
+            ]
+        }
+    }
+    return [("merge", "/frr-services:services", content)]
+
+
 def test_rt2_import_vrf_preserves_ipv6_nexthop():
     """
     pe1 imports pe2's RT-2 host route into vrf10, then leaks vrf10 into the
-    default VRF. The leaked IPv4 route must keep pe2's IPv6 VTEP nexthop.
+    default VRF. By default the leaked route goes through vrf10's VRF
+    device without a next hop address; with evpn-route-next-hop direct it
+    keeps pe2's IPv6 VTEP nexthop, and back to the default at run time.
     """
     tgen = get_topogen()
     if tgen.routers_have_failure():
@@ -168,41 +235,25 @@ def test_rt2_import_vrf_preserves_ipv6_nexthop():
     _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert result is None, "pe1 vrf10 did not install the RT-2 route with IPv6 nexthop"
 
-    step("Check the same RT-2 route after import vrf into pe1 default VRF")
-    expected_default_bgp = {
-        "paths": [
-            {
-                "valid": True,
-                "nexthops": [{"ip": "2001:db8:12::2", "afi": "ipv6"}],
-            }
-        ]
+    source_instance = {
+        "bgp": ["::"],
+        "bgp interfaces": ["vrf10"],
+        "zebra": [None],
+        "zebra interfaces": ["vrf10"],
     }
-    test_func = functools.partial(
-        topotest.router_json_cmp,
-        pe1,
-        "show bgp ipv4 unicast 192.168.0.2/32 json",
-        expected_default_bgp,
-    )
-    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "import vrf did not preserve the RT-2 IPv6 nexthop in BGP"
+    # the VTEP on vrf10's L3VNI interface
+    direct = {"bgp": ["2001:db8:12::2"], "zebra": ["2001:db8:12::2"]}
 
-    expected_default_route = {
-        "192.168.0.2/32": [
-            {
-                "protocol": "bgp",
-                "selected": True,
-                "nexthops": [{"ip": "2001:db8:12::2", "afi": "ipv6"}],
-            }
-        ]
-    }
-    test_func = functools.partial(
-        topotest.router_json_cmp,
-        pe1,
-        "show ip route 192.168.0.2/32 json",
-        expected_default_route,
-    )
-    _, result = topotest.run_and_expect(test_func, None, count=30, wait=1)
-    assert result is None, "import vrf did not preserve the RT-2 IPv6 nexthop in zebra"
+    step("The leaked route in the default VRF goes through vrf10's VRF device")
+    _expect_leaked(pe1, source_instance, "default: leaked route")
+
+    step("With evpn-route-next-hop direct it keeps the IPv6 VTEP nexthop")
+    edits_ok(pe1, _evpn_route_next_hop("direct"))
+    _expect_leaked(pe1, direct, "direct: leaked route")
+
+    step("Back to the default at run time")
+    edits_ok(pe1, _evpn_route_next_hop(None))
+    _expect_leaked(pe1, source_instance, "default again: leaked route")
 
 
 def test_memory_leak():

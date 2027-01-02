@@ -246,6 +246,11 @@ struct bgp_path_info_extra_vrfleak {
 	 * Set nexthop_orig.family to 0 if not valid.
 	 */
 	struct prefix nexthop_orig;
+	/*
+	 * A copy leaked between two instances of this router that forwards as
+	 * its EVPN source does (bgp_path_forwards_by_evpn()): set by the leak.
+	 */
+	bool evpn_forwarding;
 };
 
 /* Ancillary information to struct bgp_path_info,

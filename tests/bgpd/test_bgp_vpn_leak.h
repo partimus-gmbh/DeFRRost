@@ -20,7 +20,9 @@
  *   BGP_IN_REPLAY_NONE.
  * Outside a case each of the last three runs as it is.
  * bgp_zebra_request_label_range() grants the range: the model exports to
- * the VPN only with a label.
+ * the VPN only with a label. if_get_vrf_loopback() answers for a VRF id
+ * of a case with that VRF's device, up, unless the case took the devices
+ * away; for any other id it runs as it is.
  */
 
 #ifndef _FRR_TEST_BGP_VPN_LEAK_H
@@ -40,6 +42,8 @@ extern void __wrap_vpn_leak_zebra_vrf_sid_update(struct bgp *bgp, afi_t afi);
 extern void __wrap_vpn_leak_zebra_vrf_sid_withdraw(struct bgp *bgp, afi_t afi);
 extern void __wrap_ensure_vrf_tovpn_sid(struct bgp *vpn, struct bgp *vrf, afi_t afi);
 extern void __wrap_delete_vrf_tovpn_sid(struct bgp *vpn, struct bgp *vrf, afi_t afi);
+extern struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id);
+extern struct interface *__real_if_get_vrf_loopback(vrf_id_t vrf_id);
 extern bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size,
 						 bool label_auto);
 extern enum bgp_in_replay __wrap_bgp_peer_in_replay(struct peer *peer, afi_t afi, safi_t safi,
