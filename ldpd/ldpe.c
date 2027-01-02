@@ -28,25 +28,16 @@
 static FRR_NORETURN void ldpe_shutdown(void);
 static void ldpe_dispatch_main(struct event *event);
 static void ldpe_dispatch_lde(struct event *event);
-#ifdef __OpenBSD__
-static void ldpe_dispatch_pfkey(struct event *event);
-#endif
 static void	 ldpe_setup_sockets(int, int, int, int);
 static void	 ldpe_close_sockets(int);
 static void	 ldpe_iface_af_ctl(struct ctl_conn *c, int af, ifindex_t ifidx);
 static void	 ldpe_check_filter_af(int, struct ldpd_af_conf *, const char *);
 
 struct ldpd_conf	*leconf;
-#ifdef __OpenBSD__
-struct ldpd_sysdep	 sysdep;
-#endif
 
 static struct imsgev    iev_main_data;
 static struct imsgev	*iev_main, *iev_main_sync;
 static struct imsgev	*iev_lde;
-#ifdef __OpenBSD__
-static struct event *pfkey_ev;
-#endif
 
 /* ldpe privileges */
 static zebra_capabilities_t _caps_p [] =
@@ -95,9 +86,6 @@ ldpe(void)
 {
 	static struct zlog_live_cfg child_log;
 
-#ifdef HAVE_SETPROCTITLE
-	setproctitle("ldp engine");
-#endif
 	ldpd_process = PROC_LDP_ENGINE;
 	log_procname = log_procnames[ldpd_process];
 
@@ -137,15 +125,6 @@ ldpe(void)
 void
 ldpe_init(struct ldpd_init *init)
 {
-#ifdef __OpenBSD__
-	/* This socket must be open before dropping privileges. */
-	global.pfkeysock = pfkey_init();
-	if (sysdep.no_pfkey == 0) {
-		event_add_read(master, ldpe_dispatch_pfkey, NULL,
-			       global.pfkeysock, &pfkey_ev);
-	}
-#endif
-
 	/* drop privileges */
 	ldpe_privs.user = init->user;
 	ldpe_privs.group = init->group;
@@ -209,12 +188,6 @@ static FRR_NORETURN void ldpe_shutdown(void)
 
 	control_cleanup(ctl_sock_path);
 
-#ifdef __OpenBSD__
-	if (sysdep.no_pfkey == 0) {
-		event_cancel(&pfkey_ev);
-		close(global.pfkeysock);
-	}
-#endif
 	ldpe_close_sockets(AF_INET);
 	ldpe_close_sockets(AF_INET6);
 
@@ -294,9 +267,6 @@ static void ldpe_dispatch_main(struct event *event)
 	static int		 edisc_socket = -1;
 	static int		 session_socket = -1;
 	struct nbr		*nbr;
-#ifdef __OpenBSD__
-	struct nbr_params	*nbrp;
-#endif
 	ssize_t n;
 	int shut = 0;
 	struct ldp_access       *laccess;
@@ -392,9 +362,6 @@ static void ldpe_dispatch_main(struct event *event)
 				if (nbr->af != af)
 					continue;
 				session_shutdown(nbr, S_SHUTDOWN, 0, 0);
-#ifdef __OpenBSD__
-				pfkey_remove(nbr);
-#endif
 				nbr->auth.method = AUTH_NONE;
 			}
 			ldpe_close_sockets(af);
@@ -444,14 +411,6 @@ static void ldpe_dispatch_main(struct event *event)
 				if (nbr->af != af)
 					continue;
 				nbr->laddr = (ldp_af_conf_get(leconf, af))->trans_addr;
-#ifdef __OpenBSD__
-				nbrp = nbr_params_find(leconf, nbr->id);
-				if (nbrp) {
-					nbr->auth.method = nbrp->auth.method;
-					if (pfkey_establish(nbr, nbrp) == -1)
-						fatalx("pfkey setup failed");
-				}
-#endif
 				if (nbr_session_active_role(nbr))
 					nbr_establish_connection(nbr);
 			}
@@ -750,20 +709,6 @@ static void ldpe_dispatch_lde(struct event *event)
 		ldpe_shutdown();
 	}
 }
-
-#ifdef __OpenBSD__
-/* ARGSUSED */
-static void ldpe_dispatch_pfkey(struct event *event)
-{
-	int fd = EVENT_FD(event);
-
-	event_add_read(master, ldpe_dispatch_pfkey, NULL, global.pfkeysock,
-		       &pfkey_ev);
-
-	if (pfkey_read(fd, NULL) == -1)
-		fatal("pfkey_read failed, exiting...");
-}
-#endif /* __OpenBSD__ */
 
 static void
 ldpe_setup_sockets(int af, int disc_socket, int edisc_socket,

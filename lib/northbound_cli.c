@@ -55,7 +55,6 @@ static int nb_cli_classic_commit(struct vty *vty)
 	int ret;
 
 	context.client = NB_CLIENT_CLI;
-	context.user = vty;
 	ret = nb_candidate_commit(context, vty->candidate_config, errmsg, sizeof(errmsg));
 	switch (ret) {
 	case NB_OK:
@@ -94,8 +93,8 @@ static void nb_cli_pending_commit_clear(struct vty *vty)
  * The commit of the commands that wait for it. The candidate they are in
  * must still be in step with running: one that is older holds, outside these
  * commands, what running held before another writer committed (a commit of
- * mgmtd whose synchronisation of the shared candidate failed, a gRPC
- * commit, a private candidate), and its commit would take that back. Such a
+ * mgmtd whose synchronisation of the shared candidate failed, a private
+ * candidate), and its commit would take that back. Such a
  * batch is refused and the candidate made running, not committed and not
  * dropped without a word.
  */

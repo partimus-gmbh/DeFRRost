@@ -8,11 +8,7 @@
  * Copyright (C) 2003        Ofer Wald, Hannes Gredler
  */
 #include <zebra.h>
-#ifdef GNU_LINUX
 #include <net/ethernet.h>
-#else
-#include <netinet/if_ether.h>
-#endif
 
 #include "log.h"
 #include "memory.h"
@@ -647,14 +643,7 @@ void isis_circuit_stream(struct isis_circuit *circuit, struct stream **stream)
 
 void isis_circuit_prepare(struct isis_circuit *circuit)
 {
-#if ISIS_METHOD != ISIS_METHOD_DLPI
-	event_add_read(master, isis_receive, circuit, circuit->fd,
-		       &circuit->t_read);
-#else
-	event_add_timer_msec(master, isis_receive, circuit,
-			     isis_circuit_list_count(&circuit->area->circuit_list) * 100,
-			     &circuit->t_read);
-#endif
+	event_add_read(master, isis_receive, circuit, circuit->fd, &circuit->t_read);
 }
 
 int isis_circuit_up(struct isis_circuit *circuit)

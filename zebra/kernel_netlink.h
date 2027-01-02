@@ -6,8 +6,6 @@
 #ifndef _ZEBRA_KERNEL_NETLINK_H
 #define _ZEBRA_KERNEL_NETLINK_H
 
-#ifdef HAVE_NETLINK
-
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -369,7 +367,5 @@ extern void kernel_netlink_nlsock_insert(struct nlsock *nls);
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* HAVE_NETLINK */
 
 #endif /* _ZEBRA_KERNEL_NETLINK_H */

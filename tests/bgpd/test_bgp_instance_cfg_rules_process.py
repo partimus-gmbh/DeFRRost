@@ -14,5 +14,4 @@ class TestBgpInstanceCfgRulesProcess(frrtest.TestMultiOut):
 TestBgpInstanceCfgRulesProcess.okfail("default instance rule: one to use")
 TestBgpInstanceCfgRulesProcess.okfail("default instance rule: none to use")
 TestBgpInstanceCfgRulesProcess.okfail("local MAC check: a default instance")
-TestBgpInstanceCfgRulesProcess.okfail("local MAC check: a hidden default instance")
 TestBgpInstanceCfgRulesProcess.okfail("local MAC check: no default instance")

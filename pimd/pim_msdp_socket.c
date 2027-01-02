@@ -54,9 +54,6 @@ static void pim_msdp_addr2su(union sockunion *su, struct in_addr addr)
 	sockunion_init(su);
 	su->sin.sin_addr = addr;
 	su->sin.sin_family = AF_INET;
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-	su->sin.sin_len = sizeof(struct sockaddr_in);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 }
 
 /**
@@ -84,9 +81,6 @@ static int _pim_msdp_sock_listen(const struct vrf *vrf,
 	socklen = sizeof(sin);
 	sin.sin_family = AF_INET;
 	sin.sin_port = htons(PIM_MSDP_TCP_PORT);
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-	sin.sin_len = socklen;
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 	if (mp)
 		sin.sin_addr = mp->local;
 
@@ -343,9 +337,6 @@ int pim_msdp_sock_listen(struct pim_instance *pim)
 	memset(&listener->su.sin, 0, sizeof(listener->su.sin));
 	listener->su.sin.sin_family = AF_INET;
 	listener->su.sin.sin_port = htons(PIM_MSDP_TCP_PORT);
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-	listener->su.sin.sin_len = sizeof(listener->su.sin);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 
 	/* add accept thread */
 	listener->fd = sock;

@@ -32,9 +32,6 @@
 #endif
 
 #include <pthread.h>
-#ifdef HAVE_PTHREAD_NP_H
-#include <pthread_np.h>
-#endif
 #include <string.h>
 #include <unistd.h>
 #include <signal.h>
@@ -411,13 +408,7 @@ static void rcu_start(void)
 	pthread_sigmask(SIG_SETMASK, &oldsigs, NULL);
 
 #ifdef HAVE_PTHREAD_SETNAME_NP
-# ifdef GNU_LINUX
 	pthread_setname_np(rcu_pthread, "RCU sweeper");
-# elif defined(__NetBSD__)
-	pthread_setname_np(rcu_pthread, "RCU sweeper", NULL);
-# endif
-#elif defined(HAVE_PTHREAD_SET_NAME_NP)
-	pthread_set_name_np(rcu_pthread, "RCU sweeper");
 #endif
 }
 

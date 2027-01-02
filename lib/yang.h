@@ -11,10 +11,6 @@
 
 #include <libyang/libyang.h>
 #include <libyang/version.h>
-#ifdef HAVE_SYSREPO
-#include <sysrepo.h>
-#endif
-
 #include "yang_wrappers.h"
 
 #ifdef __cplusplus
@@ -49,10 +45,6 @@ struct yang_module {
 	const char *name;
 	const struct lys_module *info;
 	const struct frr_yang_module_info *frr_info;
-#ifdef HAVE_SYSREPO
-	sr_subscription_ctx_t *sr_subscription;
-	struct event *sr_thread;
-#endif
 };
 RB_HEAD(yang_modules, yang_module);
 RB_PROTOTYPE(yang_modules, yang_module, entry, yang_module_compare);
@@ -928,6 +920,13 @@ bool yang_is_last_list_dnode(const struct lyd_node *dnode);
 
 /* API to check if the given node is last node in the data tree level */
 bool yang_is_last_level_dnode(const struct lyd_node *dnode);
+
+/*
+ * Whether a list of tree (the root and its siblings, with all below them)
+ * has a key that holds a quote, which ends a path built from the key by a
+ * format string. errmsg names the list and the key.
+ */
+extern bool yang_dnode_quoted_key(const struct lyd_node *tree, char *errmsg, size_t errmsg_len);
 
 /* Create a YANG predicate string based on the keys */
 extern int yang_get_key_preds(char *s, const struct lysc_node *snode,

@@ -629,11 +629,7 @@ static void ptm_bfd_echo_xmt_TO(struct bfd_session *bfd)
 	 * the packet to be looped in forwarding plane of peer
 	 */
 	if (CHECK_FLAG(bfd->flags, BFD_SESS_FLAG_IPV6) == 0)
-#ifdef BFD_LINUX
 		ptm_bfd_echo_fp_snd(bfd);
-#else
-		ptm_bfd_echo_snd(bfd);
-#endif
 	else
 		ptm_bfd_echo_snd(bfd);
 
@@ -2186,17 +2182,11 @@ int strtosa(const char *addr, struct sockaddr_any *sa)
 
 	if (inet_pton(AF_INET, addr, &sa->sa_sin.sin_addr) == 1) {
 		sa->sa_sin.sin_family = AF_INET;
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		sa->sa_sin.sin_len = sizeof(sa->sa_sin);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 		return 0;
 	}
 
 	if (inet_pton(AF_INET6, addr, &sa->sa_sin6.sin6_addr) == 1) {
 		sa->sa_sin6.sin6_family = AF_INET6;
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-		sa->sa_sin6.sin6_len = sizeof(sa->sa_sin6);
-#endif /* HAVE_STRUCT_SOCKADDR_SA_LEN */
 		return 0;
 	}
 

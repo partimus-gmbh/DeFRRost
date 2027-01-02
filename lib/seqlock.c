@@ -49,14 +49,6 @@
 #undef HAVE_SYNC_LINUX_FUTEX
 #endif
 
-#ifdef HAVE_SYNC_OPENBSD_FUTEX
-#undef HAVE_SYNC_OPENBSD_FUTEX
-#endif
-
-#ifdef HAVE_SYNC_UMTX_OP
-#undef HAVE_SYNC_UMTX_OP
-#endif
-
 #endif /* TSAN */
 
 /*
@@ -81,48 +73,7 @@ static long sys_futex(void *addr1, int op, int val1,
 	sys_futex((int *)&sqlo->pos, FUTEX_WAKE, INT_MAX, NULL, NULL, 0)
 
 /*
- * OpenBSD: sys_futex(), almost the same as on Linux
- * it doesn't have the 6th argument though
- */
-#elif defined(HAVE_SYNC_OPENBSD_FUTEX)
-#include <sys/syscall.h>
-#include <sys/futex.h>
-
-#define TIME_RELATIVE		1
-
-/* clang-format off */
-#define wait_once(sqlo, val)	\
-	futex((int *)&sqlo->pos, FUTEX_WAIT, (int)val, NULL, NULL)
-#define wait_time(sqlo, val, time, reltime)	\
-	futex((int *)&sqlo->pos, FUTEX_WAIT, (int)val, reltime, NULL)
-#define wait_poke(sqlo)		\
-	futex((int *)&sqlo->pos, FUTEX_WAKE, INT_MAX, NULL, NULL)
-/* clang-format on */
-
-/*
- * FreeBSD: _umtx_op()
- */
-#elif defined(HAVE_SYNC_UMTX_OP)
-#include <sys/umtx.h>
-
-#define wait_once(sqlo, val)	\
-	_umtx_op((void *)&sqlo->pos, UMTX_OP_WAIT_UINT, val, NULL, NULL)
-static int wait_time(struct seqlock *sqlo, uint32_t val,
-		      const struct timespec *abstime,
-		      const struct timespec *reltime)
-{
-	struct _umtx_time t;
-	t._flags = UMTX_ABSTIME;
-	t._clockid = CLOCK_MONOTONIC;
-	memcpy(&t._timeout, abstime, sizeof(t._timeout));
-	return _umtx_op((void *)&sqlo->pos, UMTX_OP_WAIT_UINT, val,
-		 (void *)(uintptr_t) sizeof(t), &t);
-}
-#define wait_poke(sqlo)		\
-	_umtx_op((void *)&sqlo->pos, UMTX_OP_WAKE, INT_MAX, NULL, NULL)
-
-/*
- * generic version.  used on NetBSD, Solaris and OSX.  really shitty.
+ * pthread mutex and condition variable, used under TSAN
  */
 #else
 
@@ -185,7 +136,7 @@ bool seqlock_timedwait(struct seqlock *sqlo, seqlock_val_t val,
 		       const struct timespec *abs_monotime_limit)
 {
 /*
- * ABS_REALTIME - used on NetBSD, Solaris and OSX
+ * ABS_REALTIME - the pthread condition variable
  */
 #ifdef TIME_ABS_REALTIME
 #define time_arg1 &abs_rt
@@ -207,23 +158,7 @@ bool seqlock_timedwait(struct seqlock *sqlo, seqlock_val_t val,
 	abs_rt.tv_sec += abs_monotime_limit->tv_sec - curmono.tv_sec;
 
 /*
- * RELATIVE - used on OpenBSD (might get a patch to get absolute monotime)
- */
-#elif defined(TIME_RELATIVE)
-	struct timespec reltime;
-
-#define time_arg1 abs_monotime_limit
-#define time_arg2 &reltime
-#define time_prep                                                                                 \
-	clock_gettime(CLOCK_MONOTONIC, &reltime);                                                 \
-	reltime.tv_sec = abs_monotime_limit->tv_sec - reltime.tv_sec;                             \
-	reltime.tv_nsec = abs_monotime_limit->tv_nsec - reltime.tv_nsec;                          \
-	if (reltime.tv_nsec < 0) {                                                                \
-		reltime.tv_sec--;                                                                 \
-		reltime.tv_nsec += 1000000000;                                                    \
-	}
-/*
- * FreeBSD & Linux: absolute time re. CLOCK_MONOTONIC
+ * Linux futex: absolute time re. CLOCK_MONOTONIC
  */
 #else
 #define time_arg1 abs_monotime_limit

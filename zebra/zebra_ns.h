@@ -20,7 +20,6 @@ extern "C" {
 
 struct zebra_dplane_ctx;
 
-#ifdef HAVE_NETLINK
 #include <linux/netlink.h>
 
 /* Socket interface to kernel */
@@ -42,7 +41,6 @@ struct nlsock {
 	uint8_t *buf;
 	size_t buflen;
 };
-#endif
 
 /* Tree of interfaces: external linkage struct, and rbtree */
 PREDECL_RBTREE_UNIQ(ifp_tree);
@@ -60,7 +58,6 @@ struct ifp_tree_link {
  * interfaces. There is exactly one, see zebra_ns_get().
  */
 struct zebra_ns {
-#ifdef HAVE_NETLINK
 	struct nlsock netlink_cmd; /* command channel */
 
 	/* dplane system's channels: one for outgoing programming,
@@ -70,7 +67,6 @@ struct zebra_ns {
 	struct nlsock netlink_dplane_in;
 
 	struct nlsock ge_netlink_cmd; /* command channel for generic netlink */
-#endif
 
 	/* Tree of interfaces in this ns */
 	struct ifp_tree_head ifp_tree;

@@ -6,8 +6,6 @@
 #ifndef _ZEBRA_IF_NETLINK_H
 #define _ZEBRA_IF_NETLINK_H
 
-#ifdef HAVE_NETLINK
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -39,7 +37,5 @@ netlink_put_intf_update_msg(struct nl_batch *bth, struct zebra_dplane_ctx *ctx);
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* HAVE_NETLINK */
 
 #endif /* _ZEBRA_IF_NETLINK_H */

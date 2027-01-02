@@ -6,8 +6,6 @@
 #ifndef _ZEBRA_RT_NETLINK_H
 #define _ZEBRA_RT_NETLINK_H
 
-#ifdef HAVE_NETLINK
-
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_dplane.h"
 
@@ -130,7 +128,5 @@ extern int zebra2proto(int proto);
 #ifdef __cplusplus
 }
 #endif
-
-#endif /* HAVE_NETLINK */
 
 #endif /* _ZEBRA_RT_NETLINK_H */

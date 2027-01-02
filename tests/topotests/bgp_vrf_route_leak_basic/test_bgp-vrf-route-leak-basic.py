@@ -30,7 +30,7 @@ from lib.checkping import check_ping
 pytestmark = [
     pytest.mark.bgpd,
     pytest.mark.skip(
-        reason="needs a form the model has not built: the hidden instance of an import from a VRF without one (test line 108); deleting an instance another imports from is refused (line 545)"
+        reason="needs a form the model has not built: an import from a VRF without an instance (test line 108); deleting an instance another imports from is refused (line 545)"
     ),
 ]
 

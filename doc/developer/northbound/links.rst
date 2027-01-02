@@ -195,16 +195,6 @@ pyangbind
 -  GitHub page: https://github.com/robshakir/pyangbind
 -  Documentation: http://pynms.io/pyangbind/
 
-Sysrepo
-^^^^^^^
-
-   Sysrepo is an YANG-based configuration and operational state data
-   store for Unix/Linux applications.
-
--  GitHub page: https://github.com/sysrepo/sysrepo
--  Official webpage: http://www.sysrepo.org/
--  Documentation: http://www.sysrepo.org/static/doc/html/
-
 Netopeer2
 ^^^^^^^^^
 

@@ -15,8 +15,7 @@
 #define PIM_SOCK_ERR_REUSE   (-3) /* Reuse option */
 #define PIM_SOCK_ERR_TTL     (-4) /* TTL option */
 #define PIM_SOCK_ERR_LOOP    (-5) /* Loopback option */
-#define PIM_SOCK_ERR_IFACE   (-6) /* Outgoing interface option */
-#define PIM_SOCK_ERR_DSTADDR	    (-7) /* Outgoing interface option */
+#define PIM_SOCK_ERR_IFACE	    (-6) /* Outgoing interface option */
 #define PIM_SOCK_ERR_NONBLOCK	    (-8) /* set socket non blocking */
 #define PIM_SOCK_ERR_NAME    (-10) /* Socket name (getsockname) */
 #define PIM_SOCK_ERR_BIND    (-11) /* Can't bind to interface */

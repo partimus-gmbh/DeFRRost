@@ -5,10 +5,6 @@
 
 #include <zebra.h>
 
-#ifndef __linux__
-#include <net/if_dl.h>
-#endif
-
 #include "prefix.h"
 #include "vty.h"
 #include "sockunion.h"
@@ -46,18 +42,12 @@ int str2sockunion(const char *str, union sockunion *su)
 	if (ret > 0) /* Valid IPv4 address format. */
 	{
 		su->sin.sin_family = AF_INET;
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-		su->sin.sin_len = sizeof(struct sockaddr_in);
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 		return 0;
 	}
 	ret = inet_pton(AF_INET6, str, &su->sin6.sin6_addr);
 	if (ret > 0) /* Valid IPv6 address format. */
 	{
 		su->sin6.sin6_family = AF_INET6;
-#ifdef SIN6_LEN
-		su->sin6.sin6_len = sizeof(struct sockaddr_in6);
-#endif /* SIN6_LEN */
 		return 0;
 	}
 	return -1;
@@ -233,24 +223,13 @@ int sockunion_bind(int sock, union sockunion *su, unsigned short port,
 	if (su->sa.sa_family == AF_INET) {
 		size = sizeof(struct sockaddr_in);
 		su->sin.sin_port = htons(port);
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-		su->sin.sin_len = size;
-#endif /* HAVE_STRUCT_SOCKADDR_IN_SIN_LEN */
 		if (su_addr == NULL)
 			sockunion2ip(su) = htonl(INADDR_ANY);
 	} else if (su->sa.sa_family == AF_INET6) {
 		size = sizeof(struct sockaddr_in6);
 		su->sin6.sin6_port = htons(port);
-#ifdef SIN6_LEN
-		su->sin6.sin6_len = size;
-#endif /* SIN6_LEN */
-		if (su_addr == NULL) {
-#ifdef LINUX_IPV6
+		if (su_addr == NULL)
 			memset(&su->sin6.sin6_addr, 0, sizeof(struct in6_addr));
-#else
-			su->sin6.sin6_addr = in6addr_any;
-#endif /* LINUX_IPV6 */
-		}
 	}
 
 	ret = bind(sock, (struct sockaddr *)su, size);
@@ -448,14 +427,6 @@ static void __attribute__((unused)) sockunion_print(const union sockunion *su)
 	case AF_INET6:
 		printf("%pI6\n", &su->sin6.sin6_addr);
 		break;
-#ifdef AF_LINK
-	case AF_LINK: {
-		struct sockaddr_dl *sdl;
-
-		sdl = (struct sockaddr_dl *)&(su->sa);
-		printf("link#%d\n", sdl->sdl_index);
-	} break;
-#endif /* AF_LINK */
 	default:
 		printf("af_unknown %d\n", su->sa.sa_family);
 		break;
@@ -564,7 +535,7 @@ static ssize_t printfrr_psu(struct fbuf *buf, struct printfrr_eargs *ea,
 		break;
 	case AF_UNIX: {
 		int len;
-#ifdef __linux__
+
 		if (su->sun.sun_path[0] == '\0' && su->sun.sun_path[1]) {
 			len = strnlen(su->sun.sun_path + 1,
 				      sizeof(su->sun.sun_path) - 1);
@@ -572,7 +543,6 @@ static ssize_t printfrr_psu(struct fbuf *buf, struct printfrr_eargs *ea,
 					 su->sun.sun_path + 1);
 			break;
 		}
-#endif
 		len = strnlen(su->sun.sun_path, sizeof(su->sun.sun_path));
 		ret += bprintfrr(buf, "%*pSE", len, su->sun.sun_path);
 		break;

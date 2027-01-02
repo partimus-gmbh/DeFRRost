@@ -905,13 +905,8 @@ DEFPY_YANG(
 	}
 
 	if (!no && !bglobal.bg_use_dplane) {
-#ifdef BFD_LINUX
 		vty_out(vty,
 			"%% Echo mode works correctly for IPv4, but only works when the peer is also FRR for IPv6.\n");
-#else
-		vty_out(vty,
-			"%% Current implementation of echo mode works only when the peer is also FRR.\n");
-#endif /* BFD_LINUX */
 	}
 
 	nb_cli_enqueue_change(vty, "./echo-mode", NB_OP_MODIFY,

@@ -109,7 +109,7 @@ enum bgp_cfg_result bgp_default_instance_rule(bool usable, struct bgp_cfg_out *o
 
 enum bgp_cfg_result bgp_global_local_mac_check(const struct bgp *bgp, struct bgp_cfg_out *out)
 {
-	return bgp_default_instance_rule(bgp && !IS_BGP_INSTANCE_HIDDEN(bgp), out);
+	return bgp_default_instance_rule(bgp != NULL, out);
 }
 
 enum bgp_cfg_result bgp_global_local_mac_set(struct bgp *bgp, vni_t vni, struct ethaddr mac,
@@ -426,12 +426,10 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 	 * the caller's: bgp_global_instance_leak() for the classic command,
 	 * the model orders its own.
 	 */
-	if (inst_type == BGP_INSTANCE_TYPE_VRF || IS_BGP_INSTANCE_HIDDEN(bgp)) {
-		UNSET_FLAG(bgp->flags, BGP_FLAG_INSTANCE_HIDDEN);
+	if (inst_type == BGP_INSTANCE_TYPE_VRF)
 		UNSET_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
-	}
 
-	/* a base instance listens while it is there, also one hidden until now */
+	/* a base instance listens while it is there */
 	if (inst_type == BGP_INSTANCE_TYPE_DEFAULT)
 		bgp_need_listening(bgp);
 	/* Pending: handle when user tries to change a view to vrf n vv.
@@ -455,20 +453,6 @@ enum bgp_cfg_result bgp_global_instance_set(as_t as, const char *as_pretty, cons
 
 	*bgp_val = bgp;
 	return BGP_CFG_OK;
-}
-
-/*
- * What the rule of the dependent VRF asks about the VPN configuration of
- * an instance of a VRF.
- */
-static bool bgp_instance_vpn_leak(const struct bgp *bgp)
-{
-	return CHECK_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
-	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) ||
-	       CHECK_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
-	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_VRF_TO_MPLSVPN_EXPORT) ||
-	       CHECK_FLAG(bgp->af_flags[AFI_IP][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT) ||
-	       CHECK_FLAG(bgp->af_flags[AFI_IP6][SAFI_UNICAST], BGP_CONFIG_VRF_TO_VRF_EXPORT);
 }
 
 /* The same about what it advertises in EVPN. */
@@ -515,7 +499,7 @@ enum bgp_cfg_result bgp_global_instance_unset(struct bgp *bgp, struct bgp_cfg_ou
 			 */
 			evpn_advertise = bgp == bgp_get_evpn() &&
 					 bgp_instance_evpn_advertise(tmp_bgp);
-			ret = bgp_instance_dependent_vrf_rule(bgp_instance_vpn_leak(tmp_bgp),
+			ret = bgp_instance_dependent_vrf_rule(vpn_leak_uses_default(tmp_bgp),
 							      evpn_advertise, tmp_bgp->l3vni != 0,
 							      out);
 			if (ret != BGP_CFG_OK)

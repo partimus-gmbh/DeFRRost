@@ -17,9 +17,7 @@
 #include "table.h"
 #include "vlan.h"
 #include "vxlan.h"
-#ifdef GNU_LINUX
 #include <linux/neighbour.h>
-#endif
 
 #include "zebra/zebra_router.h"
 #include "zebra/debug.h"

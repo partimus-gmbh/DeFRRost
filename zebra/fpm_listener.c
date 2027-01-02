@@ -24,7 +24,6 @@
 #include <string.h>
 #include <limits.h>
 
-#ifdef GNU_LINUX
 #include <stdint.h>
 #include <memory.h>
 #include <sys/socket.h>
@@ -1360,11 +1359,3 @@ int main(int argc, char **argv)
 		fprintf(glob->output_file, "Done serving client\n");
 	}
 }
-#else
-
-int main(int argc, char **argv)
-{
-	fprintf(stderr, "This program only works on linux");
-	exit(-1);
-}
-#endif

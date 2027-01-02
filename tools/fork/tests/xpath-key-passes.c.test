@@ -1,0 +1,9 @@
+/*
+ * Keys by %pSX, a number by '%u', and "[name='%s']" in a comment.
+ */
+static void f(char *buf, size_t size, const char *name, unsigned int seq)
+{
+	snprintfrr(buf, size, "/frr-bgp:bgp/view[name=%pSX]", name);
+	snprintfrr(buf, size, "entry[sequence='%u']", seq); // [name='%s']
+	snprintfrr(buf, size, "the name '%s'", name);
+}

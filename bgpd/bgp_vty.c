@@ -5,9 +5,7 @@
 
 #include <zebra.h>
 
-#ifdef GNU_LINUX
 #include <linux/rtnetlink.h> //RT_TABLE_XXX
-#endif
 
 #include "command.h"
 #include "lib/json.h"
@@ -2132,8 +2130,7 @@ static void print_bgp_vrfs(struct bgp *bgp, struct vty *vty, json_object *json, 
 
 			/* Import VRF route-map info */
 			if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]) {
-				if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-					       BGP_CONFIG_VRF_TO_VRF_IMPORT))
+				if (vrf_import_named(bgp, afi))
 					json_object_string_add(json_addr, "importVrfRouteMap",
 							       bgp->vpn_policy[afi].rmap_name
 								       [BGP_VPN_POLICY_DIR_FROMVPN]);
@@ -2373,8 +2370,7 @@ static int show_bgp_vrfs_detail_common(struct vty *vty, struct bgp *bgp, json_ob
 					get_afi_safi_str(afi, safi, false));
 				/* Import VRF route-map info */
 				if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]) {
-					if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-						       BGP_CONFIG_VRF_TO_VRF_IMPORT))
+					if (vrf_import_named(bgp, afi))
 						vty_out(vty, "   Import Vrf Route-map %s\n",
 							bgp->vpn_policy[afi].rmap_name
 								[BGP_VPN_POLICY_DIR_FROMVPN]);
@@ -2503,10 +2499,6 @@ DEFPY (show_bgp_vrfs,
 
 		/* Skip Views. */
 		if (bgp->inst_type == BGP_INSTANCE_TYPE_VIEW)
-			continue;
-
-		/* Skip hidden instances (no RIB/aggregate tables allocated). */
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
 			continue;
 
 		count++;
@@ -2931,7 +2923,7 @@ DEFUN(show_bgp_martian_nexthop_db, show_bgp_martian_nexthop_db_cmd,
 	else
 		bgp = bgp_get_default();
 
-	if (!bgp || IS_BGP_INSTANCE_HIDDEN(bgp)) {
+	if (!bgp) {
 		vty_out(vty, "%% No BGP process is configured\n");
 		return CMD_WARNING;
 	}
@@ -4330,9 +4322,6 @@ static void bgp_show_all_instances_summary_vty(struct vty *vty, afi_t afi, safi_
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
 		if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
-			continue;
-
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
 			continue;
 
 		nbr_output = true;
@@ -7425,9 +7414,6 @@ static void bgp_show_all_instances_neighbors_vty(struct vty *vty, enum show_type
 		if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
 			continue;
 
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
-			continue;
-
 		nbr_output = true;
 		if (use_json) {
 			if (!(json = json_object_new_object())) {
@@ -7780,7 +7766,7 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi,
 		json_object_string_add(json, "vrf", name ? name : "default");
 		json_object_string_add(json, "afiSafi", get_afi_safi_str(afi, safi, true));
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_IMPORT)) {
+		if (!vrf_import_named(bgp, afi)) {
 			json_object_string_add(json, "importFromVrfs", "none");
 			dir = BGP_VPN_POLICY_DIR_FROMVPN;
 			if (CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_MPLSVPN_TO_VRF_IMPORT) &&
@@ -7820,7 +7806,7 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi,
 				json_object_string_add(json, "importRts", "none");
 		}
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_EXPORT)) {
+		if (!vrf_export_named(bgp, afi)) {
 			json_object_string_add(json, "exportToVrfs", "none");
 			json_object_string_add(json, "routeDistinguisher", "none");
 			json_object_string_add(json, "exportRts", "none");
@@ -7859,7 +7845,7 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi,
 			return CMD_WARNING;
 		}
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_IMPORT)) {
+		if (!vrf_import_named(bgp, afi)) {
 			vty_out(vty, "This VRF is not importing %s routes from any other VRF\n",
 				get_afi_safi_str(afi, safi, false));
 			dir = BGP_VPN_POLICY_DIR_FROMVPN;
@@ -7892,7 +7878,7 @@ static int bgp_show_route_leak_vty(struct vty *vty, const char *name, afi_t afi,
 				vty_out(vty, "Import RT(s):\n");
 		}
 
-		if (!CHECK_FLAG(bgp->af_flags[afi][safi], BGP_CONFIG_VRF_TO_VRF_EXPORT))
+		if (!vrf_export_named(bgp, afi))
 			vty_out(vty, "This VRF is not exporting %s routes to any other VRF\n",
 				get_afi_safi_str(afi, safi, false));
 		else {
@@ -8031,9 +8017,6 @@ static void bgp_show_all_instances_updgrps_vty(struct vty *vty, afi_t afi, safi_
 		if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
 			continue;
 
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
-			continue;
-
 		if (!uj)
 			vty_out(vty, "\nInstance %s:\n",
 				(bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT) ? VRF_DEFAULT_NAME
@@ -8158,7 +8141,7 @@ DEFUN (show_bgp_updgrps_stats,
 	struct bgp *bgp;
 
 	bgp = bgp_get_default();
-	if (bgp && !IS_BGP_INSTANCE_HIDDEN(bgp))
+	if (bgp)
 		update_group_show_stats(bgp, vty);
 
 	return CMD_SUCCESS;
@@ -8650,8 +8633,7 @@ static void bgp_vpn_policy_config_write_afi(struct vty *vty, struct bgp *bgp,
 	uint32_t tovpn_sid_index = 0;
 
 	if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]) {
-		if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-			       BGP_CONFIG_VRF_TO_VRF_IMPORT))
+		if (vrf_import_named(bgp, afi))
 			vty_out(vty, "%*simport vrf route-map %s\n", indent, "",
 				bgp->vpn_policy[afi]
 				.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]);
@@ -8660,10 +8642,7 @@ static void bgp_vpn_policy_config_write_afi(struct vty *vty, struct bgp *bgp,
 				bgp->vpn_policy[afi]
 				.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]);
 	}
-	if (CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-		       BGP_CONFIG_VRF_TO_VRF_IMPORT)
-	    || CHECK_FLAG(bgp->af_flags[afi][SAFI_UNICAST],
-			  BGP_CONFIG_VRF_TO_VRF_EXPORT))
+	if (vrf_import_named(bgp, afi) || vrf_export_named(bgp, afi))
 		return;
 
 	if (CHECK_FLAG(bgp->vpn_policy[afi].flags,
@@ -9258,10 +9237,6 @@ static void bgp_config_write_peer_af(struct vty *vty, struct bgp *bgp,
 	char *addr;
 	bool flag_scomm, flag_secomm, flag_slcomm;
 
-	/* skip hidden default vrf bgp instance */
-	if (IS_BGP_INSTANCE_HIDDEN(bgp))
-		return;
-
 	/* Skip dynamic neighbors. */
 	if (peer_dynamic_neighbor(peer))
 		return;
@@ -9593,10 +9568,6 @@ static void bgp_config_write_family(struct vty *vty, struct bgp *bgp, afi_t afi,
 	struct peer_group *group;
 	struct listnode *node, *nnode;
 
-	/* skip hidden default vrf bgp instance */
-	if (IS_BGP_INSTANCE_HIDDEN(bgp))
-		return;
-
 	vty_frame(vty, " !\n address-family ");
 	if (afi == AFI_IP) {
 		if (safi == SAFI_UNICAST)
@@ -9706,8 +9677,7 @@ static void bgp_config_write_family(struct vty *vty, struct bgp *bgp, afi_t afi,
 
 			vty_out(vty, "  import vpn\n");
 		}
-		if (CHECK_FLAG(bgp->af_flags[afi][safi],
-			       BGP_CONFIG_VRF_TO_VRF_IMPORT)) {
+		if (vrf_import_named(bgp, afi)) {
 			char *name;
 
 			for (ALL_LIST_ELEMENTS_RO(
@@ -9861,10 +9831,6 @@ static int bgp_state_text_write(struct vty *vty)
 
 		/* skip all auto created vrf as they dont have user config */
 		if (CHECK_FLAG(bgp->vrf_flags, BGP_VRF_AUTO))
-			continue;
-
-		/* skip hidden default vrf bgp instance */
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
 			continue;
 
 		/* Router bgp ASN */

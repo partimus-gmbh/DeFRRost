@@ -25,22 +25,6 @@ copy_script: tests/lib/script1.lua
 	$(INSTALL_SCRIPT) $< tests/lib/script1.lua
 
 ##############################################################################
-GRPC_TESTS_LDADD = mgmtd/libmgmt_be_nb.la staticd/libstatic.a grpc/libfrrgrpc_pb.la $(GRPC_LIBS) $(ALL_TESTS_LDADD) $(LIBYANG_LIBS) $(UST_LIBS) -lm
-
-if GRPC
-check_PROGRAMS += tests/lib/test_grpc
-endif
-tests_lib_test_grpc_CXXFLAGS = $(WERROR) $(TESTS_CXXFLAGS) $(GRPC_CXXFLAGS)
-tests_lib_test_grpc_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_test_grpc_LDADD = $(GRPC_TESTS_LDADD)
-tests_lib_test_grpc_SOURCES = tests/lib/test_grpc.cpp
-nodist_tests_lib_test_grpc_SOURCES = \
-	yang/frr-bfdd.yang.c \
-	yang/frr-staticd.yang.c \
-	# end
-
-
-##############################################################################
 if ZEROMQ
 check_PROGRAMS += tests/lib/test_zmq
 endif
@@ -175,17 +159,6 @@ EXTRA_DIST += \
 	# end
 
 
-check_PROGRAMS += tests/lib/northbound/test_config_writers
-tests_lib_northbound_test_config_writers_CFLAGS = $(TESTS_CFLAGS)
-tests_lib_northbound_test_config_writers_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_lib_northbound_test_config_writers_LDADD = $(ALL_TESTS_LDADD)
-tests_lib_northbound_test_config_writers_SOURCES = tests/lib/northbound/test_config_writers.c
-EXTRA_DIST += \
-	tests/lib/northbound/test_config_writers.py \
-	tests/lib/northbound/test_config_writers.refout \
-	# end
-
-
 check_PROGRAMS += tests/lib/northbound/test_finish_object
 tests_lib_northbound_test_finish_object_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_northbound_test_finish_object_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -292,6 +265,33 @@ tests_lib_test_frrstr_xpath_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_frrstr_xpath_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_frrstr_xpath_SOURCES = tests/lib/test_frrstr_xpath.c
 EXTRA_DIST += tests/lib/test_frrstr_xpath.py
+
+
+check_PROGRAMS += tests/lib/test_yang_enum
+tests_lib_test_yang_enum_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_yang_enum_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_yang_enum_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_yang_enum_SOURCES = tests/lib/test_yang_enum.c
+nodist_tests_lib_test_yang_enum_SOURCES = \
+	yang/frr-bfdd.yang.c \
+	yang/frr-bgp.yang.c \
+	yang/frr-bgp-bmp.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-bgp-rpki.yang.c \
+	yang/frr-gmp.yang.c \
+	yang/frr-isisd.yang.c \
+	yang/frr-pathd.yang.c \
+	yang/frr-pim.yang.c \
+	yang/frr-pim-candidate.yang.c \
+	yang/frr-pim-rp.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-staticd.yang.c \
+	yang/frr-vrrpd.yang.c \
+	yang/frr-zebra.yang.c \
+	yang/ietf/ietf-netconf.yang.c \
+	yang/ietf/ietf-netconf-with-defaults.yang.c \
+	# end
+EXTRA_DIST += tests/lib/test_yang_enum.py
 
 
 check_PROGRAMS += tests/lib/test_graph
@@ -447,6 +447,14 @@ tests_lib_test_policy_hold_lists_only_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_policy_hold_lists_only_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_policy_hold_lists_only_SOURCES = tests/lib/test_policy_hold_lists_only.c
 EXTRA_DIST += tests/lib/test_policy_hold_lists_only.py
+
+check_PROGRAMS += tests/lib/test_nb_key_quotes
+tests_lib_test_nb_key_quotes_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_nb_key_quotes_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_nb_key_quotes_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_nb_key_quotes_SOURCES = tests/lib/test_nb_key_quotes.c
+EXTRA_DIST += tests/lib/test_nb_key_quotes.py
+
 
 check_PROGRAMS += tests/lib/test_nb_first_node
 tests_lib_test_nb_first_node_CFLAGS = $(TESTS_CFLAGS)

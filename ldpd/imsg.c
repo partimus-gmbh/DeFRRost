@@ -15,7 +15,6 @@ static int imsg_fd_overhead = 0;
 
 static int imsg_get_fd(struct imsgbuf *);
 
-#ifndef __OpenBSD__
 /*
  * The original code calls getdtablecount() which is OpenBSD specific. Use
  * available_fds() from OpenSMTPD instead.
@@ -46,7 +45,6 @@ static int available_fds(unsigned int n)
 
 	return (ret);
 }
-#endif
 
 void imsg_init(struct imsgbuf *ibuf, int fd)
 {
@@ -85,16 +83,9 @@ ssize_t imsg_read(struct imsgbuf *ibuf)
 		return -1;
 
 again:
-#ifdef __OpenBSD__
-	if (getdtablecount() + imsg_fd_overhead
-		    + (int)((CMSG_SPACE(sizeof(int)) - CMSG_SPACE(0))
-			    / sizeof(int))
-	    >= getdtablesize()) {
-#else
 	if (available_fds(imsg_fd_overhead
 			  + (CMSG_SPACE(sizeof(int)) - CMSG_SPACE(0))
 				    / sizeof(int))) {
-#endif
 		errno = EAGAIN;
 		free(ifd);
 		return -1;

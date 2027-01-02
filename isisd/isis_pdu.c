@@ -2034,16 +2034,12 @@ void isis_receive(struct event *event)
 
 	isis_circuit_stream(circuit, &circuit->rcv_stream);
 
-#if ISIS_METHOD != ISIS_METHOD_BPF
 	int retval;
 
 	retval = circuit->rx(circuit, ssnpa);
 
 	if (retval == ISIS_OK)
 		isis_handle_pdu(circuit, ssnpa);
-#else // ISIS_METHOD != ISIS_METHOD_BPF
-	circuit->rx(circuit, ssnpa);
-#endif
 
 	/*
 	 * prepare for next packet.

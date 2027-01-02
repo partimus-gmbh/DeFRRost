@@ -54,6 +54,24 @@ static const struct frr_yang_module_info *const modules[] = {
 
 static int failed;
 
+/* tmpl with each %s in it replaced by value: the templates are data */
+static void fill(char *out, size_t size, const char *tmpl, const char *value)
+{
+	size_t len = 0;
+
+	for (; *tmpl && len + 1 < size; tmpl++) {
+		if (tmpl[0] == '%' && tmpl[1] == 's') {
+			len += strlcpy(out + len, value, size - len);
+			if (len >= size)
+				len = size - 1;
+			tmpl++;
+			continue;
+		}
+		out[len++] = *tmpl;
+	}
+	out[len] = '\0';
+}
+
 static void check(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
@@ -664,20 +682,6 @@ static void taken(const char *name, const struct parts *parts)
 	check(name, ok);
 }
 
-/* The rules refuse the tree of parts as not built, by a path that ends in leaf. */
-static void not_built(const char *name, const struct parts *parts, const char *leaf)
-{
-	char errmsg[1024];
-	char want[256];
-	bool ok;
-
-	snprintfrr(want, sizeof(want), "%s: %s", leaf, NOT_BUILT);
-	ok = rules_on(parts, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION && strstr(errmsg, want);
-	if (!ok)
-		printf("got '%s' where '...%s' was due\n", errmsg, want);
-	check(name, ok);
-}
-
 /*
  * The policy objects the built bindings name: the maps M and N, the
  * prefix-lists P and Q and the access-lists P and Q of both types, the AS
@@ -791,8 +795,8 @@ static void built_binding_cases(size_t i)
 	size_t fam;
 	int ret;
 
-	snprintfrr(first, sizeof(first), built_bindings[i].json, built_bindings[i].first);
-	snprintfrr(second, sizeof(second), built_bindings[i].json, built_bindings[i].second);
+	fill(first, sizeof(first), built_bindings[i].json, built_bindings[i].first);
+	fill(second, sizeof(second), built_bindings[i].json, built_bindings[i].second);
 	for (fam = 0; fam < array_size(neighbor_families); fam++) {
 		kind = neighbor_families[fam].kind;
 		if (!CHECK_FLAG(built_bindings[i].in | built_bindings[i].not_of |
@@ -1135,18 +1139,18 @@ static void af_binding_cases(size_t i)
 	for (k = 0; k < array_size(kinds); k++) {
 		if (!(af_bindings[i].kinds & kinds[k].kind))
 			continue;
-		snprintfrr(body, sizeof(body), af_bindings[i].json, "M");
+		fill(body, sizeof(body), af_bindings[i].json, "M");
 		af_parts(kinds[k].kind, af_bindings[i].family, body, &parts, af, sizeof(af));
 		snprintfrr(name, sizeof(name), "built: %s %s", af_bindings[i].name, kinds[k].text);
 		taken(name, &parts);
 	}
-	snprintfrr(body, sizeof(body), af_bindings[i].json, "N");
+	fill(body, sizeof(body), af_bindings[i].json, "N");
 	af_parts(IN_BASE, af_bindings[i].family, body, &parts, af, sizeof(af));
 	if (!(af_bindings[i].kinds & IN_BASE))
 		af_parts(IN_TENANT, af_bindings[i].family, body, &parts, af, sizeof(af));
 	snprintfrr(name, sizeof(name), "built: %s changed to another map", af_bindings[i].name);
 	taken(name, &parts);
-	snprintfrr(body, sizeof(body), af_bindings[i].json, "X");
+	fill(body, sizeof(body), af_bindings[i].json, "X");
 	af_parts(af_bindings[i].kinds & IN_BASE ? IN_BASE : IN_TENANT, af_bindings[i].family, body,
 		 &parts, af, sizeof(af));
 	snprintfrr(name, sizeof(name), "built: %s naming a map not in the tree",

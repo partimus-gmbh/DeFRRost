@@ -423,60 +423,6 @@ int if_subnet_delete(struct interface *ifp, struct connected *ifc)
 	return 0;
 }
 
-#ifndef HAVE_NETLINK
-/* if_flags_mangle: A place for hacks that require mangling
- * or tweaking the interface flags.
- *
- * ******************** Solaris flags hacks **************************
- *
- * Solaris IFF_UP flag reflects only the primary interface as the
- * routing socket only sends IFINFO for the primary interface.  Hence
- * ~IFF_UP does not per se imply all the logical interfaces are also
- * down - which we only know of as addresses. Instead we must determine
- * whether the interface really is up or not according to how many
- * addresses are still attached. (Solaris always sends RTM_DELADDR if
- * an interface, logical or not, goes ~IFF_UP).
- *
- * Ie, we mangle IFF_UP to *additionally* reflect whether or not there
- * are addresses left in struct connected, not just the actual underlying
- * IFF_UP flag.
- *
- * We must hence remember the real state of IFF_UP, which we do in
- * struct zebra_if.primary_state.
- *
- * Setting IFF_UP within zebra to administratively shutdown the
- * interface will affect only the primary interface/address on Solaris.
- ************************End Solaris flags hacks ***********************
- */
-static void if_flags_mangle(struct interface *ifp, uint64_t *newflags)
-{
-	return;
-}
-
-/* Update the flags field of the ifp with the new flag set provided.
- * Take whatever actions are required for any changes in flags we care
- * about.
- *
- * newflags should be the raw value, as obtained from the OS.
- */
-void if_flags_update(struct interface *ifp, uint64_t newflags)
-{
-	if_flags_mangle(ifp, &newflags);
-
-	if (if_is_no_ptm_operative(ifp)) {
-		/* operative -> inoperative? */
-		ifp->flags = newflags;
-		if (!if_is_operative(ifp))
-			if_down(ifp);
-	} else {
-		/* inoperative -> operative? */
-		ifp->flags = newflags;
-		if (if_is_operative(ifp))
-			if_up(ifp, true);
-	}
-}
-#endif
-
 /* Wake up configured address if it is not in current kernel
    address. */
 void if_addr_wakeup(struct interface *ifp)
@@ -1116,9 +1062,6 @@ void if_down(struct interface *ifp)
 
 void if_refresh(struct interface *ifp)
 {
-#ifndef GNU_LINUX
-	if_get_flags(ifp);
-#endif
 }
 
 void zebra_if_update_link(struct interface *ifp, ifindex_t link_ifindex)
@@ -1185,7 +1128,6 @@ void zebra_if_update_all_links(struct zebra_ns *zns)
  */
 static void if_protodown_send(struct interface *ifp, bool down, uint32_t req_id)
 {
-#ifdef HAVE_NETLINK
 	static uint32_t seq_last;
 	struct zebra_if *zif = ifp->info;
 
@@ -1195,9 +1137,6 @@ static void if_protodown_send(struct interface *ifp, bool down, uint32_t req_id)
 	zif->pd_req.outstanding =
 		dplane_intf_protodown(ifp, down, !!(zif->protodown_rc & ~ZEBRA_PROTODOWN_EXTERNAL),
 				      zif->pd_req.seq, req_id) == ZEBRA_DPLANE_REQUEST_QUEUED;
-#else
-	zlog_warn("Protodown is not supported on this platform");
-#endif
 }
 
 /*
@@ -3171,31 +3110,6 @@ static void if_dump_vty(struct vty *vty, struct interface *ifp)
 	vty_out(vty, "    %lu window, %lu collisions\n",
 		ifp->stats.tx_window_errors, ifp->stats.collisions);
 #endif /* HAVE_PROC_NET_DEV */
-
-#ifdef HAVE_NET_RT_IFLIST
-	/* Statistics print out using sysctl (). */
-	vty_out(vty,
-		"    input packets %llu, bytes %llu, dropped %llu, multicast packets %llu\n",
-		(unsigned long long)ifp->stats.ifi_ipackets,
-		(unsigned long long)ifp->stats.ifi_ibytes,
-		(unsigned long long)ifp->stats.ifi_iqdrops,
-		(unsigned long long)ifp->stats.ifi_imcasts);
-
-	vty_out(vty, "    input errors %llu\n",
-		(unsigned long long)ifp->stats.ifi_ierrors);
-
-	vty_out(vty,
-		"    output packets %llu, bytes %llu, multicast packets %llu\n",
-		(unsigned long long)ifp->stats.ifi_opackets,
-		(unsigned long long)ifp->stats.ifi_obytes,
-		(unsigned long long)ifp->stats.ifi_omcasts);
-
-	vty_out(vty, "    output errors %llu\n",
-		(unsigned long long)ifp->stats.ifi_oerrors);
-
-	vty_out(vty, "    collisions %llu\n",
-		(unsigned long long)ifp->stats.ifi_collisions);
-#endif /* HAVE_NET_RT_IFLIST */
 }
 
 static void zebra_vxlan_if_dump_vty_json(json_object *json_if,
@@ -3589,20 +3503,6 @@ static void if_dump_vty_json(struct vty *vty, struct interface *ifp,
 	json_object_int_add(json_if, "collisions", ifp->stats.collisions);
 #endif /* HAVE_PROC_NET_DEV */
 
-#ifdef HAVE_NET_RT_IFLIST
-	json_object_int_add(json_if, "inputPackets", ifp->stats.ifi_ipackets);
-	json_object_int_add(json_if, "inputBytes", ifp->stats.ifi_ibytes);
-	json_object_int_add(json_if, "inputDropd", ifp->stats.ifi_iqdrops);
-	json_object_int_add(json_if, "inputMulticastPackets",
-			    ifp->stats.ifi_imcasts);
-	json_object_int_add(json_if, "inputErrors", ifp->stats.ifi_ierrors);
-	json_object_int_add(json_if, "outputPackets", ifp->stats.ifi_opackets);
-	json_object_int_add(json_if, "outputBytes", ifp->stats.ifi_obytes);
-	json_object_int_add(json_if, "outputMulticastPackets",
-			    ifp->stats.ifi_omcasts);
-	json_object_int_add(json_if, "outputErrors", ifp->stats.ifi_oerrors);
-	json_object_int_add(json_if, "collisions", ifp->stats.ifi_collisions);
-#endif /* HAVE_NET_RT_IFLIST */
 	json_object_int_add(json_if, "carrierChanges", zebra_if->carrier_changes);
 }
 
@@ -3613,9 +3513,6 @@ static void interface_update_stats(void)
 	   statistics. */
 	ifstat_update_proc();
 #endif /* HAVE_PROC_NET_DEV */
-#ifdef HAVE_NET_RT_IFLIST
-	ifstat_update_sysctl();
-#endif /* HAVE_NET_RT_IFLIST */
 }
 
 #include "zebra/interface_clippy.c"

@@ -18,9 +18,7 @@
 #include "vlan.h"
 #include "vxlan.h"
 #include "darr.h"
-#ifdef GNU_LINUX
 #include <linux/neighbour.h>
-#endif
 #include "lib/printfrr.h"
 
 #include "zebra/zebra_router.h"
@@ -2259,7 +2257,6 @@ static void zl3vni_nh_svd_release(struct zebra_l3vni *zl3vni, struct zebra_neigh
 static int zl3vni_local_nh_add_update(struct zebra_l3vni *zl3vni,
 				      struct ipaddr *ip, uint16_t state)
 {
-#ifdef GNU_LINUX
 	struct zebra_neigh *n = NULL;
 
 	n = zl3vni_nh_lookup(zl3vni, ip);
@@ -2271,7 +2268,6 @@ static int zl3vni_local_nh_add_update(struct zebra_l3vni *zl3vni,
 	 */
 	if (state & NUD_STALE)
 		zl3vni_nh_install(zl3vni, n);
-#endif
 	return 0;
 }
 
@@ -8301,7 +8297,6 @@ void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni, struct e
 static void zl3vni_stale_remote_nh_read_add(struct zebra_l3vni *zl3vni, struct ipaddr *ip,
 					    struct ethaddr *macaddr)
 {
-#ifdef GNU_LINUX
 	struct zebra_neigh *n = NULL;
 
 	/* Return if the NH exists */
@@ -8319,5 +8314,4 @@ static void zl3vni_stale_remote_nh_read_add(struct zebra_l3vni *zl3vni, struct i
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("EVPN-GR: Added stale remote NH entry: IP %pIA MAC %pEA, L3VNI %u", ip,
 			   macaddr, zl3vni->vni);
-#endif
 }

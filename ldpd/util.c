@@ -304,17 +304,11 @@ addr2sa(int af, const union ldpd_addr *addr, uint16_t port, union sockunion *su)
 	switch (af) {
 	case AF_INET:
 		sa_in->sin_family = AF_INET;
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-		sa_in->sin_len = sizeof(struct sockaddr_in);
-#endif
 		sa_in->sin_addr = addr->v4;
 		sa_in->sin_port = htons(port);
 		break;
 	case AF_INET6:
 		sa_in6->sin6_family = AF_INET6;
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-		sa_in6->sin6_len = sizeof(struct sockaddr_in6);
-#endif
 		sa_in6->sin6_addr = addr->v6;
 		sa_in6->sin6_port = htons(port);
 		break;
@@ -356,9 +350,6 @@ sa2addr(struct sockaddr *sa, int *af, union ldpd_addr *addr, in_port_t *port)
 socklen_t
 sockaddr_len(struct sockaddr *sa)
 {
-#ifdef HAVE_STRUCT_SOCKADDR_IN_SIN_LEN
-	return (sa->sa_len);
-#else
 	switch (sa->sa_family) {
 	case AF_INET:
 		return (sizeof(struct sockaddr_in));
@@ -367,5 +358,4 @@ sockaddr_len(struct sockaddr *sa)
 	default:
 		fatalx("sockaddr_len: unknown af");
 	}
-#endif
 }

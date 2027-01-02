@@ -7,10 +7,6 @@
 #ifndef _ZEBRA_INTERFACE_H
 #define _ZEBRA_INTERFACE_H
 
-#ifndef __linux__
-#include <net/if_dl.h>
-#endif
-
 #include "redistribute.h"
 #include "vrf.h"
 #include "hook.h"
@@ -139,18 +135,6 @@ struct zebra_if {
 	struct rtadv_sender *ra_sender;
 	unsigned int ra_sent, ra_rcvd;
 	unsigned int rs_rcvd;
-
-#ifdef HAVE_STRUCT_SOCKADDR_DL
-	union {
-		/* note that sdl_storage is never accessed, it only exists to
-		 * make space.
-		 * all actual uses refer to sdl - but use sizeof(sdl_storage)!
-		 * this fits
-		 * best with C aliasing rules. */
-		struct sockaddr_dl sdl;
-		struct sockaddr_storage sdl_storage;
-	};
-#endif
 
 	/* ptm enable configuration */
 	uint8_t ptm_enable;
@@ -293,7 +277,6 @@ extern void if_add_update(struct interface *ifp);
 extern void if_up(struct interface *ifp, bool install_connected);
 extern void if_down(struct interface *ifp);
 extern void if_refresh(struct interface *ifp);
-extern void if_flags_update(struct interface *ifp, uint64_t newflags);
 extern int if_subnet_add(struct interface *ifp, struct connected *ifc);
 extern int if_subnet_delete(struct interface *ifp, struct connected *ifc);
 extern void if_handle_vrf_change(struct interface *ifp, vrf_id_t vrf_id);
@@ -367,10 +350,6 @@ void zebra_if_bridge_vlans_del(struct zebra_dplane_ctx *ctx);
 #ifdef HAVE_PROC_NET_DEV
 extern void ifstat_update_proc(void);
 #endif /* HAVE_PROC_NET_DEV */
-#ifdef HAVE_NET_RT_IFLIST
-extern void ifstat_update_sysctl(void);
-
-#endif /* HAVE_NET_RT_IFLIST */
 #ifdef HAVE_PROC_NET_DEV
 extern int interface_list_proc(void);
 #endif /* HAVE_PROC_NET_DEV */

@@ -127,9 +127,8 @@ def _empty_table(router, cmd):
     """
     A check: router answers cmd with an empty table of its default instance.
     That reply is {} alone, which is also what vtysh_cmd(isjson=True) makes
-    of output that is no JSON and what a hidden default instance answers:
-    the raw reply must be JSON, and the default instance must be one bgpd
-    shows (show bgp vrfs leaves out a hidden one).
+    of output that is no JSON: the raw reply must be JSON, and the default
+    instance must be one bgpd shows.
     """
 
     def json_reply(command):

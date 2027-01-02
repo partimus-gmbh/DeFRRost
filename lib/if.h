@@ -320,9 +320,6 @@ struct interface {
 #ifdef HAVE_PROC_NET_DEV
 	struct if_stats stats;
 #endif /* HAVE_PROC_NET_DEV */
-#ifdef HAVE_NET_RT_IFLIST
-	struct if_data stats;
-#endif /* HAVE_NET_RT_IFLIST */
 
 	struct vrf *vrf;
 

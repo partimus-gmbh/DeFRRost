@@ -373,11 +373,7 @@ int mgmt_msg_connect(const char *path, size_t sendbuf, size_t recvbuf,
 	memset(&addr, 0, sizeof(struct sockaddr_un));
 	addr.sun_family = AF_UNIX;
 	strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
-#ifdef HAVE_STRUCT_SOCKADDR_UN_SUN_LEN
-	len = addr.sun_len = SUN_LEN(&addr);
-#else
 	len = sizeof(addr.sun_family) + strlen(addr.sun_path);
-#endif /* HAVE_STRUCT_SOCKADDR_UN_SUN_LEN */
 	ret = connect(sock, (struct sockaddr *)&addr, len);
 	if (ret < 0) {
 		MGMT_MSG_DBG(dbgtag, "failed to connect on %s: %s", path,

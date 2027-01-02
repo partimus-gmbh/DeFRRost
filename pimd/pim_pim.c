@@ -717,9 +717,6 @@ static int pim_msg_send_frame(pim_addr src, pim_addr dst, ifindex_t ifindex,
 
 	/* destination address */
 	dst_sin6.sin6_family = AF_INET6;
-#ifdef SIN6_LEN
-	dst_sin6.sin6_len = sizeof(struct sockaddr_in6);
-#endif /*SIN6_LEN*/
 	dst_sin6.sin6_addr = dst;
 	dst_sin6.sin6_scope_id = ifindex;
 

@@ -97,7 +97,7 @@ def show_json(router, cmd):
 def vpn_rds(router):
     """{RD: {prefix: paths}} of router's IPv4 VPN table; None where bgpd did
     not answer with the table of its default instance. A table without any
-    RD is the reply {} alone, which a hidden default instance answers as
+    RD is the reply {} alone, which an absent default instance answers as
     well: {} is an empty table only where `show bgp vrfs json` names the
     default instance."""
     out = show_json(router, "show bgp ipv4 vpn json")

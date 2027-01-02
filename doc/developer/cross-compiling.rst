@@ -181,37 +181,6 @@ libyang
 Ensure also that the version of ``libyang`` being installed corresponds to the
 version required by the targeted FRR version.
 
-gRPC
-""""
-
-This piece is requisite only if the ``--enable-grpc`` flag will be passed
-later on to FRR. One may get burned when compiling gRPC if the ``protoc``
-version on the build machine differs from the version of ``protoc`` being linked
-to during a gRPC build. The error messages from this defect look like:
-
-.. code-block:: shell
-
-   gens/src/proto/grpc/channelz/channelz.pb.h: In member function ‘void grpc::channelz::v1::ServerRef::set_name(const char*, size_t)’:
-   gens/src/proto/grpc/channelz/channelz.pb.h:9127:64: error: ‘EmptyDefault’ is not a member of ‘google::protobuf::internal::ArenaStringPtr’
-    9127 |   name_.Set(::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::EmptyDefault{}, ::std::string(
-
-This happens because protocol buffer code generation uses ``protoc`` to create
-classes with different getters and setters corresponding to the protobuf data
-defined by the source tree's ``.proto`` files. Clearly the cross-compiled
-``protoc`` cannot be used for this code generation because that binary is built
-for a different CPU.
-
-The solution is to install matching versions of native and cross-compiled
-protocol buffers; this way the native binary will generate code and the
-cross-compiled library will be linked to by gRPC and these versions will not
-disagree.
-
-----
-
-The ``-latomic`` linker flag may also be necessary here if using ``libstdc++``
-since GCC's C++11 implementation makes library calls in certain cases for
-``<atomic>`` so ``-latomic`` cannot be assumed.
-
 Cross-compiling FRR Itself
 --------------------------
 
@@ -246,8 +215,7 @@ the last thing to actually build is FRR itself:
       --enable-user=frr \
       --enable-group=frr \
       --enable-vty-group=frrvty \
-      --disable-doc \
-      --enable-grpc
+      --disable-doc
 
    # Send it
    make

@@ -1,0 +1,42 @@
+/* One function over a complexity of 15, one small one. */
+static int branchy(int a, int b)
+{
+	int n = 0;
+
+	if (a > 0)
+		n++;
+	if (a == 1 || b == 1)
+		n++;
+	if (a > 2)
+		n++;
+	if (a == 3 || b == 3)
+		n++;
+	if (a > 4)
+		n++;
+	if (a == 5 || b == 5)
+		n++;
+	if (a > 6)
+		n++;
+	if (a == 7 || b == 7)
+		n++;
+	if (a > 8)
+		n++;
+	if (a == 9 || b == 9)
+		n++;
+	if (a > 10)
+		n++;
+	if (a == 11 || b == 11)
+		n++;
+	if (a > 12)
+		n++;
+	if (a == 13 || b == 13)
+		n++;
+	if (a > 14)
+		n++;
+	return n;
+}
+
+static int small(int a)
+{
+	return a ? 1 : 0;
+}

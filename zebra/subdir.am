@@ -32,17 +32,12 @@ zebra_zebra_LDADD = lib/libfrr.la $(LIBCAP) $(LIBYANG_LIBS) $(UST_LIBS)
 zebra_zebra_SOURCES = \
 	zebra/connected.c \
 	zebra/debug.c \
-	zebra/if_ioctl.c \
 	zebra/if_netlink.c \
-	zebra/if_socket.c \
-	zebra/if_sysctl.c \
 	zebra/interface.c \
 	zebra/ioctl.c \
 	zebra/ipforward_proc.c \
-	zebra/ipforward_sysctl.c \
 	zebra/kernel_netlink.c \
 	zebra/netlink_reply.c \
-	zebra/kernel_socket.c \
 	zebra/label_manager.c \
 	zebra/main.c \
 	zebra/netconf_netlink.c \
@@ -50,15 +45,11 @@ zebra_zebra_SOURCES = \
 	zebra/router-id.c \
 	zebra/rt_netlink.c \
 	zebra/ge_netlink.c \
-	zebra/rt_socket.c \
 	zebra/rtadv.c \
 	zebra/rtread_netlink.c \
-	zebra/rtread_sysctl.c \
 	zebra/rule_netlink.c \
-	zebra/rule_socket.c \
 	zebra/table_manager.c \
 	zebra/tc_netlink.c \
-	zebra/tc_socket.c \
 	zebra/zapi_msg.c \
 	zebra/zebra_affinitymap.c \
 	zebra/zebra_dplane.c \
@@ -77,8 +68,6 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_evpn_neigh.c \
 	zebra/zebra_mpls.c \
 	zebra/zebra_mpls_netlink.c \
-	zebra/zebra_mpls_openbsd.c \
-	zebra/zebra_mpls_null.c \
 	zebra/zebra_mpls_vty.c \
 	zebra/zebra_srv6.c \
 	zebra/zebra_srv6_vty.c \
@@ -136,7 +125,6 @@ nobase_pkginclude_HEADERS += \
 	zebra/ioctl.h \
 	zebra/ipforward.h \
 	zebra/kernel_netlink.h \
-	zebra/kernel_socket.h \
 	zebra/label_manager.h \
 	zebra/netconf_netlink.h \
 	zebra/redistribute.h \
@@ -232,13 +220,11 @@ nodist_zebra_zebra_SOURCES = \
 	yang/frr-zebra.yang.c \
 	# end
 
-if LINUX
 module_LTLIBRARIES += zebra/dplane_fpm_nl.la
 
 zebra_dplane_fpm_nl_la_SOURCES = zebra/dplane_fpm_nl.c
 zebra_dplane_fpm_nl_la_LDFLAGS = $(MODULE_LDFLAGS)
 zebra_dplane_fpm_nl_la_LIBADD  =
-endif
 
 if NETLINK_DEBUG
 zebra_zebra_SOURCES += \

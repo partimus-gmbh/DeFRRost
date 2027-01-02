@@ -1705,7 +1705,6 @@ void static_zebra_init(void)
 	static_bfd_initialize(static_zclient, master);
 }
 
-/* static_zebra_stop used by tests/lib/test_grpc.cpp */
 void static_zebra_stop(void)
 {
 	static_nht_hash_clear();

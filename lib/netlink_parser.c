@@ -6,9 +6,6 @@
 
 #include "zebra.h"
 
-/* Only used with netlink, for now */
-#ifdef HAVE_NETLINK
-
 #include "lib/netlink_parser.h"
 #include "lib/zlog.h"
 
@@ -275,5 +272,3 @@ void netlink_parse_nlattr(struct nlattr **tb, int max, struct nlattr *nla,
 		nla = NLA_NEXT(nla, len);
 	}
 }
-
-#endif /* HAVE_NETLINK */

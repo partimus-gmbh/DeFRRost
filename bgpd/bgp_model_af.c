@@ -1012,7 +1012,7 @@ static const struct lyd_node *redistribute_entry(const struct af_at *at, int typ
 		return NULL;
 	for (i = 0; i < array_size(protocols); i++)
 		if (protocols[i].type[at->afi] == type)
-			return yang_dnode_getf(at->node, "redistribute[protocol='%s']",
+			return yang_dnode_getf(at->node, "redistribute[protocol=%pSX]",
 					       protocols[i].name);
 	return NULL;
 }

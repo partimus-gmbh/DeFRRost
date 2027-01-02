@@ -30,12 +30,7 @@
 #include <getopt.h>
 
 /* gettid */
-#ifdef HAVE_PTHREAD_NP_H
-#include <pthread_np.h>
-#endif
-#ifdef linux
 #include <sys/syscall.h>
-#endif
 
 #include "lib/seqlock.h"
 #include "lib/monotime.h"
@@ -1283,12 +1278,10 @@ static void sigusr1(int sig)
 
 static void thread_prio_down(void)
 {
-#ifdef linux
 	long tid = -1;
 
 	tid = syscall(__NR_gettid);
 	setpriority(PRIO_PROCESS, tid, 10);
-#endif
 }
 
 static void *thread_func(void *arg)

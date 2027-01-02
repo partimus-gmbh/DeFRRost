@@ -23,9 +23,7 @@
 
 #include <zebra.h>
 
-#ifdef GNU_LINUX
 #include <linux/rtnetlink.h>
-#endif
 #include "log.h"
 #include "vrf.h"
 
@@ -94,7 +92,6 @@ done:
 	route_table_iter_cleanup(&iter);
 	return ret;
 }
-#ifdef HAVE_NETLINK
 
 /*
  * zfpm_dt_benchmark_netlink_encode
@@ -124,8 +121,6 @@ int zfpm_dt_benchmark_netlink_encode(int argc, const char **argv)
 	}
 	return 0;
 }
-
-#endif /* HAVE_NETLINK */
 
 #ifdef HAVE_PROTOBUF
 

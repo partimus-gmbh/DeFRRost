@@ -1053,7 +1053,7 @@ static uint32_t bgp_tm_min, bgp_tm_max, bgp_tm_chunk_size;
 /*
  * The table manager's chunk is the process's, not an instance's. Flowspec
  * entries received before it are not installed (bgp_pbr.c): when it comes,
- * every instance that is not hidden gives its IPv4 and IPv6 flowspec
+ * every instance gives its IPv4 and IPv6 flowspec
  * tables to zebra again. No instance is kept for that: one deleted while
  * the chunk was awaited is no longer in the list.
  */
@@ -1063,8 +1063,6 @@ static void bgp_zebra_tm_chunk_announce(void)
 	struct bgp *bgp;
 
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
-		if (IS_BGP_INSTANCE_HIDDEN(bgp))
-			continue;
 		bgp_zebra_announce_table(bgp, AFI_IP, SAFI_FLOWSPEC);
 		bgp_zebra_announce_table(bgp, AFI_IP6, SAFI_FLOWSPEC);
 	}

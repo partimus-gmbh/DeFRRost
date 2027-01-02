@@ -2233,7 +2233,7 @@ static void families_release(const struct neighbor_want *want)
 
 static const char *dynamic_want_of(const struct lyd_node *inst, struct peer *peer,
 				   struct neighbor_want *want);
-static bool dynamic_live(const struct peer *peer);
+static bool dynamic_live(struct peer *peer);
 
 void bgp_model_neighbors_release(struct bgp *bgp, const struct lyd_node *inst)
 {
@@ -2431,6 +2431,7 @@ static void ranges_apply(struct bgp *bgp, const struct lyd_node *inst)
 	struct listnode *lnode, *nnode;
 	const char *group, *password;
 	struct prefix prefix;
+	char *copy;
 	int ret;
 
 	for (ALL_LIST_ELEMENTS(bgp->listen_ranges, lnode, nnode, range)) {
@@ -2438,9 +2439,9 @@ static void ranges_apply(struct bgp *bgp, const struct lyd_node *inst)
 		if (node && !strcmp(yang_dnode_get_string(node, "group"), range->group))
 			continue;
 		prefix = range->prefix;
-		group = XSTRDUP(MTYPE_BGP_MODEL_NEIGHBOR, range->group);
-		(void)bgp_listen_range_del(bgp, &prefix, group);
-		XFREE(MTYPE_BGP_MODEL_NEIGHBOR, group);
+		copy = XSTRDUP(MTYPE_BGP_MODEL_NEIGHBOR, range->group);
+		(void)bgp_listen_range_del(bgp, &prefix, copy);
+		XFREE(MTYPE_BGP_MODEL_NEIGHBOR, copy);
 	}
 
 	for (node = range_next(inst, NULL); node; node = range_next(inst, node)) {
@@ -2546,7 +2547,7 @@ static const char *dynamic_want_of(const struct lyd_node *inst, struct peer *pee
 }
 
 /* A dynamic neighbor of the apply: one bgpd runs and has not deleted. */
-static bool dynamic_live(const struct peer *peer)
+static bool dynamic_live(struct peer *peer)
 {
 	return peer_dynamic_neighbor(peer) && peer->connection->status != Deleted;
 }

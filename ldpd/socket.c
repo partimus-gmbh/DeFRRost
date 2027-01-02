@@ -28,9 +28,6 @@ ldp_create_socket(int af, enum socket_type type)
 	int			 fd, domain, proto;
 	union ldpd_addr		 addr;
 	union sockunion		 local_su;
-#ifdef __OpenBSD__
-	int			 opt;
-#endif
 
 	/* create socket */
 	switch (type) {
@@ -109,21 +106,10 @@ ldp_create_socket(int af, enum socket_type type)
 				close(fd);
 				return (-1);
 			}
-#ifndef MSG_MCAST
-#if defined(HAVE_IP_PKTINFO)
 			if (sock_set_ipv4_pktinfo(fd, 1) == -1) {
 				close(fd);
 				return (-1);
 			}
-#elif defined(HAVE_IP_RECVDSTADDR)
-			if (sock_set_ipv4_recvdstaddr(fd, 1) == -1) {
-				close(fd);
-				return (-1);
-			}
-#else
-#error "Unsupported socket API"
-#endif
-#endif /* MSG_MCAST */
 		}
 		if (type == LDP_SOCKET_SESSION) {
 			if (sock_set_ipv4_ucast_ttl(fd, 255) == -1) {
@@ -174,18 +160,6 @@ ldp_create_socket(int af, enum socket_type type)
 		if (listen(fd, LDP_BACKLOG) == -1)
 			log_warn("%s: error listening on socket", __func__);
 
-#ifdef __OpenBSD__
-		opt = 1;
-		if (setsockopt(fd, IPPROTO_TCP, TCP_MD5SIG, &opt, sizeof(opt)) == -1) {
-			if (errno == ENOPROTOOPT) {	/* system w/o md5sig */
-				log_warnx("md5sig not available, disabling");
-				sysdep.no_md5sig = 1;
-			} else {
-				close(fd);
-				return (-1);
-			}
-		}
-#endif
 		break;
 	}
 
@@ -242,49 +216,23 @@ int sock_set_reuseaddr(int fd, int enable)
 
 int sock_set_reuseport(int fd, int enable)
 {
-#ifdef GNU_LINUX
 	if (setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &enable, sizeof(int)) < 0) {
 		log_warn("%s: error setting SO_REUSEPORT", __func__);
 		return -1;
 	}
-#endif
 	return 0;
 }
 
 int
 sock_set_bindany(int fd, int enable)
 {
-#ifdef HAVE_SO_BINDANY
-	frr_with_privs(&ldpd_privs) {
-		if (setsockopt(fd, SOL_SOCKET, SO_BINDANY, &enable, sizeof(int)) < 0) {
-			log_warn("%s: error setting SO_BINDANY", __func__);
-			return (-1);
-		}
-	}
-	return (0);
-#elif defined(HAVE_IP_FREEBIND)
 	if (setsockopt(fd, IPPROTO_IP, IP_FREEBIND, &enable, sizeof(int)) < 0) {
 		log_warn("%s: error setting IP_FREEBIND", __func__);
 		return (-1);
 	}
 	return (0);
-#elif defined(IP_BINDANY)
-	frr_with_privs(&ldpd_privs) {
-		if (setsockopt(fd, IPPROTO_IP, IP_BINDANY, &enable, sizeof(int)) < 0) {
-			log_warn("%s: error setting IP_BINDANY", __func__);
-			return (-1);
-		}
-	}
-	return (0);
-#else
-	log_warnx(
-		"%s: missing SO_BINDANY, IP_FREEBIND and IP_BINDANY, unable to bind to a nonlocal IP address",
-		__func__);
-	return (-1);
-#endif /* HAVE_SO_BINDANY */
 }
 
-#ifndef __OpenBSD__
 /*
  * Set MD5 key for the socket, for the given peer address. If the password
  * is NULL or zero-length, the option will be disabled.
@@ -314,7 +262,6 @@ sock_set_md5sig(int fd, int af, union ldpd_addr *addr, const char *password)
 
 	return (ret);
 }
-#endif
 
 int
 sock_set_ipv4_tos(int fd, int tos)
@@ -361,8 +308,6 @@ sock_set_ipv4_mcast_ttl(int fd, uint8_t ttl)
 	return (0);
 }
 
-#ifndef MSG_MCAST
-#if defined(HAVE_IP_PKTINFO)
 int
 sock_set_ipv4_pktinfo(int fd, int enable)
 {
@@ -373,21 +318,6 @@ sock_set_ipv4_pktinfo(int fd, int enable)
 
 	return (0);
 }
-#elif defined(HAVE_IP_RECVDSTADDR)
-int
-sock_set_ipv4_recvdstaddr(int fd, int enable)
-{
-	if (setsockopt(fd, IPPROTO_IP, IP_RECVDSTADDR, &enable, sizeof(enable)) < 0) {
-		log_warn("%s: error setting IP_RECVDSTADDR", __func__);
-		return (-1);
-	}
-
-	return (0);
-}
-#else
-#error "Unsupported socket API"
-#endif
-#endif /* MSG_MCAST */
 
 int
 sock_set_ipv4_mcast(struct iface *iface)

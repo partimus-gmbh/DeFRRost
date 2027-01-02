@@ -4,13 +4,6 @@ Upstream-Contact: maintainers@frrouting.org, security@frrouting.org
 Source: https://www.frrouting.org/
 
 Files: *
-Comment: Note: GPL Versions of FRR binaries
-    If GRPC module is installed then please be aware that the
-    combination of the GRPC (licensed under Apache License) and 
-    FRR (Licensed under GPLv2+) will force the resulting grpc 
-    modules and related binaries to GPLv3
-    Impacted binary files: frr/libfrrgrpc_pb.* frr/modules/grpc.so
-    FRR built or used without GRPC is not impacted
 Copyright: 1996-2003 by the original Zebra authors:
     Kunihiro Ishiguro <kunihiro@zebra.org>
     Toshiaki Takada <takada@zebra.org>

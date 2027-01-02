@@ -12,9 +12,6 @@
 
 #include "queue.h"
 #include "openbsd-tree.h"
-#ifdef __OpenBSD__
-#include <net/pfkeyv2.h>
-#endif
 
 #include "ldpd.h"
 #include "lib/ldp_sync.h"
@@ -124,13 +121,7 @@ struct mapping_entry {
 	struct map			map;
 };
 
-struct ldpd_sysdep {
-	uint8_t		no_pfkey;
-	uint8_t		no_md5sig;
-};
-
 extern struct ldpd_conf		*leconf;
-extern struct ldpd_sysdep	 sysdep;
 extern struct nbr_id_head	 nbrs_by_id;
 extern struct nbr_addr_head	 nbrs_by_addr;
 extern struct nbr_pid_head	 nbrs_by_pid;
@@ -291,14 +282,6 @@ void pending_conn_del(struct pending_conn *pconn);
 struct pending_conn	*pending_conn_find(int, union ldpd_addr *);
 
 extern char *pkt_ptr; /* packet buffer */
-
-/* pfkey.c */
-#ifdef __OpenBSD__
-int pfkey_read(int sd, struct sadb_msg *h);
-int pfkey_establish(struct nbr *nbr, struct nbr_params *nbrp);
-int pfkey_remove(struct nbr *nbr);
-int	pfkey_init(void);
-#endif
 
 /* l2vpn.c */
 void ldpe_l2vpn_init(struct l2vpn *l2vpn);

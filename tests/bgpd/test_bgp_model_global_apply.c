@@ -35,6 +35,24 @@
 
 static int failed;
 
+/* tmpl with each %s in it replaced by value: the templates are data */
+static void fill(char *out, size_t size, const char *tmpl, const char *value)
+{
+	size_t len = 0;
+
+	for (; *tmpl && len + 1 < size; tmpl++) {
+		if (tmpl[0] == '%' && tmpl[1] == 's') {
+			len += strlcpy(out + len, value, size - len);
+			if (len >= size)
+				len = size - 1;
+			tmpl++;
+			continue;
+		}
+		out[len++] = *tmpl;
+	}
+	out[len] = '\0';
+}
+
 static void check(const char *name, bool ok)
 {
 	printf("%s: %s\n", name, ok ? "OK" : "failed");
@@ -215,11 +233,11 @@ static char mrt_dir[] = "/tmp/test_bgp_mrt_XXXXXX";
 static char mrt_json[1024];
 
 /* all-instances with mrt-dump body, every %s of body the directory of the case. */
-static const char *mrt_tree(const char *fmt, const char *more)
+static const char *mrt_tree(const char *tmpl, const char *more)
 {
 	char body[768];
 
-	snprintfrr(body, sizeof(body), fmt, mrt_dir, mrt_dir, mrt_dir);
+	fill(body, sizeof(body), tmpl, mrt_dir);
 	snprintfrr(mrt_json, sizeof(mrt_json),
 		   "{\"frr-bgp:bgp\":{\"all-instances\":{%s\"mrt-dump\":{%s}}}}", more, body);
 	return mrt_json;

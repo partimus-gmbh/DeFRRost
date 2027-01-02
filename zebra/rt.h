@@ -28,45 +28,8 @@ extern "C" {
 	((RKERNEL_ROUTE(type)) || (type) == ZEBRA_ROUTE_CONNECT ||             \
 	 (type) == ZEBRA_ROUTE_LOCAL)
 
-#ifndef HAVE_NETLINK
-/*
- * Update or delete a route, nexthop, LSP, pseudowire, or vxlan MAC from the
- * kernel, using info from a dataplane context.
- */
-extern enum zebra_dplane_result kernel_route_update(
-	struct zebra_dplane_ctx *ctx);
-
-extern enum zebra_dplane_result
-kernel_nexthop_update(struct zebra_dplane_ctx *ctx);
-
-extern enum zebra_dplane_result kernel_lsp_update(
-	struct zebra_dplane_ctx *ctx);
-
-enum zebra_dplane_result kernel_pw_update(struct zebra_dplane_ctx *ctx);
-
-enum zebra_dplane_result kernel_address_update_ctx(
-	struct zebra_dplane_ctx *ctx);
-
-enum zebra_dplane_result kernel_mac_update_ctx(struct zebra_dplane_ctx *ctx);
-
-enum zebra_dplane_result kernel_neigh_update_ctx(struct zebra_dplane_ctx *ctx);
-
-extern enum zebra_dplane_result
-kernel_pbr_rule_update(struct zebra_dplane_ctx *ctx);
-
-extern enum zebra_dplane_result
-kernel_intf_update(struct zebra_dplane_ctx *ctx);
-
-extern enum zebra_dplane_result
-kernel_intf_netconf_update(struct zebra_dplane_ctx *ctx);
-extern enum zebra_dplane_result kernel_tc_update(struct zebra_dplane_ctx *ctx);
-
-#endif /* !HAVE_NETLINK */
-
 extern int kernel_neigh_update(int cmd, int ifindex, void *addr, char *lla, int llalen,
 			       uint8_t family, bool permanent);
-extern int kernel_neigh_register(vrf_id_t vrf_id, struct zserv *client,
-				 bool reg);
 extern int kernel_interface_set_master(struct interface *master,
 				       struct interface *slave);
 

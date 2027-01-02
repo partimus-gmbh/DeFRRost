@@ -14,7 +14,7 @@
  * - the check of a whole tree counts what the callbacks refuse;
  * - the callbacks refuse a candidate with the texts they had;
  * - two entries that differ in a value only one of them has are no
- *   duplicates, and a list name that needs quoting is taken.
+ *   duplicates, and a list name with a quote is refused.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -301,15 +301,16 @@ static void build_quoted(struct nb_config *config)
 	put(config, QUOTED_ACL, 5, "host", "1.1.1.1");
 }
 
-/* entries that differ in a value only one of them has, a name that needs quoting */
+/* entries that differ in a value only one of them has, a name with a quote */
 static void distinct_cases(void)
 {
 	char errmsg[BUFSIZ];
 
 	check("callbacks: two entries that differ in a value one of them has are taken",
 	      validate_built(build_narrower, errmsg, sizeof(errmsg)) == NB_OK);
-	check("callbacks: an access-list whose name needs quoting is taken",
-	      validate_built(build_quoted, errmsg, sizeof(errmsg)) == NB_OK);
+	check("callbacks: an access-list whose name holds a quote is refused",
+	      validate_built(build_quoted, errmsg, sizeof(errmsg)) == NB_ERR_VALIDATION &&
+		      strstr(errmsg, "key name is O'Brien, a list key cannot hold a quote"));
 }
 
 int main(int argc, char **argv)

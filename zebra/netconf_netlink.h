@@ -8,8 +8,6 @@
 #ifndef __NETCONF_NETLINK_H__
 #define __NETCONF_NETLINK_H__
 
-#ifdef HAVE_NETLINK /* Netlink-only module */
-
 #include "zebra/zebra_ns.h"
 
 #ifdef __cplusplus
@@ -29,7 +27,5 @@ netlink_put_intf_netconfig(struct nl_batch *bth, struct zebra_dplane_ctx *ctx);
 #ifdef __cplusplus
 }
 #endif
-
-#endif	/* HAVE_NETLINK */
 
 #endif	/* NETCONF_NETLINK_H */

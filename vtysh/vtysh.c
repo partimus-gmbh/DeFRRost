@@ -4232,13 +4232,9 @@ static void execute_command(const char *command, char *argv[])
 /* Helper function to add don't fragment arguments based on platform */
 static int add_dontfragment_args(const char **args, int arg_count)
 {
-	/* BSD uses -D, Linux/others use -M do for DF bit */
-#if defined __OpenBSD__ || defined __FreeBSD__ || defined __NetBSD__
-	args[arg_count++] = "-D";
-#else
+	/* -M do sets the DF bit */
 	args[arg_count++] = "-M";
 	args[arg_count++] = "do";
-#endif
 	return arg_count;
 }
 
@@ -4442,11 +4438,7 @@ DEFUN(clear,
       "Clear the terminal\n")
 {
 	rl_clear_screen(0, 0);
-#ifdef __OpenBSD__
-	rl_refresh_line(0, 0);
-#else
 	rl_clear_visible_line();
-#endif
 	return CMD_SUCCESS;
 }
 
@@ -4719,11 +4711,7 @@ static int vtysh_connect(struct vtysh_client *vclient)
 	memset(&addr, 0, sizeof(addr));
 	addr.sun_family = AF_UNIX;
 	strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
-#ifdef HAVE_STRUCT_SOCKADDR_UN_SUN_LEN
-	len = addr.sun_len = SUN_LEN(&addr);
-#else
 	len = sizeof(addr.sun_family) + strlen(addr.sun_path);
-#endif /* HAVE_STRUCT_SOCKADDR_UN_SUN_LEN */
 
 	ret = connect(sock, (struct sockaddr *)&addr, len);
 	if (ret < 0) {

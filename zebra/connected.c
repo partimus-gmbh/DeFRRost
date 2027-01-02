@@ -275,11 +275,6 @@ void connected_up(struct interface *ifp, struct connected *ifc)
 		plocal.prefixlen = IPV4_MAX_BITLEN;
 		break;
 	case AFI_IP6:
-#ifndef GNU_LINUX
-		/* XXX: It is already done by rib_bogus_ipv6 within rib_add */
-		if (IN6_IS_ADDR_UNSPECIFIED(&p.u.prefix6))
-			return;
-#endif
 
 		if (IN6_IS_ADDR_LINKLOCAL(&plocal.u.prefix6))
 			install_local = false;

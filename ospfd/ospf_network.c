@@ -137,20 +137,8 @@ int ospf_if_ipmulticast(int fd, struct prefix *p, ifindex_t ifindex)
 	len = sizeof(val);
 	ret = setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, (void *)&val, len);
 	if (ret < 0)
-		flog_err(EC_LIB_SOCKET,
-			 "can't setsockopt IP_MULTICAST_TTL(1) for fd %d: %s",
-			 fd, safe_strerror(errno));
-#ifndef GNU_LINUX
-	/* For GNU LINUX ospf_write uses IP_PKTINFO, in_pktinfo to send
-	 * packet out of ifindex. Below would be used Non Linux system.
-	 */
-	ret = setsockopt_ipv4_multicast_if(fd, p->u.prefix4, ifindex);
-	if (ret < 0)
-		flog_err(EC_LIB_SOCKET,
-			 "can't setsockopt IP_MULTICAST_IF(fd %d, addr %pI4, ifindex %u): %s",
-			 fd, &p->u.prefix4, ifindex,
+		flog_err(EC_LIB_SOCKET, "can't setsockopt IP_MULTICAST_TTL(1) for fd %d: %s", fd,
 			 safe_strerror(errno));
-#endif
 
 	return ret;
 }
