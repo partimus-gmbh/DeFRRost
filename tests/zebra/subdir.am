@@ -155,6 +155,7 @@ tests_zebra_test_zebra_route_choice_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=zebra_dplane_init \
 	-Wl,--wrap=zebra_route_map_check \
 	-Wl,--wrap=nexthop_active_update \
+	-Wl,--wrap=zebra_nhg_way_may_be_back \
 	-Wl,--wrap=dplane_nexthop_add \
 	-Wl,--wrap=dplane_nexthop_delete \
 	-Wl,--wrap=dplane_intf_speed_get \
