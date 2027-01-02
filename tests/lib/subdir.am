@@ -885,6 +885,41 @@ tests_lib_test_policy_release_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_policy_release_SOURCES = tests/lib/test_policy_release.c
 EXTRA_DIST += tests/lib/test_policy_release.py
 
+check_PROGRAMS += tests/lib/test_policy_reach
+tests_lib_test_policy_reach_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_reach_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_reach_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_reach_SOURCES = tests/lib/test_policy_reach.c
+EXTRA_DIST += tests/lib/test_policy_reach.py
+
+check_PROGRAMS += tests/lib/test_policy_answers
+tests_lib_test_policy_answers_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_answers_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_answers_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_answers_SOURCES = tests/lib/test_policy_answers.c
+EXTRA_DIST += tests/lib/test_policy_answers.py
+
+check_PROGRAMS += tests/lib/test_policy_flow
+tests_lib_test_policy_flow_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_flow_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_flow_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_flow_SOURCES = tests/lib/test_policy_flow.c
+EXTRA_DIST += tests/lib/test_policy_flow.py
+
+check_PROGRAMS += tests/lib/test_policy_apply
+tests_lib_test_policy_apply_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_apply_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_apply_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_apply_SOURCES = tests/lib/test_policy_apply.c
+EXTRA_DIST += tests/lib/test_policy_apply.py
+
+check_PROGRAMS += tests/lib/test_policy_index
+tests_lib_test_policy_index_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_index_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_index_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_index_SOURCES = tests/lib/test_policy_index.c
+EXTRA_DIST += tests/lib/test_policy_index.py
+
 check_PROGRAMS += tests/lib/test_policy_prefix_set
 tests_lib_test_policy_prefix_set_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_prefix_set_CPPFLAGS = $(TESTS_CPPFLAGS)
