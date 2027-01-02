@@ -34,6 +34,7 @@
 #include "zebra/zebra_router_model.h"
 #include "zebra/zebra_bd_tenant.h"
 #include "zebra/zebra_services.h"
+#include "zebra/zebra_services_addr.h"
 #include "zebra/zebra_services_step.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -3013,6 +3014,22 @@ static struct connected *zsvc_if_addr_find(struct interface *ifp, const struct p
 	return NULL;
 }
 
+/*
+ * The address a on ifp with another length than len: the kernel keeps an IPv4
+ * address once for each length, and the device has it until the last one goes.
+ */
+static const struct connected *zsvc_if_addr_left(struct interface *ifp, const struct prefix *a,
+						 uint8_t len)
+{
+	struct connected *c;
+
+	frr_each (if_connected, ifp->connected, c)
+		if (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) && zsvc_addr_same(c->address, a) &&
+		    c->address->prefixlen != len)
+			return c;
+	return NULL;
+}
+
 /* A kernel key: the fields of key that kind uses. */
 static bool zsvc_kobj_is(const struct zsvc_kobj *o, const struct zsvc_kobj *key)
 {
@@ -3133,6 +3150,23 @@ static bool zsvc_kobj_confirmed(const struct zsvc_kobj *o)
 	return false;
 }
 
+/*
+ * The address of o on ifp that a delete is for. With two lengths it is the one that
+ * was seen last: the other can have gone already and its message not be here yet.
+ */
+static struct connected *zsvc_if_addr_seen(struct interface *ifp, const struct zsvc_kobj *o)
+{
+	struct connected *c;
+
+	if (!o->seen_len)
+		return zsvc_if_addr_find(ifp, &o->addr);
+	frr_each (if_connected, ifp->connected, c)
+		if (CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) && zsvc_addr_same(c->address, &o->addr) &&
+		    c->address->prefixlen == o->seen_len)
+			return c;
+	return NULL;
+}
+
 /* Send the operation for what o wants now. */
 static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 {
@@ -3183,7 +3217,7 @@ static void zsvc_kobj_send(struct zsvc_kobj *o, struct interface *ifp)
 		 * in: an IPv6 address goes without duplicate address detection,
 		 * so a takeover never waits for it and cannot fail it.
 		 */
-		c = o->op_want || o->late ? NULL : zsvc_if_addr_find(ifp, &o->addr);
+		c = o->op_want || o->late ? NULL : zsvc_if_addr_seen(ifp, o);
 		if (!c) {
 			p = o->addr;
 			if (!o->op_want && o->late)
@@ -3940,12 +3974,115 @@ static bool zsvc_e_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
 	return false;
 }
 
+/* Whether the set has the address, of whatever length p says */
+static bool zsvc_set_has_addr(const struct zsvc_anycast *set, const struct prefix *p)
+{
+	if (p->family == AF_INET) {
+		for (uint i = 0; i < darr_len(set->addr4); i++)
+			if (IPV4_ADDR_SAME(&set->addr4[i], &p->u.prefix4))
+				return true;
+		return false;
+	}
+	for (uint i = 0; i < darr_len(set->addr6); i++)
+		if (IPV6_ADDR_SAME(&set->addr6[i], &p->u.prefix6))
+			return true;
+	return set->has_ll && IPV6_ADDR_SAME(&set->ll, &p->u.prefix6);
+}
+
+/*
+ * Whether a set whose devices zebra does not hold has the address of o, and
+ * ifp is its device for it: the operator or an outside program decides the
+ * addresses there, and it counts on those that are there already. A set of
+ * another bridge domain has devices of its own, also with the same MAC.
+ */
+static bool zsvc_addr_let_go(const struct zsvc_kobj *o, const struct interface *ifp)
+{
+	bool v4 = o->addr.family == AF_INET;
+	struct zsvc_vpls *vpls;
+
+	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
+		struct interface *svi = zsvc_vpls_svi(vpls);
+
+		for (uint i = 0; svi && i < darr_len(vpls->anycasts); i++) {
+			const struct zsvc_anycast *set = &vpls->anycasts[i];
+
+			if (set->redundancy != ZSVC_VRRP && (v4 ? set->has4 : set->has6) &&
+			    zsvc_set_has_addr(set, &o->addr) &&
+			    zsvc_set_device(svi, vpls->svi_anycast == (int)i,
+					    v4 ? &set->mac4 : &set->mac6) == ifp)
+				return true;
+		}
+	}
+	return false;
+}
+
+/* What is known of the address of o on its device ifp (zebra_services_addr.h) */
+static struct zsvc_addr_on zsvc_addr_on(const struct zsvc_kobj *o, const struct interface *ifp)
+{
+	return (struct zsvc_addr_on){
+		.claimed = o->claimed,
+		.in = o->seen == ZSVC_K_IN,
+		.gone = o->seen == ZSVC_K_OUT,
+		.out = o->req.op != 0,
+		.add = o->op_want,
+		.late = o->late,
+		.other = zsvc_addr_let_go(o, ifp),
+	};
+}
+
+/*
+ * Whether an address on the device ifp is in the way of the same one on another
+ * device of the bridge domain (tenant, vpls), whose SVI is svi, 0 for none.
+ */
+static bool zsvc_dev_in_way(const struct interface *ifp, const char *tenant, const char *vpls,
+			    ifindex_t svi)
+{
+	const struct zebra_if *zif = ifp->info;
+	struct zsvc_addr_place place = {
+		.same_svi = svi && zif && IS_ZEBRA_IF_MACVLAN(ifp) && zif->link &&
+			    zif->link->ifindex == svi,
+		.decided = zsvc_owner_dev(ifp->ifindex) != ZSVC_DEV_NONE,
+	};
+	struct zsvc_delivery **i;
+	const struct zsvc_real *r;
+
+	darr_foreach_p (zsvc_deliveries, i)
+		if (strmatch((*i)->vpls, vpls) && strmatch((*i)->tenant, tenant))
+			darr_foreach_p ((*i)->retired, r)
+				place.left = place.left || r->dev == ifp->ifindex;
+	return zsvc_addr_same_place(&place);
+}
+
+/* Whether another device in the way of d's may have the address of o for zebra */
+static bool zsvc_addr_elsewhere(const struct zsvc_delivery *d, const struct zsvc_kobj *o)
+{
+	struct zsvc_kobj **i;
+
+	darr_foreach_p (zsvc_kobjs, i) {
+		const struct zsvc_kobj *other = *i;
+		struct zsvc_addr_on on;
+		struct interface *ifp;
+
+		if (other == o || other->kind != ZSVC_KA || !other->claimed ||
+		    !zsvc_addr_same(&other->addr, &o->addr))
+			continue;
+		ifp = zsvc_if_lookup(other->ifindex);
+		if (!ifp || !zsvc_dev_in_way(ifp, d->tenant, d->vpls, d->cur.svi))
+			continue;
+		on = zsvc_addr_on(other, ifp);
+		if (zsvc_addr_may_stay(&on))
+			return true;
+	}
+	return false;
+}
+
 /*
  * The set's addresses on a vrrp set's device, as zsvc_f_drive(). An
  * address the device has is confirmed in, with whatever length: the
  * operator's is adopted. One goes with the length it has, its peer
- * included. IPv6 comes in without duplicate address detection: the address
- * is this node's from the moment it serves. A device another realization
+ * included. One comes in once no other device of the bridge domain has it any
+ * more for zebra, IPv6 without duplicate address detection: the address is this
+ * node's from the moment it serves. A device another realization
  * decides (another set's, or an external-vrrp part's, whose addresses an
  * outside program moves) keeps its addresses as they are.
  */
@@ -3960,9 +4097,16 @@ static bool zsvc_a_drive(struct zsvc_delivery *d, struct zsvc_real *r, int want,
 	for (uint i = 0; i < darr_len(r->a); i++) {
 		struct zsvc_kobj key = { .kind = ZSVC_KA, .ifindex = r->dev, .addr = r->a[i].p };
 		struct zsvc_kobj *o = zsvc_kobj_get(&key);
+		enum zsvc_word word = want;
 
 		o->addr.prefixlen = r->a[i].p.prefixlen;
-		if (!zsvc_kobj_want(o, want))
+		/* one that is in already waits for nothing, and that is the usual case */
+		if (want == ZSVC_WORD_IN && o->seen != ZSVC_K_IN) {
+			const struct zsvc_addr_on on = zsvc_addr_on(o, zsvc_if_lookup(r->dev));
+
+			word = zsvc_addr_word(want, &on, zsvc_addr_elsewhere(d, o));
+		}
+		if (!zsvc_kobj_want(o, word) || word != (enum zsvc_word)want)
 			done = false;
 	}
 	return done;
@@ -4364,6 +4508,51 @@ static bool zsvc_vpls_has_mac(const struct zsvc_vpls *vpls, const struct ethaddr
 	return false;
 }
 
+/* Whether a vrrp set of the bridge domain has the address, of whatever length */
+static bool zsvc_vpls_vrrp_addr(const struct zsvc_vpls *vpls, const struct prefix *p)
+{
+	const struct zsvc_anycast *set;
+
+	darr_foreach_p (vpls->anycasts, set)
+		if (set->redundancy == ZSVC_VRRP && zsvc_set_has_addr(set, p))
+			return true;
+	return false;
+}
+
+/*
+ * An address of the bridge domain's vrrp sets on d's device that is for another
+ * one: from before a change of the MACs that zebra was not there for, or put there
+ * by somebody else. It is zebra's from now on, and as nobody asks for it here it
+ * goes with the pass (zsvc_kobj_release()).
+ */
+static void zsvc_delivery_stray_addrs(const struct zsvc_delivery *d, const struct zsvc_vpls *vpls)
+{
+	struct interface *ifp = d->cur.vrrp ? zsvc_if_lookup(d->cur.dev) : NULL;
+	struct connected *c;
+
+	if (!ifp)
+		return;
+	frr_each (if_connected, ifp->connected, c) {
+		struct zsvc_kobj key = { .kind = ZSVC_KA,
+					 .ifindex = ifp->ifindex,
+					 .addr = *c->address };
+		struct zsvc_addr_on on;
+		struct zsvc_kobj *o;
+		bool own = false;
+
+		if (!CHECK_FLAG(c->conf, ZEBRA_IFC_REAL) || !zsvc_vpls_vrrp_addr(vpls, c->address))
+			continue;
+		for (uint i = 0; i < darr_len(d->cur.a) && !own; i++)
+			own = zsvc_addr_same(&d->cur.a[i].p, c->address);
+		if (own)
+			continue;
+		o = zsvc_kobj_get(&key);
+		on = zsvc_addr_on(o, ifp);
+		if (zsvc_addr_is_stray(&on))
+			o->claimed = true;
+	}
+}
+
 /*
  * What the bridge domain's MACs want in this pass. A bridge domain without
  * binding retires its deliveries' realizations: they stop serving where
@@ -4412,8 +4601,10 @@ static void zsvc_delivery_eval(struct zsvc_vpls *vpls)
 		}
 	}
 	darr_foreach_p (zsvc_deliveries, i)
-		if (zsvc_delivery_of(*i, vpls) && (*i)->seen)
+		if (zsvc_delivery_of(*i, vpls) && (*i)->seen) {
 			zsvc_delivery_bind(*i, vpls);
+			zsvc_delivery_stray_addrs(*i, vpls);
+		}
 }
 
 /*
@@ -4712,78 +4903,6 @@ static bool zsvc_set_has_mac(const struct zsvc_anycast *set, const struct ethadd
 	return false;
 }
 
-/* Whether the set has the address, of whatever length p says */
-static bool zsvc_set_has_addr(const struct zsvc_anycast *set, const struct prefix *p)
-{
-	if (p->family == AF_INET) {
-		for (uint i = 0; i < darr_len(set->addr4); i++)
-			if (IPV4_ADDR_SAME(&set->addr4[i], &p->u.prefix4))
-				return true;
-		return false;
-	}
-	for (uint i = 0; i < darr_len(set->addr6); i++)
-		if (IPV6_ADDR_SAME(&set->addr6[i], &p->u.prefix6))
-			return true;
-	return set->has_ll && IPV6_ADDR_SAME(&set->ll, &p->u.prefix6);
-}
-
-/*
- * Whether a set whose devices zebra does not hold has the address of o, and
- * ifp is its device for it: the operator or an outside program decides the
- * addresses there, and it counts on those that are there already. A set of
- * another bridge domain has devices of its own, also with the same MAC.
- */
-static bool zsvc_addr_let_go(const struct zsvc_kobj *o, const struct interface *ifp)
-{
-	bool v4 = o->addr.family == AF_INET;
-	struct zsvc_vpls *vpls;
-
-	frr_each (zsvc_vplss, &zsvc_vplss, vpls) {
-		struct interface *svi = zsvc_vpls_svi(vpls);
-
-		for (uint i = 0; svi && i < darr_len(vpls->anycasts); i++) {
-			const struct zsvc_anycast *set = &vpls->anycasts[i];
-
-			if (set->redundancy != ZSVC_VRRP && (v4 ? set->has4 : set->has6) &&
-			    zsvc_set_has_addr(set, &o->addr) &&
-			    zsvc_set_device(svi, vpls->svi_anycast == (int)i,
-					    v4 ? &set->mac4 : &set->mac6) == ifp)
-				return true;
-		}
-	}
-	return false;
-}
-
-enum zsvc_release {
-	ZSVC_RELEASE_WAIT, /* for the answer to the request that is out */
-	ZSVC_RELEASE_TAKE, /* the address goes from the device */
-	ZSVC_RELEASE_DONE, /* it is not zebra's any more, whether it is there or not */
-};
-
-/*
- * The next step with an address of zebra's that no realization asks for, of
- * whichever change of its owner. other: another owner decides it
- * (zsvc_addr_let_go()). out: a request is out, add: for the address in.
- *
- * The address is zebra's until the kernel has answered. With no other owner it
- * goes then. Another owner keeps what was there when it took over. An add that
- * was out at that time is no part of that, so what it put there goes again
- * (*late). A delete that was out is not made up for: the kernel's message tells
- * the owner that the address has gone.
- */
-static enum zsvc_release zsvc_addr_release(bool other, bool out, bool add, enum zsvc_kstate seen,
-					   bool *late)
-{
-	if (out) {
-		*late = *late || (other && add);
-		return ZSVC_RELEASE_WAIT;
-	}
-	if (seen != ZSVC_K_OUT && (!other || *late))
-		return ZSVC_RELEASE_TAKE;
-	*late = false;
-	return ZSVC_RELEASE_DONE;
-}
-
 /* Whether zebra may still change the address p on ifp for a vrrp set that has it no more. */
 static bool zsvc_addr_unsettled(const struct interface *ifp, const struct prefix *p)
 {
@@ -4803,6 +4922,9 @@ static bool zsvc_addr_unsettled(const struct interface *ifp, const struct prefix
  */
 static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 {
+	struct zsvc_addr_on on;
+	enum zsvc_release next;
+
 	switch (o->kind) {
 	case ZSVC_KF:
 		if (!o->claimed)
@@ -4816,8 +4938,10 @@ static bool zsvc_kobj_release(struct zsvc_kobj *o, struct interface *ifp)
 	case ZSVC_KA:
 		if (!o->claimed)
 			return o->seen_len;
-		switch (zsvc_addr_release(zsvc_addr_let_go(o, ifp), o->req.op, o->op_want, o->seen,
-					  &o->late)) {
+		on = zsvc_addr_on(o, ifp);
+		next = zsvc_addr_release(&on);
+		o->late = on.late;
+		switch (next) {
 		case ZSVC_RELEASE_WAIT:
 			return true;
 		case ZSVC_RELEASE_TAKE:
@@ -5271,6 +5395,18 @@ void zebra_services_addr_result(struct zebra_dplane_ctx *ctx)
 		else
 			o->seen_flags = o->addr.family == AF_INET6 ? ZEBRA_IFA_TENTATIVE : 0;
 	}
+	/* the delete was of the address with one length */
+	if (!install && verdict == ZREQ_DONE) {
+		struct interface *ifp = zsvc_if_lookup(o->ifindex);
+		const struct connected *left = ifp ? zsvc_if_addr_left(ifp, &o->addr, o->op_len)
+						   : NULL;
+
+		if (left) {
+			o->seen = ZSVC_K_IN;
+			o->seen_len = left->address->prefixlen;
+			o->seen_flags = left->flags & ZSVC_ADDR_FLAGS;
+		}
+	}
 }
 
 void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, bool present,
@@ -5278,9 +5414,20 @@ void zebra_services_addr_seen(struct interface *ifp, const struct prefix *p, boo
 {
 	struct zsvc_kobj key = { .kind = ZSVC_KA, .ifindex = ifp->ifindex, .addr = *p };
 	struct zsvc_kobj *o = zsvc_kobj_find(&key);
+	const struct connected *left = present ? NULL : zsvc_if_addr_left(ifp, p, p->prefixlen);
 
-	if (!o)
+	if (!o) {
+		/* one that is on the wrong device of a vrrp set goes with the pass */
+		if (present && IS_ZEBRA_IF_MACVLAN(ifp) &&
+		    zsvc_owner_dev(ifp->ifindex) == ZSVC_DEV_VRRP)
+			zsvc_irb_devices_schedule();
 		return;
+	}
+	if (left) {
+		p = left->address;
+		present = true;
+		flags = left->flags;
+	}
 	/*
 	 * An add outstanding is contradicted by the address with other flags
 	 * than the add gives it, also when the address is there: the result
@@ -6594,20 +6741,34 @@ static struct yang_data *zsvc_ra_pending_withdrawals_get_elem(struct nb_cb_get_e
 }
 
 /*
- * An address of a vrrp set on a macvlan of the SVI that has not the set's
- * MAC for it, described into buf. The device of a former MAC keeps the
- * addresses it had while the node served, and the node answers for them
- * there whoever is master. So does a device that had both families once the
- * families have a MAC each, while the node is master: hosts get either MAC.
- * zebra changes no address a device holds for no set any more.
+ * An address of a vrrp set that is on another device than the one with the set's
+ * MAC for it, described into buf: this node answers for it there, whoever is
+ * master. zebra takes it off a device of the bridge domain's vrrp sets, and off one
+ * that it put it on, so of those only what the kernel refuses is told. On any other
+ * macvlan of the SVI it stays: whose it is zebra does not know.
  */
 static bool zsvc_vrrp_foreign_addr(const struct zsvc_vpls *vpls, const struct zsvc_anycast *set,
 				   char *buf, size_t len)
 {
 	const struct interface *svi = zsvc_vpls_svi(vpls);
 	const struct zsvc_macvlan *m;
+	struct zsvc_kobj **op;
 
-	if (!svi || set->redundancy != ZSVC_VRRP)
+	if (set->redundancy != ZSVC_VRRP)
+		return false;
+	darr_foreach_p (zsvc_kobjs, op) {
+		const struct zsvc_kobj *o = *op;
+		const struct interface *ifp = zsvc_if_lookup(o->ifindex);
+
+		if (o->kind != ZSVC_KA || !o->claimed || !o->error || o->error_want || !ifp ||
+		    !zsvc_set_has_addr(set, &o->addr) ||
+		    !zsvc_dev_in_way(ifp, zsvc_vpls_tenant(vpls), vpls->name,
+				     svi ? svi->ifindex : 0))
+			continue;
+		zsvc_kobj_refusal(o, buf, len);
+		return true;
+	}
+	if (!svi)
 		return false;
 	darr_foreach_p (zsvc_macvlans, m) {
 		struct interface *dev;
@@ -6618,7 +6779,7 @@ static bool zsvc_vrrp_foreign_addr(const struct zsvc_vpls *vpls, const struct zs
 		if (m->link_ifindex != svi->ifindex)
 			continue;
 		dev = zsvc_if_lookup(m->ifindex);
-		if (!dev)
+		if (!dev || zsvc_owner_dev(m->ifindex) == ZSVC_DEV_VRRP)
 			continue;
 		for (uint i = 0; v4 && i < darr_len(set->addr4) && ipaddr_is_zero(&addr); i++)
 			if (zsvc_if_has_addr(dev, AF_INET, &set->addr4[i], 0, false)) {
@@ -6637,15 +6798,9 @@ static bool zsvc_vrrp_foreign_addr(const struct zsvc_vpls *vpls, const struct zs
 		}
 		if (ipaddr_is_zero(&addr))
 			continue;
-		if (zsvc_set_has_mac(set, &m->mac))
-			snprintfrr(buf, len,
-				   "%s (%pEA) has the set's address %pIA, which is for %pEA: remove the address",
-				   dev->name, &m->mac, &addr,
-				   IS_IPADDR_V4(&addr) ? &set->mac4 : &set->mac6);
-		else
-			snprintfrr(buf, len,
-				   "%s (%pEA) has the set's address %pIA and is not a device of the set: remove it",
-				   dev->name, &m->mac, &addr);
+		snprintfrr(buf, len,
+			   "%s (%pEA) has the set's address %pIA and is not a device of the set: remove it",
+			   dev->name, &m->mac, &addr);
 		return true;
 	}
 	return false;
