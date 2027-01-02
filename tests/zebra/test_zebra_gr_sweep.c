@@ -1,0 +1,843 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Which routes and restored MACs zebra's sweeps take after a restart, of a
+ * client or of zebra itself, through the production code: the sessions end,
+ * come back and complete in every order within one second, which no daemon
+ * can be made to do on purpose.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <linux/rtnetlink.h>
+
+#include "lib/frrevent.h"
+#include "lib/monotime.h"
+#include "lib/privs.h"
+#include "lib/srcdest_table.h"
+#include "lib/stream.h"
+#include "lib/workqueue.h"
+
+#include "zebra/rib.h"
+#include "zebra/zebra_dplane.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_mac.h"
+#include "zebra/zebra_mpls.h"
+#include "zebra/zebra_nhg.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zserv.h"
+
+/* what zebra/main.c has for the rest of zebra */
+struct zebra_privs_t zserv_privs;
+uint32_t rt_table_main_id = RT_TABLE_MAIN;
+uint32_t rcvbufsize = 128 * 1024;
+
+void zebra_main_router_started(void)
+{
+}
+
+void zebra_finalize(struct event *event)
+{
+	_exit(1);
+}
+
+__typeof__(dplane_route_delete) __wrap_dplane_route_delete;
+
+/* the deletes of routes zebra asked the kernel for */
+static unsigned int kernel_deletes;
+
+enum zebra_dplane_result __wrap_dplane_route_delete(struct route_node *rn, struct route_entry *re)
+{
+	kernel_deletes++;
+	return ZEBRA_DPLANE_REQUEST_SUCCESS;
+}
+
+static int failed;
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok)
+		failed = 1;
+}
+
+/* the session objects of the test, never freed */
+static struct zserv sessions[64];
+static unsigned int nsessions;
+
+/* a client says it has graceful restart in the default VRF */
+static void gr_capable(struct zserv *client)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, ZEBRA_CLIENT_GR_CAPABILITIES);
+	stream_putl(s, 120); /* the stale removal time */
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+}
+
+/* client is a session after its hello, which takes over a restart of its client */
+static void says_hello(struct zserv *client, uint8_t proto, unsigned short instance)
+{
+	memset(client, 0, sizeof(*client));
+	client->stale_up_to = RIB_CUT_NONE;
+	client->proto = proto;
+	client->instance = instance;
+	client->sock = -1;
+	/* zebra never frees it: the delete of an unreleased one waits */
+	client->ended = true;
+	TAILQ_INIT(&client->gr_info_queue);
+	zserv_client_list_add_tail(&zrouter.client_list, client);
+	zserv_client_identified(client);
+	zebra_gr_client_reconnect(client);
+	gr_capable(client);
+}
+
+static struct zserv *session(uint8_t proto, unsigned short instance)
+{
+	struct zserv *client;
+
+	assert(nsessions < array_size(sessions));
+	client = &sessions[nsessions++];
+	says_hello(client, proto, instance);
+	return client;
+}
+
+/* the second in which everything happens but where a case says otherwise */
+#define NOW 5
+
+/* the session ends now, with graceful restart */
+static void session_ends(struct zserv *client)
+{
+	zserv_client_list_del(&zrouter.client_list, client);
+	zebra_gr_client_disconnect(client);
+	client->restart_time = NOW;
+}
+
+static bool given_up;
+
+static void give_up(struct event *event)
+{
+	given_up = true;
+}
+
+/* run zebra's events up to and including the first one of func, for 2 s at most */
+static void run_events_to(const char *func)
+{
+	struct event *t_give_up = NULL;
+	struct event ev;
+	bool done = false;
+
+	given_up = false;
+	event_add_timer(zrouter.master, give_up, NULL, 2, &t_give_up);
+	while (!done && !given_up && event_fetch(zrouter.master, &ev)) {
+		done = !strcmp(ev.xref->funcname, func);
+		event_call(&ev);
+	}
+	event_cancel(&t_give_up);
+}
+
+/* the client sent all its IPv4 routes: zebra sweeps the others */
+static void routes_complete(struct zserv *client)
+{
+	struct stream *s = stream_new(64);
+
+	stream_putl(s, ZEBRA_CLIENT_ROUTE_UPDATE_COMPLETE);
+	stream_putl(s, AFI_IP);
+	stream_putl(s, SAFI_UNICAST);
+	stream_putl(s, VRF_DEFAULT);
+	zread_client_capabilities(client, NULL, s, NULL);
+	stream_free(s);
+	run_events_to("zebra_gr_delete_stale_route_table_afi");
+}
+
+/* the stale time of a client's restart is over */
+static void stale_time_over(struct zserv *client)
+{
+	struct client_gr_info *info = TAILQ_FIRST(&client->gr_info_queue);
+	void (*expiry)(struct event *e) = info->t_stale_removal->func;
+
+	event_cancel(&info->t_stale_removal);
+	event_execute(zrouter.master, expiry, info, 0, NULL);
+	run_events_to("zebra_gr_delete_stale_info_client");
+}
+
+static struct zebra_vrf zvrf_default;
+/* the nexthops of every route of the test: none, never freed */
+static struct nhg_hash_entry no_nexthops = { .id = 1, .refcnt = 1000000000 };
+
+static struct route_table *table(void)
+{
+	return zvrf_default.table[AFI_IP][SAFI_UNICAST];
+}
+
+static struct prefix prefix_of(uint8_t n)
+{
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+
+	p.u.prefix4.s_addr = htonl(0xc6336400 | n); /* 198.51.100.n */
+	return p;
+}
+
+/* a route entry as zebra makes it for a message of a client's session or of the kernel */
+static struct route_entry *entry(uint8_t proto, uint16_t instance, uint32_t flags, uint32_t from)
+{
+	struct route_entry *re = zebra_rib_route_entry_new(VRF_DEFAULT, proto, instance, flags, 0,
+							   RT_TABLE_MAIN, 0, 0, 0, 0);
+
+	re->nhe = &no_nexthops;
+	re->nhe_id = no_nexthops.id;
+	re->session = from;
+	return re;
+}
+
+/* the entry is the route n of the table, in the place of the one before it */
+static void link_entry(uint8_t n, struct route_entry *re)
+{
+	struct prefix p = prefix_of(n);
+	struct route_node *rn = srcdest_rnode_get(table(), &p, NULL);
+	rib_dest_t *dest = rib_dest_from_rnode(rn);
+	struct route_entry *old;
+
+	if (!dest)
+		dest = zebra_rib_create_dest(rn);
+	while ((old = re_list_pop(&dest->routes)))
+		zebra_rib_route_entry_free(old);
+	re_list_add_head(&dest->routes, re);
+}
+
+/* the client sends the route n */
+static void sends(struct zserv *client, uint8_t n)
+{
+	struct route_entry *re = entry(client->proto, client->instance, 0, client->generation);
+
+	re->uptime = NOW;
+	link_entry(n, re);
+}
+
+/*
+ * The kernel names the route n, which an earlier zebra installed for proto:
+ * in the read zebra starts with, or later. The table gets a copy, zebra's
+ * queue of routes is emptied unprocessed.
+ */
+static void kernel_names(uint8_t proto, uint8_t n, bool startup, time_t at)
+{
+	struct route_entry *re = entry(proto, 0, ZEBRA_FLAG_SELFROUTE, RIB_SESSION_KERNEL);
+	struct route_entry *copy = entry(proto, 0, ZEBRA_FLAG_SELFROUTE, RIB_SESSION_KERNEL);
+	struct prefix p = prefix_of(n);
+
+	rib_add_multipath_nhe(AFI_IP, SAFI_UNICAST, &p, NULL, re, NULL, startup, false);
+	re->uptime = at;
+	*copy = *re;
+	link_entry(n, copy);
+	meta_queue_free(zrouter.mq, &zvrf_default);
+}
+
+static bool present(uint8_t n)
+{
+	struct prefix p = prefix_of(n);
+	struct route_node *rn = srcdest_rnode_lookup(table(), &p, NULL);
+	struct route_entry *re;
+	bool found = false;
+
+	if (!rn)
+		return false;
+	RNODE_FOREACH_RE (rn, re)
+		found = found || !CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED);
+	route_unlock_node(rn);
+	return found;
+}
+
+/* the client's next session sends one of its two routes again */
+static void next_session(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 1), *new;
+
+	sends(old, 1);
+	sends(old, 2);
+	session_ends(old);
+	new = session(ZEBRA_ROUTE_BGP, 1);
+	sends(new, 1);
+	routes_complete(new);
+	check("a route sent in the second of the session's end and not again goes", !present(2));
+	check("a route the next session sent in the second of the end stays", present(1));
+}
+
+static void no_next_session(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_BGP, 2);
+
+	sends(old, 3);
+	session_ends(old);
+	stale_time_over(old);
+	check("a client that does not come back loses the route of its last second", !present(3));
+}
+
+/* the next session ends too before anything was swept */
+static void second_end(void)
+{
+	struct zserv *first = session(ZEBRA_ROUTE_BGP, 3), *second, *third;
+
+	sends(first, 4);
+	sends(first, 5);
+	session_ends(first);
+	second = session(ZEBRA_ROUTE_BGP, 3);
+	sends(second, 4);
+	session_ends(second);
+	stale_time_over(second);
+	check("a second end before the first sweep: the routes of both sessions go",
+	      !present(4) && !present(5));
+
+	first = session(ZEBRA_ROUTE_BGP, 4);
+	sends(first, 6);
+	sends(first, 7);
+	session_ends(first);
+	second = session(ZEBRA_ROUTE_BGP, 4);
+	sends(second, 6);
+	session_ends(second);
+	third = session(ZEBRA_ROUTE_BGP, 4);
+	sends(third, 7);
+	routes_complete(third);
+	check("a second end before the first sweep: what only the second session sent goes",
+	      !present(6));
+	check("a second end before the first sweep: what the third session sent stays", present(7));
+}
+
+/* two instances of one daemon end one after the other */
+static void two_instances(void)
+{
+	struct zserv *one = session(ZEBRA_ROUTE_OSPF, 1);
+	struct zserv *two = session(ZEBRA_ROUTE_OSPF, 2);
+
+	sends(one, 8);
+	sends(two, 9);
+	session_ends(one);
+	sends(two, 10);
+	one = session(ZEBRA_ROUTE_OSPF, 1);
+	routes_complete(one);
+	check("an instance's restart sweeps its own routes", !present(8));
+	check("an instance's restart keeps the routes of another one", present(9) && present(10));
+
+	session_ends(two);
+	two = session(ZEBRA_ROUTE_OSPF, 2);
+	sends(two, 9);
+	routes_complete(two);
+	check("the other instance's restart goes by its own end", present(9) && !present(10));
+}
+
+static void large_instance(void)
+{
+	struct zserv *old = session(ZEBRA_ROUTE_OSPF, 300);
+
+	sends(old, 11);
+	session_ends(old);
+	old = session(ZEBRA_ROUTE_OSPF, 300);
+	routes_complete(old);
+	check("the restart of an instance above 255 sweeps its routes", !present(11));
+
+	/* one without graceful restart loses its routes with its session, not instance 45's */
+	link_entry(17, entry(ZEBRA_ROUTE_OSPF, 301, 0, RIB_SESSION_ZEBRA));
+	link_entry(18, entry(ZEBRA_ROUTE_OSPF, 45, 0, RIB_SESSION_ZEBRA));
+	rib_score_proto_table(ZEBRA_ROUTE_OSPF, 301, table());
+	check("the end of an instance above 255 takes its routes", !present(17));
+	check("the end of an instance above 255 keeps those of another one", present(18));
+}
+
+/* zebra itself restarted gracefully, and bgpd came back to it */
+static void zebra_restarted(void)
+{
+	struct zserv *bgp;
+
+	zrouter.gr_stale_cleanup_time_recorded = false;
+	kernel_names(ZEBRA_ROUTE_BGP, 12, true, NOW);
+	kernel_names(ZEBRA_ROUTE_BGP, 13, true, NOW);
+	bgp = session(ZEBRA_ROUTE_BGP, 0);
+	bgp->restart_time = NOW;
+	sends(bgp, 12);
+	routes_complete(bgp);
+	check("a route read at zebra's start and not sent goes when its client is complete",
+	      !present(13));
+	check("a route read at zebra's start and sent again stays", present(12));
+}
+
+/* the routes zebra has from the kernel alone, and those it made itself */
+static void start_of_zebra(void)
+{
+	struct route_entry *own = entry(ZEBRA_ROUTE_TABLE, 0, ZEBRA_FLAG_SELFROUTE,
+					RIB_SESSION_ZEBRA);
+
+	zrouter.startup_time = NOW;
+	kernel_names(ZEBRA_ROUTE_STATIC, 14, true, NOW);
+	kernel_names(ZEBRA_ROUTE_STATIC, 15, false, NOW + 1);
+	link_entry(16, own);
+	rib_sweep_table(table());
+	check("the start of zebra sweeps a route it read then", !present(14));
+	check("the start of zebra sweeps a route only the kernel named later", !present(15));
+	check("the start of zebra keeps a route zebra made", present(16));
+}
+
+static struct route_entry *first_entry(uint8_t n)
+{
+	struct prefix p = prefix_of(n);
+	struct route_node *rn = srcdest_rnode_get(table(), &p, NULL);
+	struct route_entry *re;
+
+	RNODE_FOREACH_RE (rn, re)
+		if (!CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED))
+			break;
+	route_unlock_node(rn);
+	return re;
+}
+
+/*
+ * The kernel names the route n again, through zebra's queue of routes: with
+ * ASIC offload zebra takes that word on a route it installed.
+ */
+static void kernel_names_again(uint8_t proto, uint8_t n)
+{
+	struct route_entry *re = entry(proto, 0, ZEBRA_FLAG_SELFROUTE, RIB_SESSION_KERNEL);
+	struct prefix p = prefix_of(n);
+
+	rib_add_multipath_nhe(AFI_IP, SAFI_UNICAST, &p, NULL, re, NULL, false, true);
+	run_events_to("work_queue_run");
+	/* zebra lets go of a group without a nexthop when it processes the route */
+	first_entry(n)->nhe = &no_nexthops;
+	first_entry(n)->nhe_id = no_nexthops.id;
+	meta_queue_free(zrouter.mq, &zvrf_default);
+}
+
+static void kernel_names_a_route_again(void)
+{
+	struct zserv *old, *new;
+
+	zrouter.nhgs_id = hash_create(zebra_nhg_id_key, zebra_nhg_hash_id_equal, "test");
+	(void)hash_get(zrouter.nhgs_id, &no_nexthops, hash_alloc_intern);
+	zrouter.zav.asic_offloaded = true;
+	kernel_names(ZEBRA_ROUTE_SHARP, 20, true, NOW);
+	new = session(ZEBRA_ROUTE_SHARP, 0);
+	sends(new, 21);
+	kernel_names_again(ZEBRA_ROUTE_SHARP, 20);
+	kernel_names_again(ZEBRA_ROUTE_SHARP, 21);
+	check("the kernel's word on a route takes the place of its entry",
+	      first_entry(21) && CHECK_FLAG(first_entry(21)->flags, ZEBRA_FLAG_SELFROUTE));
+	rib_sweep_table(table());
+	check("a route the kernel names again and nobody sent goes", !present(20));
+	check("a route the kernel names again stays its session's", present(21));
+
+	old = new;
+	session_ends(old);
+	kernel_names_again(ZEBRA_ROUTE_SHARP, 21);
+	new = session(ZEBRA_ROUTE_SHARP, 0);
+	routes_complete(new);
+	check("a route the kernel names after its session's end is not sent again", !present(21));
+	zrouter.zav.asic_offloaded = false;
+}
+
+/*
+ * The sweep of a route zebra read at its start, with another entry of its own
+ * for the prefix: fib is the entry in the kernel, with status.
+ */
+static bool sweep_beside(uint8_t proto, uint16_t instance, uint32_t status, bool in_fib,
+			 unsigned int deletes)
+{
+	struct route_entry *restored = entry(ZEBRA_ROUTE_OSPF, 0, ZEBRA_FLAG_SELFROUTE,
+					     RIB_SESSION_KERNEL);
+	struct route_entry *other = entry(proto, instance, 0, 1);
+	struct prefix p = prefix_of(22);
+	struct route_node *rn = srcdest_rnode_get(table(), &p, NULL);
+	rib_dest_t *dest;
+	bool ok;
+
+	link_entry(22, restored);
+	dest = rib_dest_from_rnode(rn);
+	re_list_add_tail(&dest->routes, other);
+	SET_FLAG(other->status, status);
+	dest->selected_fib = in_fib ? other : restored;
+	kernel_deletes = 0;
+	rib_sweep_table(table());
+	ok = CHECK_FLAG(restored->status, ROUTE_ENTRY_REMOVED) &&
+	     !CHECK_FLAG(other->status, ROUTE_ENTRY_REMOVED) && kernel_deletes == deletes;
+	dest->selected_fib = NULL;
+	meta_queue_free(zrouter.mq, &zvrf_default);
+	route_unlock_node(rn);
+	return ok;
+}
+
+static void sweep_beside_a_replay(void)
+{
+	static const uint16_t instances[] = { 0, 45, 255, 256, 301 };
+	bool installed = true, queued = true, waits = true, failed_one = true;
+
+	for (size_t i = 0; i < array_size(instances); i++) {
+		installed = installed && sweep_beside(ZEBRA_ROUTE_OSPF, instances[i],
+						      ROUTE_ENTRY_INSTALLED, true, 0);
+		queued = queued &&
+			 sweep_beside(ZEBRA_ROUTE_OSPF, instances[i], ROUTE_ENTRY_QUEUED, true, 0);
+		waits = waits && sweep_beside(ZEBRA_ROUTE_OSPF, instances[i], ROUTE_ENTRY_CHANGED,
+					      false, 1);
+		failed_one = failed_one && sweep_beside(ZEBRA_ROUTE_OSPF, instances[i],
+							ROUTE_ENTRY_FAILED, true, 1);
+	}
+	check("the start of zebra leaves the kernel the route a client sent again", installed);
+	check("the start of zebra leaves the kernel the route it is about to get", queued);
+	check("the start of zebra deletes its old route below one that waits", waits);
+	check("the start of zebra deletes its old route below one the kernel refused", failed_one);
+	check("the start of zebra deletes its old route beside one of another protocol",
+	      sweep_beside(ZEBRA_ROUTE_STATIC, 0, ROUTE_ENTRY_INSTALLED, true, 1));
+}
+
+/* a remote MAC zebra read back from the kernel, and one bgpd sent */
+static void restored_mac(void)
+{
+	struct ethaddr restored = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x10 } };
+	struct ethaddr sent = { .octet = { 0x00, 0x00, 0x5e, 0x00, 0x53, 0x11 } };
+	struct ipaddr vtep = { .ipa_type = IPADDR_V4 };
+	struct interface vxlan = { .name = "vxlan1" };
+	struct zebra_evpn *zevpn = zebra_evpn_add(4444);
+	const struct zevpn_binding *unbound = zevpn->binding;
+	struct zevpn_binding bound = *unbound;
+	time_t before = monotime(NULL);
+	struct zebra_mac *mac;
+
+	vtep.ipaddr_v4.s_addr = htonl(0xc0000204);
+	bound.vxlan_if = &vxlan;
+	zevpn->binding = &bound;
+	zebra_vxlan_stale_remote_mac_add(&vxlan, &restored, vtep, false, 4444);
+	zevpn->binding = unbound;
+	mac = zebra_evpn_mac_add(zevpn, &sent);
+	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
+
+	check("a remote MAC read back from the kernel is there",
+	      zebra_evpn_mac_lookup(zevpn, &restored) != NULL);
+	zebra_evpn_stale_entries_cleanup(before);
+	check("a remote MAC read back from the kernel and not sent goes",
+	      !zebra_evpn_mac_lookup(zevpn, &restored));
+	check("a remote MAC sent after the start stays",
+	      zebra_evpn_mac_lookup(zevpn, &sent) == mac);
+}
+
+/*
+ * Two sessions of one client, A and B, in every order: B may say hello before
+ * the end of A is seen. Each sends the route both have, A one of its own too.
+ * Not reached: a session that ends while the one before or after it is kept
+ * stale beside it, zebra_gr_client_disconnect() asserts there is none.
+ */
+enum order_event {
+	A_SENDS_BOTH,
+	A_SENDS_OWN,
+	A_ENDS,
+	A_COMPLETE,
+	B_HELLO,
+	B_SENDS_BOTH,
+	B_ENDS,
+	B_COMPLETE,
+	TIME_OVER,
+	NORDER_EVENTS,
+};
+
+#define ROUTE_BOTH  30
+#define ROUTE_OWN   31
+#define ROUTE_OTHER 32
+#define MAX_ORDER   16
+
+static struct zserv order_a, order_b, order_other;
+
+struct order {
+	unsigned int done[NORDER_EVENTS];
+	/* the sessions listed */
+	bool a, b;
+	/* the last session that sent the route, NULL for none */
+	struct zserv *both, *own;
+	/* a sweep must have taken what the session sent */
+	bool a_over, b_over;
+	/* A ended before B's hello */
+	bool b_took_over;
+};
+
+static struct client_gr_info *order_timer(void)
+{
+	struct client_gr_info *info = TAILQ_FIRST(&order_a.gr_info_queue);
+
+	if (info && info->t_stale_removal)
+		return info;
+	info = TAILQ_FIRST(&order_b.gr_info_queue);
+	return info && info->t_stale_removal ? info : NULL;
+}
+
+static bool order_event_possible(const struct order *o, enum order_event ev)
+{
+	bool stale = zserv_stale_client_list_count(&zrouter.stale_client_list);
+
+	if (o->done[ev] >= (ev == TIME_OVER ? 2 : 1))
+		return false;
+	switch (ev) {
+	case A_SENDS_BOTH:
+	case A_SENDS_OWN:
+	case A_COMPLETE:
+		return o->a;
+	case A_ENDS:
+		return o->a && !stale;
+	case B_HELLO:
+		return true;
+	case B_SENDS_BOTH:
+	case B_COMPLETE:
+		return o->b;
+	case B_ENDS:
+		return o->b && !stale;
+	case TIME_OVER:
+		return order_timer() != NULL;
+	case NORDER_EVENTS:
+		break;
+	}
+	return false;
+}
+
+static void order_event_happens(struct order *o, enum order_event ev)
+{
+	struct client_gr_info *info;
+
+	o->done[ev]++;
+	switch (ev) {
+	case A_SENDS_BOTH:
+		sends(&order_a, ROUTE_BOTH);
+		o->both = &order_a;
+		break;
+	case A_SENDS_OWN:
+		sends(&order_a, ROUTE_OWN);
+		o->own = &order_a;
+		break;
+	case A_ENDS:
+		session_ends(&order_a);
+		o->a = false;
+		break;
+	case A_COMPLETE:
+		routes_complete(&order_a);
+		break;
+	case B_HELLO:
+		o->b_took_over = !o->a;
+		says_hello(&order_b, ZEBRA_ROUTE_ISIS, 7);
+		o->b = true;
+		break;
+	case B_SENDS_BOTH:
+		sends(&order_b, ROUTE_BOTH);
+		o->both = &order_b;
+		break;
+	case B_ENDS:
+		session_ends(&order_b);
+		o->b = false;
+		break;
+	case B_COMPLETE:
+		routes_complete(&order_b);
+		o->a_over = o->a_over || o->b_took_over;
+		break;
+	case TIME_OVER:
+		info = order_timer();
+		o->a_over = o->a_over || !o->a;
+		o->b_over = o->b_over || (o->done[B_ENDS] && !o->b);
+		stale_time_over(TAILQ_FIRST(&order_a.gr_info_queue) == info ? &order_a : &order_b);
+		break;
+	case NORDER_EVENTS:
+		break;
+	}
+}
+
+/*
+ * route, last sent by sender, is there while the sender's session lives and
+ * gone once swept. The end of B is the end of A too, whose close zebra has not
+ * seen yet: from then on A keeps nothing for certain.
+ */
+static bool order_route_holds(const struct order *o, uint8_t route, const struct zserv *sender)
+{
+	if (!sender)
+		return true;
+	if (sender == &order_a && o->a)
+		return o->done[B_ENDS] || present(route);
+	if (sender == &order_a)
+		return !(o->a_over && present(route));
+	return o->b ? present(route) : !(o->b_over && present(route));
+}
+
+static void order_session_over(struct zserv *client, bool listed)
+{
+	if (listed)
+		zserv_client_list_del(&zrouter.client_list, client);
+	if (zserv_stale_client_list_first(&zrouter.stale_client_list) == client)
+		zserv_stale_client_list_del(&zrouter.stale_client_list, client);
+	zebra_gr_client_final_shutdown(client);
+}
+
+/* every maximal order: choice is the branch taken at each event, of ways */
+static void every_order_of_two_sessions(void)
+{
+	unsigned int choice[MAX_ORDER], ways[MAX_ORDER], len = 0, orders = 0;
+	bool ok = true, other = true;
+
+	assert(!zserv_stale_client_list_count(&zrouter.stale_client_list));
+	zrouter.ribq->spec.hold = 0;
+	says_hello(&order_other, ZEBRA_ROUTE_ISIS, 8);
+	sends(&order_other, ROUTE_OTHER);
+	TAILQ_INIT(&order_b.gr_info_queue);
+
+	do {
+		struct order o = { .a = true };
+		unsigned int at = 0;
+
+		says_hello(&order_a, ZEBRA_ROUTE_ISIS, 7);
+		while (at < MAX_ORDER) {
+			enum order_event possible[NORDER_EVENTS];
+			unsigned int n = 0;
+
+			for (enum order_event ev = 0; ev < NORDER_EVENTS; ev++)
+				if (order_event_possible(&o, ev))
+					possible[n++] = ev;
+			if (!n)
+				break;
+			if (at == len)
+				choice[len++] = 0;
+			ways[at] = n;
+			order_event_happens(&o, possible[choice[at]]);
+			at++;
+			ok = ok && order_route_holds(&o, ROUTE_BOTH, o.both) &&
+			     order_route_holds(&o, ROUTE_OWN, o.own);
+			other = other && present(ROUTE_OTHER);
+		}
+		assert(at < MAX_ORDER);
+		order_session_over(&order_a, o.a);
+		order_session_over(&order_b, o.b);
+		orders++;
+		while (len && choice[len - 1] + 1 >= ways[len - 1])
+			len--;
+		if (len)
+			choice[len - 1]++;
+	} while (len);
+
+	printf("  %u orders of two sessions\n", orders);
+	check("in every order of two sessions a live one keeps its routes, an ended one loses them",
+	      ok && orders > 1000);
+	check("in every order of two sessions another instance keeps its routes", other);
+}
+
+/* two sessions of each of two clients send, end and start again, in one order of LENGTH events */
+#define LENGTH 7
+enum client_event { A_NEXT, B_NEXT, A_SENT, B_SENT, A_OVER, B_OVER, NEVENTS };
+
+/*
+ * The numbers alone, without a table: after each event of the order a route is
+ * stale for its client if and only if the session that sent it has ended. The
+ * next session of a client may start before the end of the one before it is
+ * counted: OVER ends the oldest one that has not ended.
+ */
+static bool order_holds(unsigned int order)
+{
+	uint32_t last = 0, live[2][LENGTH + 1] = {}, sent[2] = {};
+	unsigned int oldest[2] = {}, newest[2] = {};
+	int64_t cut[2] = { RIB_CUT_ZEBRA_START, RIB_CUT_ZEBRA_START };
+
+	live[0][0] = ++last;
+	live[1][0] = ++last;
+	for (int i = 0; i < LENGTH; i++, order /= NEVENTS) {
+		int who = (order % NEVENTS) % 2;
+
+		switch ((enum client_event)(order % NEVENTS)) {
+		case A_NEXT:
+		case B_NEXT:
+			live[who][++newest[who]] = ++last;
+			break;
+		case A_SENT:
+		case B_SENT:
+			if (oldest[who] <= newest[who])
+				sent[who] = live[who][newest[who]];
+			break;
+		case A_OVER:
+		case B_OVER:
+			if (oldest[who] <= newest[who])
+				cut[who] = rib_cut_raise(cut[who], live[who][oldest[who]++]);
+			break;
+		case NEVENTS:
+			break;
+		}
+		for (who = 0; who < 2; who++) {
+			bool ended = oldest[who] > newest[who] ||
+				     sent[who] < live[who][oldest[who]];
+
+			if (rib_session_is_stale(sent[who], cut[who]) != ended)
+				return false;
+		}
+	}
+	return true;
+}
+
+static void every_order(void)
+{
+	static const uint32_t from[] = { RIB_SESSION_KERNEL, 1, 2, UINT32_MAX - 1,
+					 RIB_SESSION_ZEBRA };
+	unsigned int norders = 1;
+	bool ok = true, none = true, zebra = true, kept = true;
+
+	for (int i = 0; i < LENGTH; i++)
+		norders *= NEVENTS;
+	for (unsigned int order = 0; order < norders; order++)
+		ok = ok && order_holds(order);
+	check("the numbers tell old from new in every order of two clients' events", ok);
+
+	for (size_t i = 0; i < array_size(from); i++) {
+		none = none && !rib_session_is_stale(from[i], RIB_CUT_NONE);
+		zebra = zebra && rib_session_is_stale(from[i], RIB_CUT_ZEBRA_START) ==
+					 (from[i] == RIB_SESSION_KERNEL);
+		kept = kept && rib_session_in_place_of(RIB_SESSION_KERNEL, from[i]) == from[i];
+		for (uint32_t s = 1; s < 4; s++)
+			kept = kept && rib_session_in_place_of(s, from[i]) == s;
+	}
+	check("nothing is stale for a client that never ended", none);
+	check("the start of zebra makes stale what the kernel told alone", zebra);
+	check("the kernel takes no route from a session, a session takes any", kept);
+	check("a client's cut never falls",
+	      rib_cut_raise(5, 4) == 5 && rib_cut_raise(RIB_CUT_NONE, 0) == 0 &&
+		      !rib_session_is_stale(RIB_SESSION_ZEBRA, UINT32_MAX - 1));
+}
+
+static void default_vrf(void)
+{
+	struct vrf *def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+
+	zvrf_default.vrf = def;
+	zvrf_default.table_id = RT_TABLE_MAIN;
+	def->info = &zvrf_default;
+	zebra_mpls_init_tables(&zvrf_default);
+	zebra_vxlan_init_tables(&zvrf_default);
+	zvrf_default.table[AFI_IP][SAFI_UNICAST] =
+		zebra_router_get_table(&zvrf_default, RT_TABLE_MAIN, AFI_IP, SAFI_UNICAST);
+}
+
+int main(int argc, char **argv)
+{
+	/* a crash keeps the results before it */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	zrouter.master = event_master_create("test");
+	zserv_client_list_init(&zrouter.client_list);
+	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	zebra_rib_init();
+	zebra_vxlan_init();
+	zebra_evpn_init();
+	default_vrf();
+
+	every_order();
+	next_session();
+	no_next_session();
+	second_end();
+	two_instances();
+	large_instance();
+	zebra_restarted();
+	start_of_zebra();
+	kernel_names_a_route_again();
+	sweep_beside_a_replay();
+	every_order_of_two_sessions();
+	restored_mac();
+
+	printf("end.\n");
+	return failed;
+}

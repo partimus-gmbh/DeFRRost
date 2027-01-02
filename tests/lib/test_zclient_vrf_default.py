@@ -19,5 +19,7 @@ for line in (
     "the name default announced with another id leaves the default VRF at 0",
     "vrf_update() refuses the name default with another id",
     "vrf_update() of VRF 0 with another name keeps the name default",
+    "the delete of an unknown number ends no VRF",
+    "the second delete of a number ends no VRF",
 ):
     TestZclientVrfDefault.okfail(line)
