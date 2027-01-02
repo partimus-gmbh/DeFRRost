@@ -40,6 +40,7 @@
 #include "bgpd/bgp_memory.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_path_walk.h"
+#include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_vpn_export.h"
 #include "bgpd/bgp_vrf_import.h"
 #include "bgpd/bgp_vpn_label.h"
@@ -2195,7 +2196,7 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 		return;
 	}
 
-	bgp_attr_dup_into(static_attr, path_vrf->attr);
+	bgp_attr_working_copy(static_attr, path_vrf->attr);
 
 	if (debug && bgp_attr_get_ecommunity(static_attr)) {
 		char *s = ecommunity_ecom2str(bgp_attr_get_ecommunity(static_attr),
@@ -2233,16 +2234,16 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 	 * route map handling
 	 */
 	if (bgp_rmap_map(&from_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])) {
-		struct bgp_path_info info;
+		struct bgp_policy_object asked;
 		struct peer *peer = path_vrf->peer ? path_vrf->peer : to_bgp->peer_self;
 
-		prep_for_rmap_apply(&info, (*rmap_bpi)->extra, path_vrf->net, path_vrf, peer, NULL,
-				    static_attr);
+		bgp_policy_object_over(&asked, path_vrf->net, path_vrf, peer, NULL, static_attr);
 		ret = vpn_leak_map_apply(bgp_rmap_map(&from_bgp->vpn_policy[afi]
 							       .rmap[BGP_VPN_POLICY_DIR_TOVPN]),
-					 p, &info, static_attr, &given);
+					 p, &asked.path, static_attr, &given);
+		(*rmap_bpi)->extra->srte_color = asked.extra.srte_color;
 		if (RMAP_DENYMATCH == ret) {
-			bgp_attr_flush(static_attr); /* free any added parts */
+			bgp_attr_working_copy_drop(static_attr);
 			if (debug)
 				zlog_debug("%s: vrf %s route map \"%s\" says DENY, returning",
 					   __func__, from_bgp->name_pretty,
@@ -3123,7 +3124,7 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 		zlog_debug("%s: updating RD %s, %pFX to %s", __func__, rd_buf,
 			   p, to_bgp->name_pretty);
 
-	bgp_attr_dup_into(attr, path_vpn->attr);
+	bgp_attr_working_copy(attr, path_vpn->attr);
 
 	struct ecommunity *old_ecom;
 	struct ecommunity *new_ecom;
@@ -3232,13 +3233,15 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	 */
 	q->nexthop_self_flag = 1;
 	if (bgp_rmap_map(&to_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN])) {
-		q->rmap_bpi.extra = &q->rmap_extra;
-		prep_for_rmap_apply(&q->rmap_bpi, &q->rmap_extra, path_vpn->net, path_vpn, from,
-				    NULL, attr);
+		struct bgp_policy_object asked;
+
+		bgp_policy_object_over(&asked, path_vpn->net, path_vpn, from, NULL, attr);
 		ret = vpn_leak_map_apply(bgp_rmap_map(&to_bgp->vpn_policy[afi]
 							       .rmap[BGP_VPN_POLICY_DIR_FROMVPN]),
-					 p, &q->rmap_bpi, attr, &given);
+					 p, &asked.path, attr, &given);
 		q->mapped = ret == RMAP_PERMITMATCH;
+		q->rmap_extra.srte_color = asked.extra.srte_color;
+		q->rmap_bpi.extra = &q->rmap_extra;
 		if (ret == RMAP_DENYMATCH) {
 			vrf_import_ask_done(q);
 			if (debug)

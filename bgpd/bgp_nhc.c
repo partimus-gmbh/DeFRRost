@@ -83,6 +83,22 @@ void bgp_nhc_free(struct bgp_nhc *nhc)
 	XFREE(MTYPE_BGP_NHC, nhc);
 }
 
+struct bgp_nhc *bgp_nhc_dup(const struct bgp_nhc *nhc)
+{
+	struct bgp_nhc *dup = XCALLOC(MTYPE_BGP_NHC, sizeof(*dup));
+	struct bgp_nhc_tlv **end = &dup->tlvs;
+	const struct bgp_nhc_tlv *tlv;
+
+	*dup = *nhc;
+	dup->refcnt = 0;
+	dup->tlvs = NULL;
+	for (tlv = nhc->tlvs; tlv; tlv = tlv->next) {
+		*end = bgp_nhc_tlv_new(tlv->code, tlv->length, tlv->value);
+		end = &(*end)->next;
+	}
+	return dup;
+}
+
 uint64_t bgp_nhc_nnhn_count(struct bgp_nhc *nhc)
 {
 	uint64_t count = 0;

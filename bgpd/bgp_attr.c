@@ -30,6 +30,7 @@
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_updgrp.h"
@@ -1289,6 +1290,116 @@ void bgp_attr_dup_into(struct attr *to, const struct attr *from)
 		to->extra = bgp_attr_extra_dup(to->extra);
 }
 
+/* A part of size octets that owns nothing outside of them */
+static void *attr_part_dup(struct memtype *type, const void *part, size_t size)
+{
+	void *dup = XMALLOC(type, size);
+
+	memcpy(dup, part, size);
+	return dup;
+}
+
+static struct cluster_list *cluster_dup(const struct cluster_list *cluster)
+{
+	struct cluster_list *dup = attr_part_dup(MTYPE_CLUSTER, cluster, sizeof(*cluster));
+
+	if (cluster->list)
+		dup->list = attr_part_dup(MTYPE_CLUSTER_VAL, cluster->list, cluster->length);
+	return dup;
+}
+
+static struct transit *transit_dup(const struct transit *transit)
+{
+	struct transit *dup = attr_part_dup(MTYPE_TRANSIT, transit, sizeof(*transit));
+
+	if (transit->val)
+		dup->val = attr_part_dup(MTYPE_TRANSIT_VAL, transit->val, transit->length);
+	return dup;
+}
+
+static struct bgp_aigp_tlvs *aigp_tlvs_dup(const struct bgp_aigp_tlvs *tlvs)
+{
+	return attr_part_dup(MTYPE_BGP_AIGP_TLVS, tlvs,
+			     sizeof(*tlvs) + tlvs->count * sizeof(tlvs->metric[0]));
+}
+
+/*
+ * The parts of the extra that nobody counts, each replaced by one of its own. The
+ * count of the extra is of the fields that are set, which stay the same ones.
+ */
+static void attr_extra_own_parts(struct attr_extra *extra)
+{
+	if (extra->nhc && !extra->nhc->refcnt)
+		extra->nhc = bgp_nhc_dup(extra->nhc);
+	if (extra->evpn_overlay && !extra->evpn_overlay->refcnt)
+		extra->evpn_overlay = attr_part_dup(MTYPE_BGP_EVPN_OVERLAY, extra->evpn_overlay,
+						    sizeof(*extra->evpn_overlay));
+	if (extra->aigp_tlvs && !extra->aigp_tlvs->refcnt)
+		extra->aigp_tlvs = aigp_tlvs_dup(extra->aigp_tlvs);
+	if (extra->ls_attr && !extra->ls_attr->refcnt)
+		extra->ls_attr = bgp_ls_attr_copy(extra->ls_attr);
+	if (extra->srv6_vpn && !extra->srv6_vpn->refcnt)
+		extra->srv6_vpn = attr_part_dup(MTYPE_BGP_SRV6_VPN, extra->srv6_vpn,
+						sizeof(*extra->srv6_vpn));
+	if (extra->srv6_l2service && !extra->srv6_l2service->refcnt)
+		extra->srv6_l2service = attr_part_dup(MTYPE_BGP_SRV6_SERVICE, extra->srv6_l2service,
+						      sizeof(*extra->srv6_l2service));
+	if (extra->srv6_l3service && !extra->srv6_l3service->refcnt)
+		extra->srv6_l3service = attr_part_dup(MTYPE_BGP_SRV6_SERVICE, extra->srv6_l3service,
+						      sizeof(*extra->srv6_l3service));
+	if (extra->ipv6_ecommunity && !extra->ipv6_ecommunity->refcnt)
+		extra->ipv6_ecommunity = ecommunity_dup(extra->ipv6_ecommunity);
+}
+
+/*
+ * A part with a count is shared: a set clause puts another in its place and
+ * leaves it. A part without one belongs to the attribute that names it, and
+ * the clause frees it. So the copy has its own of each of these.
+ */
+void bgp_attr_working_copy(struct attr *copy, const struct attr *from)
+{
+	bgp_attr_dup_into(copy, from);
+
+	/* an interned attribute has interned parts alone */
+	if (from->refcnt)
+		return;
+
+	if (copy->aspath && !copy->aspath->refcnt)
+		copy->aspath = aspath_dup(copy->aspath);
+	if (copy->community && !copy->community->refcnt) {
+		copy->community = community_dup(copy->community);
+		/* match alias reads the text, which the duplicate lacks */
+		community_str(copy->community, false);
+	}
+	if (copy->lcommunity && !copy->lcommunity->refcnt) {
+		copy->lcommunity = lcommunity_dup(copy->lcommunity);
+		lcommunity_str(copy->lcommunity, false);
+	}
+	if (copy->ecommunity && !copy->ecommunity->refcnt)
+		copy->ecommunity = ecommunity_dup(copy->ecommunity);
+	if (copy->cluster1 && !copy->cluster1->refcnt)
+		copy->cluster1 = cluster_dup(copy->cluster1);
+	if (copy->transit && !copy->transit->refcnt)
+		copy->transit = transit_dup(copy->transit);
+	if (copy->encap_subtlvs && !copy->encap_subtlvs->refcnt)
+		copy->encap_subtlvs = encap_tlv_dup(copy->encap_subtlvs);
+	if (copy->extra)
+		attr_extra_own_parts(copy->extra);
+}
+
+void bgp_attr_working_copy_take(struct attr *to, struct attr *copy)
+{
+	bgp_attr_working_copy_drop(to);
+	*to = *copy;
+	*copy = (struct attr){};
+}
+
+void bgp_attr_working_copy_drop(struct attr *copy)
+{
+	bgp_attr_flush(copy);
+	*copy = (struct attr){};
+}
+
 /* Attribute hash routines. */
 static struct hash *attrhash;
 
@@ -1828,6 +1939,7 @@ struct attr *bgp_attr_aggregate_intern(
 	struct lcommunity *lcommunity, struct bgp_aggregate *aggregate,
 	uint8_t atomic_aggregate, const struct prefix *p)
 {
+	struct aspath *interned;
 	struct attr attr;
 	struct attr *new;
 	route_map_result_t ret;
@@ -1847,6 +1959,8 @@ struct attr *bgp_attr_aggregate_intern(
 	else
 		attr.aspath = aspath_empty(bgp->asnotation);
 	bgp_attr_set(&attr, BGP_ATTR_AS_PATH);
+	/* the reference is given back by this pointer: the map may replace attr's */
+	interned = attr.aspath;
 
 	if (community) {
 		uint32_t gshut = COMMUNITY_GSHUT;
@@ -1899,46 +2013,34 @@ struct attr *bgp_attr_aggregate_intern(
 		attr.mp_nexthop_len = IPV4_MAX_BYTELEN;
 	}
 
-	/* Apply route-map */
+	/* Apply route-map. The color it sets is none of an attribute, and goes. */
 	if (aggregate->rmap.name) {
-		struct attr attr_tmp;
-		struct bgp_path_info rmap_path;
+		struct bgp_policy_object asked;
 
-		bgp_attr_dup_into(&attr_tmp, &attr);
-
-		memset(&rmap_path, 0, sizeof(rmap_path));
-		rmap_path.peer = bgp->peer_self;
-		bgp_path_info_attr_init(&rmap_path, &attr_tmp);
+		bgp_policy_object_make(&asked, NULL, NULL, bgp->peer_self, NULL, &attr);
 
 		SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_AGGREGATE);
 
-		ret = route_map_apply(bgp_rmap_map(&aggregate->rmap), p, &rmap_path);
+		ret = route_map_apply(bgp_rmap_map(&aggregate->rmap), p, &asked.path);
 
 		bgp->peer_self->rmap_type = 0;
 
 		if (ret == RMAP_DENYMATCH) {
-			/* Free uninterned attribute. */
-			bgp_attr_flush(&attr_tmp);
-
-			/* Unintern original. */
-			aspath_unintern(&attr.aspath);
+			bgp_policy_object_drop(&asked);
+			bgp_attr_flush(&attr);
+			aspath_unintern(&interned);
 			return NULL;
 		}
-
-		if (bgp_in_graceful_shutdown(bgp))
-			bgp_attr_add_gshut_community(&attr_tmp);
-
-		new = bgp_attr_intern(&attr_tmp);
-	} else {
-
-		if (bgp_in_graceful_shutdown(bgp))
-			bgp_attr_add_gshut_community(&attr);
-
-		new = bgp_attr_intern(&attr);
+		bgp_policy_object_take(&asked, &attr);
 	}
 
+	if (bgp_in_graceful_shutdown(bgp))
+		bgp_attr_add_gshut_community(&attr);
+
+	new = bgp_attr_intern(&attr);
+
 	/* Always release the 'intern()'ed AS Path. */
-	aspath_unintern(&attr.aspath);
+	aspath_unintern(&interned);
 
 	return new;
 }

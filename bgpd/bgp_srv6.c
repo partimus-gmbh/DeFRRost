@@ -12,6 +12,7 @@
 
 #include "bgpd/bgp_debug.h"
 #include "bgpd/bgp_mplsvpn.h"
+#include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_srv6.h"
 #include "bgpd/bgp_zebra.h"
 #include "bgpd/bgpd.h"
@@ -324,11 +325,9 @@ void bgp_srv6_unicast_unregister_route(struct bgp_dest *dest)
 void bgp_srv6_unicast_register_route(struct bgp *bgp, afi_t afi, struct bgp_dest *dest,
 				     struct bgp_path_info *bpi)
 {
-	struct attr attr_tmp;
 	const struct prefix *p;
 	struct route_map *rmap;
 	route_map_result_t ret;
-	struct bgp_path_info info;
 	struct srv6_locator *locator;
 
 	if (!bpi) {
@@ -347,15 +346,12 @@ void bgp_srv6_unicast_register_route(struct bgp *bgp, afi_t afi, struct bgp_dest
 	if (bgp->srv6_unicast[afi].rmap.name) {
 		rmap = bgp_rmap_map(&bgp->srv6_unicast[afi].rmap);
 		if (rmap) {
-			struct bgp_path_info_extra extra;
+			struct bgp_policy_object asked;
 
-			bgp_attr_dup_into(&attr_tmp, bpi->attr);
 			p = bgp_dest_get_prefix(bpi->net);
-
-			prep_for_rmap_apply(&info, &extra, dest, bpi, bgp->peer_self, NULL,
-					    &attr_tmp);
-			ret = route_map_apply(rmap, p, &info);
-			bgp_attr_flush(&attr_tmp);
+			bgp_policy_object_make(&asked, dest, bpi, bgp->peer_self, NULL, bpi->attr);
+			ret = route_map_apply(rmap, p, &asked.path);
+			bgp_policy_object_drop(&asked);
 
 			if (ret == RMAP_DENYMATCH) {
 				if (dest->srv6_unicast)
