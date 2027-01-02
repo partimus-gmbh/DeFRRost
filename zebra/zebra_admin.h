@@ -44,7 +44,7 @@ enum zebra_admin_reason {
 	ZEBRA_ADMIN_REASONS,
 };
 
-#define ZEBRA_ADMIN_BIT(reason) (1u << (reason))
+#define ZEBRA_ADMIN_BIT(reason)	 (1u << (reason))
 #define ZEBRA_ADMIN_BY_PROTODOWN ZEBRA_ADMIN_BIT(ZEBRA_ADMIN_START_DELAY)
 
 /* the first write is done at once, the same again after 100 ms, doubled up to this */
