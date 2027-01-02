@@ -313,6 +313,33 @@ extern void evpn_df_teller_told(struct evpn_df_teller *teller, enum evpn_df_word
  */
 extern bool evpn_df_unsaid(const struct evpn_df_teller *teller);
 
+/* What stands between a segment and its ES route, for one that has none out. */
+struct evpn_df_old_facts {
+	bool connected;
+	/* zebra did not name all that it has, so another word can be there */
+	bool replay_open;
+	/* evpn_df_unsaid() of one of its EVIs */
+	bool unsaid;
+	/* a word of it was given to the connection and did not get into the socket */
+	bool buffered;
+};
+
+/*
+ * bgpd restarted gracefully, and zebra still has roles that this bgpd did not replace. With
+ * a new ES route another node can take the role while zebra goes on by the one of before:
+ * the route is held until the last word is replaced. Nothing but that ends the hold, no
+ * time and no table: a word that could not be sent is not replaced, and what zebra has not
+ * named is not known to be. Without zebra it stays, as nobody forwards for this node then
+ * whom it could speak for.
+ *
+ * The End-of-RIB is held as long: it takes the ES route of before away at the neighbors,
+ * which does what a new one does. They keep that route for their stale time at most, and
+ * not through a second restart: there the promise ends.
+ *
+ * Each fact has its end, and whoever ends one asks for the next look.
+ */
+extern bool evpn_df_old_stands(const struct evpn_df_old_facts *facts);
+
 #ifdef __cplusplus
 }
 #endif

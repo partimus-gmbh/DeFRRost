@@ -546,6 +546,7 @@ tests/lib/test_config_load.c
 tests/lib/test_event_execute_threads.c
 tests/lib/test_evpn_df_election.c
 tests/lib/test_evpn_df_own.c
+tests/lib/test_evpn_df_restart.c
 tests/lib/test_evpn_df_word.c
 tests/lib/test_evpn_es_forward.c
 tests/lib/test_evpn_es_word.c

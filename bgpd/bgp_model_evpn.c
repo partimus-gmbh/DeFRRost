@@ -3407,6 +3407,13 @@ void bgp_model_evpn_vty_init(void)
 #endif
 }
 
+bool bgp_model_evpn_replay_names(void)
+{
+	const struct bgp *base = mevpn.on ? mevpn_base() : NULL;
+
+	return base && (mevpn.replay_all || (base->evpn_info && base->evpn_info->zebra_sync_id));
+}
+
 bool bgp_model_evpn_replay_open(void)
 {
 	const struct bgp *base = mevpn.on ? mevpn_base() : NULL;

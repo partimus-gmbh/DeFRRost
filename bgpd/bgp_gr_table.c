@@ -144,7 +144,7 @@ bool bgp_gr_word_due(const struct bgp_gr_due *due)
 		return false;
 
 	if (due->hearer == BGP_GR_NEIGHBORS)
-		return !due->feeds_owing && !due->installing;
+		return !due->feeds_owing && !due->installing && !due->words_unsaid;
 
 	return !due->work_open && !due->held_back && !due->words_unsaid && due->complete_can_go &&
 	       (due->told || !due->pending_can_go);

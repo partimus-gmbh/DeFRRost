@@ -25,6 +25,9 @@ struct buffer {
 
 	/* Size of each buffer_data chunk. */
 	size_t size;
+
+	/* All octets that were put into it. */
+	uint64_t in;
 };
 
 /* Data container. */
@@ -98,6 +101,21 @@ char *buffer_getstr(struct buffer *b)
 	return s;
 }
 
+uint64_t buffer_octets_in(const struct buffer *b)
+{
+	return b->in;
+}
+
+uint64_t buffer_octets_out(const struct buffer *b)
+{
+	const struct buffer_data *data;
+	uint64_t left = 0;
+
+	for (data = b->head; data; data = data->next)
+		left += data->cp - data->sp;
+	return b->in - left;
+}
+
 /* Clear and free all allocated data. */
 void buffer_reset(struct buffer *b)
 {
@@ -136,6 +154,7 @@ void buffer_put(struct buffer *b, const void *p, size_t size)
 	struct buffer_data *data = b->tail;
 	const char *ptr = p;
 
+	b->in += size;
 	/* We use even last one byte of data buffer. */
 	while (size) {
 		size_t chunk;
