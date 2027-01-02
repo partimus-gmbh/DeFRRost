@@ -22,6 +22,7 @@ topology):
 - bgpd of the only node in service: it forwards on, with graceful restart or without,
   until a new bgpd knows better or two minutes are over. One that had another node
   when bgpd ended does not.
+- bgpd alone, behind some changes of the segment in a short time.
 - bgpd alone, in the wait of a graceful restart: the other node is the segment's
   next hop all the time, though bgpd says its ES route first.
 """
@@ -513,7 +514,7 @@ def test_bgpd_alone(end, graceful, name):
     """Without graceful restart zebra loses the other node with bgpd, and what bgpd
     said of the DF: the leaf lets nothing of the overlay out until it is back, and
     the other one forwards. With it the leaf keeps both, whether bgpd was killed or
-    ended by itself, and what the host sends through the other leaf never comes back."""
+    ended by itself. What the host sends through the other leaf never comes back."""
     tgen = _whole()
     leaf = tgen.gears[name]
     other = next(one for one in ES_LEAVES if one != name)
@@ -521,7 +522,7 @@ def test_bgpd_alone(end, graceful, name):
     if graceful:
         _restarter(tgen, leaf)
     stream = Stream(tgen, ES_LEAVES)
-    site = Stream(tgen, ES_LEAVES, via=other)
+    site = Stream(tgen, ES_LEAVES, via=other) if graceful else None
     try:
         end(tgen, name, ["bgpd"])
         try:
@@ -529,6 +530,9 @@ def test_bgpd_alone(end, graceful, name):
                 holds(_stay(leaf, own), seconds=AWAY)
             else:
                 filters_are(leaf, OF_LONE_CLOSED)
+                # bgpd takes back the other node in front of its word on the DF: for
+                # some milliseconds the leaf forwards and knows of no other node
+                site = Stream(tgen, ES_LEAVES, via=other)
             peers = evpn_zebra_es(leaf, ESI)["bumFilter"]["splitHorizonVteps"]
             assert [peer["vtep"] for peer in peers] == (
                 [vtep(other)] if graceful else []
@@ -539,14 +543,12 @@ def test_bgpd_alone(end, graceful, name):
         settled(tgen)
         state_is(leaf, ENFORCED)
     finally:
-        site.stop()
+        if site:
+            site.stop()
         stream.stop()
         if graceful:
             _no_restarter(tgen, leaf)
-    # without it a leaf that opens can be in front of its filters for a peer
-    assert not graceful or not site.through(
-        name
-    ), "what hm sent came back through %s: %s" % (
+    assert not site.through(name), "what hm sent came back through %s: %s" % (
         name,
         site.came(name),
     )
@@ -566,6 +568,47 @@ def test_bgpd_alone(end, graceful, name):
         # leaf2 is asked at once. When leaf1 is back leaf2 yields to its route,
         # and leaf1 waits for those of others before it opens
         assert lost < DF_DELAY + 2
+
+
+# seconds, the time for a filter that a change needs: that of the routes, and two passes
+AT_ONCE = 5
+# longer than zebra holds a write that somebody undoes
+RESTED = 12
+
+
+def test_bgpd_behind_changes():
+    """The other node leaves the segment and comes back some times in a short time,
+    then bgpd of the DF starts again. Each time the filters that are needed are there
+    at once, and the DF opens behind them: what the host sends through the other leaf
+    never comes back."""
+    tgen = _whole()
+    leaf = tgen.gears["leaf1"]
+    took = []
+
+    def _change(change, want):
+        began = time.monotonic()
+        change(tgen, "leaf2", "bond")
+        filters_are(leaf, want)
+        took.append(round(time.monotonic() - began, 1))
+
+    for _ in range(6):
+        _change(port_down, OF_LONE_DF)
+        _change(port_up, OF_DF)
+    settled(tgen)
+    time.sleep(RESTED)
+    site = Stream(tgen, ES_LEAVES, via="leaf2")
+    try:
+        stop_router_daemons(tgen, "leaf1", ["bgpd"])
+        time.sleep(1)
+        start_router_daemons(tgen, "leaf1", ["bgpd"])
+        settled(tgen)
+        state_is(leaf, ENFORCED)
+    finally:
+        site.stop()
+    assert not site.through("leaf1"), "what hm sent came back through leaf1: %s" % (
+        site.came("leaf1")
+    )
+    assert max(took) < AT_ONCE, "seconds until the filters of each change: %s" % took
 
 
 def _told_alone(leaf):

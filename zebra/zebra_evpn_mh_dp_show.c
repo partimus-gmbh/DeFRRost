@@ -24,6 +24,7 @@
 
 /* A time of the day with milliseconds */
 #define DP_TIME_LEN 32
+#define DP_WHOM_LEN (IPADDR_STRING_SIZE + 8)
 /* a name, or "device" and a number */
 #define DP_DEV_LEN (IFNAMSIZ + 16)
 
@@ -263,6 +264,25 @@ void zebra_evpn_mh_dp_es_log(const struct zebra_evpn_es *es, const struct zevpn_
 		  dp_state_text(first.state), dp_reasons_text(reason, sizeof(reason), &first));
 }
 
+/* Whose filters a port that stays closed waits for. */
+static const char *dp_whom(char buf[DP_WHOM_LEN], const struct zevpn_dp_verdict *verdict)
+{
+	if (ipaddr_is_zero(&verdict->closed_without))
+		return "all VTEPs";
+	snprintfrr(buf, DP_WHOM_LEN, "VTEP %pIA", &verdict->closed_without);
+	return buf;
+}
+
+void zebra_evpn_mh_dp_es_closed(const struct zebra_evpn_es *es,
+				const struct zevpn_dp_verdict *verdict)
+{
+	char reasons[DP_REASONS_LEN], at[DP_TIME_LEN], whom[DP_WHOM_LEN];
+
+	zlog_warn("Ethernet segment %s on %s: broadcast of the overlay stays closed since %s, until the filters for %s are there: %s",
+		  es->esi_str, es->zif->ifp->name, dp_time(at, verdict->closed_since),
+		  dp_whom(whom, verdict), dp_reasons_text(reasons, sizeof(reasons), verdict));
+}
+
 void zebra_evpn_mh_dp_es_warn(const struct zebra_evpn_es *es,
 			      const struct zevpn_dp_uncovered *uncovered)
 {
@@ -318,7 +338,7 @@ void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es, j
 {
 	const struct zevpn_role_answer *role = zebra_evpn_es_role(es, NULL);
 	const char *role_reason = zevpn_role_reason_text(role->reason);
-	char reasons[DP_REASONS_LEN], from[DP_TIME_LEN], to[DP_TIME_LEN];
+	char reasons[DP_REASONS_LEN], from[DP_TIME_LEN], to[DP_TIME_LEN], whom[DP_WHOM_LEN];
 	struct zevpn_dp_verdict verdict;
 	const struct zevpn_dp_es *fact;
 	json_object *filter, *devices;
@@ -346,6 +366,12 @@ void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es, j
 		     i++)
 			vty_out(vty, " %pIA (%u)", &role->peers[i],
 				zevpn_dp_index_of(view.indexes, &role->peers[i]));
+		if (!ipaddr_is_zero(&verdict.open_without))
+			vty_out(vty, "\n Port open without the filters for VTEP: %pIA",
+				&verdict.open_without);
+		if (verdict.closed_since)
+			vty_out(vty, "\n Port closed until the filters for %s are there, since %s",
+				dp_whom(whom, &verdict), dp_time(from, verdict.closed_since));
 		vty_out(vty, "\n Redirect: not enforced\n");
 		return;
 	}
@@ -361,6 +387,17 @@ void zebra_evpn_mh_dp_es_show(struct vty *vty, const struct zebra_evpn_es *es, j
 	json_object_string_add(filter, "backend", "tc");
 	json_object_string_add(filter, "dfReason", role_reason);
 	json_object_object_add(filter, "splitHorizonVteps", dp_json_peers(&view, role));
+	if (!ipaddr_is_zero(&verdict.open_without))
+		json_object_string_addf(filter, "openWithoutFiltersFor", "%pIA",
+					&verdict.open_without);
+	if (verdict.closed_since) {
+		if (ipaddr_is_zero(&verdict.closed_without))
+			json_object_object_add(filter, "closedWithoutFiltersFor", NULL);
+		else
+			json_object_string_addf(filter, "closedWithoutFiltersFor", "%pIA",
+						&verdict.closed_without);
+		dp_json_time(filter, "closedSince", verdict.closed_since);
+	}
 	devices = json_object_new_array();
 	devs = zevpn_dp_es_devices(&view, fact);
 	darr_foreach_p (devs, dev) {
