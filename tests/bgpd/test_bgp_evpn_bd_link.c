@@ -234,7 +234,7 @@ static void look(struct world *w, unsigned int b)
 	struct bgp_evpn_bd_link_in in = {
 		.bind = bd->bind,
 		.tenant = bd->tenant == NONE ? "" : entry[bd->tenant].name,
-		.routed = bd->svi,
+		.svi = bd->svi ? ZAPI_EVPN_SVI_ROUTED : ZAPI_EVPN_SVI_NONE,
 		.linked = address(bd->link),
 	};
 	struct bgp_evpn_bd_link_out out;
@@ -258,9 +258,9 @@ static void look(struct world *w, unsigned int b)
 	if (fault == ANY_L3VNI && in.instance)
 		in.instance_l3vni = in.l3vni;
 	if (fault == SVI_NOT_ASKED)
-		in.routed = true;
+		in.svi = ZAPI_EVPN_SVI_ROUTED;
 	if (fault == SVI_OF_THE_MODEL)
-		in.routed = bd->seen_svi;
+		in.svi = bd->seen_svi ? ZAPI_EVPN_SVI_ROUTED : ZAPI_EVPN_SVI_NONE;
 	if (fault == LINUX_VRF_FOR_TENANT && t < NTENANT)
 		in.ipvrf_tenant = entry[t].linux_vrf;
 
@@ -731,7 +731,7 @@ static bool decide_table(unsigned long *n)
 		in.l3vni = PICK(2) ? 4001 : 0;
 		in.instance = inst[PICK(3)];
 		in.instance_l3vni = held[PICK(3)];
-		in.routed = PICK(2);
+		in.svi = PICK(ZAPI_EVPN_SVIS);
 		in.linked = inst[PICK(3)];
 #undef PICK
 		rows[BGP_EVPN_BD_LINK_NOT_PUBLISHED] = in.bind == BGP_EVPN_BD_ABSENT ||
@@ -740,7 +740,7 @@ static bool decide_table(unsigned long *n)
 		rows[BGP_EVPN_BD_LINK_NO_L3VNI] = !in.ipvrf_tenant || in.l3vni != 4001 ||
 						  strcmp(in.tenant, in.ipvrf_tenant) != 0;
 		rows[BGP_EVPN_BD_LINK_L3VNI_DOWN] = !in.instance || in.instance_l3vni != 4001;
-		rows[BGP_EVPN_BD_LINK_NOT_ROUTED] = !in.routed;
+		rows[BGP_EVPN_BD_LINK_NOT_ROUTED] = in.svi != ZAPI_EVPN_SVI_ROUTED;
 		rows[BGP_EVPN_BD_LINK_UNCONFIRMED] = in.bind == BGP_EVPN_BD_STALE &&
 						     in.linked != in.instance;
 		want = BGP_EVPN_BD_LINK_OK;

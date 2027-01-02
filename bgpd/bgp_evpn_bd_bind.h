@@ -50,8 +50,14 @@ struct bgp_evpn_bd_bind_state {
 enum bgp_evpn_bd_bind_input {
 	/* the bridge domain is made: the first input, from the zero value */
 	BGP_EVPN_BD_IN_MADE = 0,
-	/* zebra's add of the VNI */
+	/* zebra's add of the VNI, for the Linux VRF of the bridge domain's tenant */
 	BGP_EVPN_BD_IN_ADD,
+	/*
+	 * zebra's add for another Linux VRF: one of the two has applied a commit
+	 * that the other one has still to apply. zebra has nothing of this bridge
+	 * domain then, and what it sends behind the add is dropped.
+	 */
+	BGP_EVPN_BD_IN_ADD_OTHER_VRF,
 	/* zebra's delete of the VNI */
 	BGP_EVPN_BD_IN_DEL,
 	/* zebra connected: what it binds comes with the full replay */

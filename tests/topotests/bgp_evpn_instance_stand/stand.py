@@ -407,12 +407,11 @@ def serves(router, vni, svi_name=None):
     bgp = at_bgpd(router, vni)
     if bgp.get("inKernel") != "True":
         return "%s: bgpd is not told of VNI %d: %s" % (router.name, vni, bgp)
-    if vni in L2_VNIS and bgp.get("sviInterface") != svi_name:
-        return "%s: bgpd has the SVI %s for VNI %d, not %s" % (
+    if vni in L2_VNIS and bgp.get("svi") != "routed":
+        return "%s: bgpd says of the SVI of VNI %d: %s" % (
             router.name,
-            bgp.get("sviInterface"),
             vni,
-            svi_name,
+            bgp.get("svi"),
         )
     return None
 

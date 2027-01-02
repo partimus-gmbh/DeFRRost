@@ -63,6 +63,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define RED_ID	 10
 #define OLD_ID	 11
 #define L2VNI	 100
@@ -1225,7 +1227,6 @@ static void routes_sent(void)
 
 static void l3vni_there(const char *vrf, vrf_id_t vrf_id, uint32_t l3vni, bool there)
 {
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct zapi_evpn_name l3;
 	struct ipaddr vtep;
@@ -1233,7 +1234,9 @@ static void l3vni_there(const char *vrf, vrf_id_t vrf_id, uint32_t l3vni, bool t
 	str2ipaddr("192.0.2.1", &vtep);
 	zapi_evpn_name_l3(&l3, "dc", vrf, l3vni);
 	if (there)
-		bgp_model_evpn_l3vni_add(&l3, vrf_id, &svi, &vrr, &vtep, 1000, false);
+		bgp_model_evpn_l3vni_add(&l3, vrf_id,
+					 &(const struct zapi_evpn_l3_said){ .source = vtep,
+									    .own = vrr });
 	else
 		bgp_model_evpn_l3vni_del(&l3, vrf_id);
 	settle();
@@ -1646,7 +1649,7 @@ static void order_cases(void)
 	bd_import_set("");
 	str2ipaddr("192.0.2.1", &vtep);
 	zapi_evpn_name_l2(&l2, "dc", "bd200", "RED", 200);
-	bgp_model_evpn_vni_add(base, &l2, &vtep, RED_ID, mcast, 1200);
+	bgp_model_evpn_vni_add(base, &l2, l2_said(&l2, &vtep, RED_ID, mcast, 1200));
 	bd200 = evpn_bd_lookup(base, 200);
 	given("bd200 live", bd200 && evpn_bd_is_live(bd200));
 	l3vni_there("default", VRF_DEFAULT, BASE_VNI, true);
@@ -1687,7 +1690,6 @@ static void order_cases(void)
 static void start(void)
 {
 	static struct zclient_options options = { .auxiliary = true };
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct zapi_evpn_name l2, l3;
 	struct in_addr mcast = {};
@@ -1710,11 +1712,12 @@ static void start(void)
 	given("the instances", base && red && old);
 	str2ipaddr("192.0.2.1", &vtep);
 	zapi_evpn_name_l2(&l2, "dc", "bd100", "RED", L2VNI);
-	bgp_model_evpn_vni_add(base, &l2, &vtep, RED_ID, mcast, 1100);
+	bgp_model_evpn_vni_add(base, &l2, l2_said(&l2, &vtep, RED_ID, mcast, 1100));
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	zapi_evpn_name_l3(&l3, "dc", "RED", L3VNI);
-	bgp_model_evpn_l3vni_add(&l3, RED_ID, &svi, &vrr, &vtep, 1000, false);
+	bgp_model_evpn_l3vni_add(&l3, RED_ID,
+				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr });
 	given("RED holds its L3VNI", red->l3vni == L3VNI);
 
 	str2sockunion("192.0.2.2", &su);

@@ -113,9 +113,7 @@ extern bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp);
  * the tree, not zebra's filter, decides the L3 attributes of the RT-2.
  */
 extern int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
-				    struct ethaddr *svi_rmac, struct ethaddr *vrr_rmac,
-				    struct ipaddr *originator, ifindex_t svi_ifindex,
-				    bool is_anycast_mac);
+				    const struct zapi_evpn_l3_said *said);
 extern int bgp_model_evpn_l3vni_del(const struct zapi_evpn_name *name, vrf_id_t vrf_id);
 
 /*
@@ -180,9 +178,16 @@ extern void bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, siz
  * message is dropped. The return value is the one of the ZAPI callback.
  */
 extern int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name,
-				  struct ipaddr *vtep, vrf_id_t tenant_vrf_id,
-				  struct in_addr mcast_grp, ifindex_t svi_ifindex);
+				  const struct zapi_evpn_l2_said *said);
 extern int bgp_model_evpn_vni_del(struct bgp *bgp, const struct zapi_evpn_name *name);
+
+/*
+ * For the shows: the Linux VRF of the bridge domain that has vni, the default one
+ * for one that names no vrf, and whether its VTEP is the router ID, as zebra said
+ * no address for it.
+ */
+extern const char *bgp_model_evpn_vni_vrf(vni_t vni);
+extern bool bgp_model_evpn_vni_endpoint_follows(vni_t vni);
 
 /*
  * The echo of zebra's full replay (bgp_evpn_zebra_replay_synced()) for the

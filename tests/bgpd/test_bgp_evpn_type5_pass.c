@@ -818,7 +818,11 @@ static void red_l3vni_add(void)
 	zapi_evpn_name_l3(&name, "dc", "RED", RED_L3VNI);
 	str2ipaddr("192.0.2.1", &vtep);
 	/* the MAC is one of several nodes, so the primary IP and MAC are used */
-	bgp_model_evpn_l3vni_add(&name, RED_ID, &svi, &vrr, &vtep, 1000, true);
+	bgp_model_evpn_l3vni_add(&name, RED_ID,
+				 &(const struct zapi_evpn_l3_said){ .source = vtep,
+								    .own = svi,
+								    .has_shared = true,
+								    .shared = vrr });
 	now.l3vni = true;
 }
 
@@ -2085,14 +2089,14 @@ static void red_found(void)
 
 static void blue_l3vni_add(void)
 {
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 2 } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 2 } };
 	struct zapi_evpn_name name;
 	struct ipaddr vtep;
 
 	zapi_evpn_name_l3(&name, "dc", "BLUE", BLUE_L3VNI);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_l3vni_add(&name, BLUE_ID, &svi, &vrr, &vtep, 1001, false);
+	bgp_model_evpn_l3vni_add(&name, BLUE_ID,
+				 &(const struct zapi_evpn_l3_said){ .source = vtep, .own = vrr });
 	given("BLUE holds its L3VNI", blue->l3vni == BLUE_L3VNI);
 }
 

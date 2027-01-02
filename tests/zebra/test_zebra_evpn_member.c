@@ -585,11 +585,11 @@ static void check_red(const char *name, const char *want)
 }
 
 #define L3_VLAN 40
-/* the L3VNI_ADD of RED_L3VNI, its SVI's index to follow */
+/* the L3VNI_ADD of RED_L3VNI */
 #define RED_ADD_FMT                                                                               \
-	"L3VNI_ADD vrf 10 vni 4001 rmac 02:00:00:00:00:28 ip 192.0.2.1 svi %u vrr 02:00:00:00:00:28"
-/* the VNI_ADD of BD_VNI in RED, its SVI's index to follow */
-#define BD_ADD_FMT "VNI_ADD vrf 0 vni 100 ip 0.0.0.0 tenant 10 group 0.0.0.0 svi %u"
+	"L3VNI_ADD vrf 10 vni 4001 rmac 02:00:00:00:00:28 ip 192.0.2.1 vrr 02:00:00:00:00:28"
+/* the VNI_ADD of BD_VNI in RED */
+#define BD_ADD_FMT "VNI_ADD vrf 0 vni 100 ip none group 0.0.0.0 tenant RED svi routed"
 
 /*
  * A bridge domain's prefix is sent while RED has no BGP instance. The
@@ -605,8 +605,8 @@ static void late_tenant(void)
 	char want[512], add[256], bd[256];
 	unsigned int first;
 
-	snprintfrr(add, sizeof(add), RED_ADD_FMT, l3svi->ifindex);
-	snprintfrr(bd, sizeof(bd), "PREFIX_ADD vrf 10 10.1.0.0/24; " BD_ADD_FMT, svi->ifindex);
+	snprintfrr(add, sizeof(add), "%s", RED_ADD_FMT);
+	snprintfrr(bd, sizeof(bd), "%s", "PREFIX_ADD vrf 10 10.1.0.0/24; " BD_ADD_FMT);
 	bgpd_evpn_set("default");
 	first = sent_count();
 	declare_red(RED_JSON, RED_BD_JSON("bd100", "100"));
@@ -738,9 +738,8 @@ static void other_name_asked(void)
 	check("a request for the L3VNI brings no subnet",
 	      strstr(own[0], "L3VNI_ADD ") && !strstr(own[0], "PREFIX_ADD") ? "yes" : own[0],
 	      "yes");
-	snprintfrr(want, sizeof(want),
-		   "PREFIX_ADD vrf 10 10.1.0.0/24; " BD_ADD_FMT "; DONE vrf 0 l2vni vni 100",
-		   svi->ifindex);
+	snprintfrr(want, sizeof(want), "%s",
+		   "PREFIX_ADD vrf 10 10.1.0.0/24; " BD_ADD_FMT "; DONE vrf 0 l2vni vni 100");
 	check("a request for the bridge domain brings its subnet and its VNI", own[1], want);
 	declare_red(RED_JSON, "");
 	red_svi_free(l3svi);
@@ -799,7 +798,7 @@ static void subnet_with_device_down(void)
 		   "VNI_DEL vrf 0 vni 100");
 	first = sent_count();
 	vxlan_up(vx, true);
-	snprintfrr(want, sizeof(want), BD_ADD_FMT, svi->ifindex);
+	snprintfrr(want, sizeof(want), "%s", BD_ADD_FMT);
 	check_sent("device up: the VNI is back, the subnet was there", first, want);
 	declare_red(RED_JSON, "");
 	vxlan_up(vx, false);
@@ -992,8 +991,7 @@ static void vlan_l2_to_l3(bool svd)
 	vxlan_up(vx, true);
 	snprintfrr(name, sizeof(name), "%s: the port's up announces the L3VNI", kind(svd));
 	snprintfrr(want, sizeof(want),
-		   "L3VNI_ADD vrf 10 vni 4020 rmac 02:00:00:00:00:3c ip 192.0.2.1 svi %u vrr 02:00:00:00:00:3c",
-		   svi->ifindex);
+		   "L3VNI_ADD vrf 10 vni 4020 rmac 02:00:00:00:00:3c ip 192.0.2.1 vrr 02:00:00:00:00:3c");
 	check_sent(name, first, want);
 	snprintfrr(name, sizeof(name), "%s: and gives it the VLAN", kind(svd));
 	check_vlan(name, 60, "vni 4020 count 1");
@@ -1475,8 +1473,7 @@ static void vxlan_changed(struct interface *vx)
 /* the L3VNI_ADD of RED_L3VNI by its SVI red_l3svi */
 static void red_add_text(const char *rmac, const char *ip, const char *vrr, char *buf, size_t size)
 {
-	snprintfrr(buf, size, "L3VNI_ADD vrf 10 vni 4001 rmac %s ip %s svi %u vrr %s", rmac, ip,
-		   red_l3svi->ifindex, vrr);
+	snprintfrr(buf, size, "L3VNI_ADD vrf 10 vni 4001 rmac %s ip %s vrr %s", rmac, ip, vrr);
 }
 
 /* The bridge's MAC and the tunnel address change, a MAC-VLAN comes and goes. */
@@ -1549,7 +1546,7 @@ static void session_end_rows(void)
 	char add[256];
 
 	red_devices();
-	snprintfrr(add, sizeof(add), RED_ADD_FMT, red_l3svi->ifindex);
+	snprintfrr(add, sizeof(add), "%s", RED_ADD_FMT);
 	declare_red(RED_L3_JSON("4001"), "");
 	assert(!str2ipaddr("192.0.2.2", &vtep));
 	str2prefix("10.9.0.0/24", &holder.p);
@@ -1766,8 +1763,7 @@ static void default_vrf_rows(void)
 	first = sent_count();
 	svi_up(svi, true);
 	snprintfrr(want, sizeof(want),
-		   "L3VNI_ADD vrf 0 vni 4000 rmac 00:00:00:00:00:00 ip 192.0.2.1 svi %u vrr 00:00:00:00:00:00",
-		   svi->ifindex);
+		   "L3VNI_ADD vrf 0 vni 4000 rmac 00:00:00:00:00:00 ip 192.0.2.1 vrr 00:00:00:00:00:00");
 	check_sent("default VRF: and announced", first, want);
 }
 
@@ -1778,7 +1774,7 @@ static void subnet_rows(void)
 	unsigned int first;
 
 	red_devices();
-	snprintfrr(add, sizeof(add), RED_ADD_FMT, red_l3svi->ifindex);
+	snprintfrr(add, sizeof(add), "%s", RED_ADD_FMT);
 	declare_red(RED_L3_JSON("4001"), RED_BD_JSON("bd100", "100"));
 	/* a commit looks at every subnet a second time, soon after it */
 	zebra_settle();
@@ -1856,8 +1852,7 @@ static void table_refused_rows(void)
 	check_l3("table refused: the L3VNI is held", RED_L3VNI, "held:");
 	vrf_device("LATE", UNNAMED_ID, 1030);
 	snprintfrr(want, sizeof(want),
-		   "VRF_DELETE vrf 30; VRF_ADD vrf 30 LATE; L3VNI_ADD vrf 30 vni 4001 rmac 02:00:00:00:00:28 ip 192.0.2.1 svi %u vrr 02:00:00:00:00:28; PREFIX_ADD vrf 30 10.1.0.0/24",
-		   svi->ifindex);
+		   "VRF_DELETE vrf 30; VRF_ADD vrf 30 LATE; L3VNI_ADD vrf 30 vni 4001 rmac 02:00:00:00:00:28 ip 192.0.2.1 vrr 02:00:00:00:00:28; PREFIX_ADD vrf 30 10.1.0.0/24");
 	check_sent_but_vni("table refused: with a table of its own all three", first, want);
 	check_l3("table refused: the L3VNI is bound", RED_L3VNI, "in VRF 30: 100");
 }
@@ -2092,7 +2087,7 @@ static void selection_into_rows(void)
 	vrf_device("GREEN", 40, 1040);
 	kernel_reads_end();
 	check_sent("selection: with one full replay after it", first,
-		   "VNI_ADD vrf 60 vni 101 ip 192.0.2.1 tenant 0 group 0.0.0.0 svi 0; VRF_ADD vrf 40 GREEN; DONE vrf 60 all vni 0 unasked");
+		   "VNI_ADD vrf 60 vni 101 ip 192.0.2.1 group 0.0.0.0 tenant RED svi none; VRF_ADD vrf 40 GREEN; DONE vrf 60 all vni 0 unasked");
 }
 
 /* The same VRF goes before the kernel's tables were read for it. */
@@ -2107,7 +2102,7 @@ static void selection_never_rows(void)
 	vxlan_new("vx-bd2", false, 101, 11);
 	vrf_device_gone("U");
 	check_sent("selection: renamed into the name and gone, what it told goes", first,
-		   "VNI_ADD vrf 60 vni 101 ip 192.0.2.1 tenant 0 group 0.0.0.0 svi 0; VNI_DEL vrf 60 vni 101; VRF_DELETE vrf 60; DONE vrf 60 all vni 0 incomplete not ready unasked");
+		   "VNI_ADD vrf 60 vni 101 ip 192.0.2.1 group 0.0.0.0 tenant RED svi none; VNI_DEL vrf 60 vni 101; VRF_DELETE vrf 60; DONE vrf 60 all vni 0 incomplete not ready unasked");
 	check_selected("selection: and none is selected", "off, none selected");
 }
 
@@ -2121,14 +2116,14 @@ static void selection_into_commit_rows(void)
 	first = sent_count();
 	vxlan_new("vx-bd2", false, 101, 11);
 	check_sent("selection: renamed into the name, a device is served in it", first,
-		   "VNI_ADD vrf 60 vni 101 ip 192.0.2.1 tenant 0 group 0.0.0.0 svi 0");
+		   "VNI_ADD vrf 60 vni 101 ip 192.0.2.1 group 0.0.0.0 tenant RED svi none");
 	check("selection: and makes nothing in the default VRF",
 	      vnis_in(zvrf_default()) ? "an instance" : "nothing", "nothing");
 	declare_over_u(RED_JSON, RED_BD_JSON("bd101", "101"));
 	check_selected("selection: a commit that changes nothing leaves it selected", "on, U");
 	kernel_reads_end();
 	check_sent("selection: with one full replay", first,
-		   "VNI_ADD vrf 60 vni 101 ip 192.0.2.1 tenant 0 group 0.0.0.0 svi 0; DONE vrf 60 all vni 0 unasked");
+		   "VNI_ADD vrf 60 vni 101 ip 192.0.2.1 group 0.0.0.0 tenant RED svi none; DONE vrf 60 all vni 0 unasked");
 }
 
 /* The domain removed: nothing takes the place of an L3 instance. */
@@ -2182,7 +2177,7 @@ static void vlan_blocked_l3_rows(void)
 
 	red_l3svi = red_svi_new("svi-l3", L3_VLAN);
 	svi_up(red_l3svi, true);
-	snprintfrr(add, sizeof(add), RED_ADD_FMT, red_l3svi->ifindex);
+	snprintfrr(add, sizeof(add), "%s", RED_ADD_FMT);
 	first = sent_count();
 	declare_red(RED_L3_JSON("4001"), "");
 	check_sent("blocked: a VLAN no message told of forwards", first, add);
@@ -2343,8 +2338,7 @@ static void subnet_before_l3vni_rows(void)
 	zebra_settle();
 	snprintfrr(want, sizeof(want),
 		   "PREFIX_DEL vrf 44 10.1.0.0/24; VRF_DELETE vrf 44; VRF_ADD vrf 44 BLUE; "
-		   "L3VNI_ADD vrf 44 vni 4002 rmac 02:00:00:00:00:29 ip 192.0.2.1 svi %u vrr 02:00:00:00:00:29",
-		   l3svi->ifindex);
+		   "L3VNI_ADD vrf 44 vni 4002 rmac 02:00:00:00:00:29 ip 192.0.2.1 vrr 02:00:00:00:00:29");
 	check_sent_but_vni("subnet before L3VNI: the name back, it goes first", first, want);
 }
 
@@ -4906,8 +4900,8 @@ static void subnet_vrf_gone_rows(void)
 	first = sent_count();
 	vrf_device("RED", BLUE_ID, RED_TABLE);
 	zebra_settle();
-	check_sent("subnet, VRF gone: the name back without the SVI, nothing is told of it", first,
-		   "VRF_ADD vrf 44 RED");
+	check_sent_but_vni("subnet, VRF gone: the name back without the SVI, no subnet is told",
+			   first, "VRF_ADD vrf 44 RED");
 	first = sent_count();
 	svi_moved(svi, BLUE_ID);
 	zebra_settle();
@@ -4916,8 +4910,8 @@ static void subnet_vrf_gone_rows(void)
 	first = sent_count();
 	vrf_device_gone("RED");
 	zebra_settle();
-	check_sent("subnet, VRF gone: the SVI in it to the end, the delete is in front too", first,
-		   "PREFIX_DEL vrf 44 10.1.0.0/24; VRF_DELETE vrf 44");
+	check_sent_but_vni("subnet, VRF gone: the SVI in it to the end, the delete is in front too",
+			   first, "PREFIX_DEL vrf 44 10.1.0.0/24; VRF_DELETE vrf 44");
 }
 
 /* The longest names a domain, a bridge domain and a vrf entry may have: 64 characters */

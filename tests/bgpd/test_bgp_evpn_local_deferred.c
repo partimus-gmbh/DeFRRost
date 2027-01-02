@@ -72,6 +72,8 @@
 #include "tests/bgpd/test_bgp_model_evpn_zebra.h"
 #include "tests/bgpd/test_bgp_model_process.h"
 
+#include "test_evpn_said.h"
+
 #define STEPS 5
 /* of those behind the peer's End-of-RIB: one less keeps the run short */
 #define STEPS_ALL_SAID 4
@@ -836,7 +838,7 @@ static void start(void)
 	bgp = bgp_get_default();
 	given("the default instance", !!bgp);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(bgp, bd_name(), &vtep, VRF_DEFAULT, mcast, 1100);
+	bgp_model_evpn_vni_add(bgp, bd_name(), l2_said(bd_name(), &vtep, VRF_DEFAULT, mcast, 1100));
 	bd100 = evpn_bd_lookup(bgp, VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100) && evpn_bd_held_rd(bd100));
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &segment);

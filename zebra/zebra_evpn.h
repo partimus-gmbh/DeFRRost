@@ -121,8 +121,7 @@ void zebra_evpn_print(struct zebra_evpn *zevpn, void **ctxt);
 void zebra_evpn_print_one(struct zebra_evpn *zevpn, void *arg);
 void zebra_evpn_print_one_detail(struct zebra_evpn *zevpn, void *arg);
 /*
- * The VRF of the SVI that the instance uses, as bgpd hears it, the default one
- * without an SVI. VRF_UNKNOWN: another VRF has the number of that VRF.
+ * The VRF of the SVI that the instance uses, the default one without an SVI. VRF_UNKNOWN: another VRF has the number of that VRF.
  */
 vrf_id_t zebra_evpn_svi_vrf_id(const struct zebra_evpn *zevpn);
 /*

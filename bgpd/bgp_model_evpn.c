@@ -134,19 +134,14 @@ struct mevpn_bd {
 	/*
 	 * What zebra binds of the VNI, changed only through the step of
 	 * bgp_evpn_bd_bind.h, and the incarnation of the VNI of the EVPN
-	 * instance it describes (0: none). zebra's last add (its observation:
-	 * VTEP, tenant VRF, group, SVI) holds while the binding is present or
-	 * stale.
+	 * instance it describes (0: none). What zebra's last add said holds
+	 * while the binding is present or stale.
 	 */
 	struct bgp_evpn_bd_bind_state bind;
 	uint64_t incarnation;
-	/* zero: the VXLAN device has no local address */
-	struct ipaddr vtep;
-	/* it was zero at the publish: the endpoint is the router-id (bgp_model_evpn_endpoint()) */
+	struct zapi_evpn_l2_said said;
+	/* it said no address at the publish: the endpoint is the router-id (bgp_model_evpn_endpoint()) */
 	bool endpoint_follows;
-	vrf_id_t tenant_vrf_id;
-	struct in_addr mcast_grp;
-	ifindex_t svi_ifindex;
 
 	/*
 	 * why it is not live, or live without all it is for, as shown last
@@ -246,13 +241,9 @@ struct mevpn_ipvrf {
 	struct bgp_evpn_link_bind_state bind;
 	uint64_t incarnation;
 	vrf_id_t vrf_id;
-	struct ethaddr svi_rmac;
-	struct ethaddr vrr_rmac;
-	/* as a bridge domain's vtep and endpoint_follows */
-	struct ipaddr originator;
+	struct zapi_evpn_l3_said said;
+	/* as a bridge domain's */
 	bool endpoint_follows;
-	ifindex_t svi_ifindex;
-	bool is_anycast_mac;
 
 	/* why it is not published */
 	enum mevpn_reason reason;
@@ -613,29 +604,10 @@ static enum mevpn_reason mevpn_rd_reason(const struct mevpn_rd *rd, char *buf, s
 }
 
 /*
- * The VRF zebra has under the number vrf_id now, NULL: none. One that
- * zebra took back is none, also while lib still has it.
- */
-static const struct vrf *mevpn_vrf_of(vrf_id_t vrf_id)
-{
-	struct vrf *vrf = vrf_lookup_by_id(vrf_id);
-
-	return vrf_is_enabled(vrf) ? vrf : NULL;
-}
-
-/* vrf_id is the number of bd's VRF now. */
-static bool mevpn_vrf_is_own(const struct mevpn_bd *bd, vrf_id_t vrf_id)
-{
-	const struct vrf *vrf = mevpn_vrf_of(vrf_id);
-
-	return vrf && !strcmp(vrf->name, bd->vrf);
-}
-
-/*
  * The reason shown of bd: the RD first (an object without it is live and
  * originates nothing), then the binding (one zebra has not added is not live,
- * zebra shows why), then the tenant's VRF (an object without it is live and
- * linked to no IP-VRF). With its detail.
+ * zebra shows why), then the tenant's VRF by zebra's word (an object without it
+ * is live and linked to no IP-VRF). With its detail.
  */
 static enum mevpn_reason mevpn_reason_of(struct mevpn_bd *bd)
 {
@@ -648,7 +620,7 @@ static enum mevpn_reason mevpn_reason_of(struct mevpn_bd *bd)
 			   "zebra has not added it, see show evpn vni %u", bd->vni);
 		return MEVPN_NOT_ADDED;
 	}
-	if (bd->svi_ifindex && !vrf_is_enabled(vrf_lookup_by_name(bd->vrf))) {
+	if (bd->said.svi == ZAPI_EVPN_SVI_NO_VRF) {
 		snprintfrr(bd->detail, sizeof(bd->detail), "the tenant's VRF %s is missing",
 			   bd->vrf);
 		return MEVPN_NO_TENANT_VRF;
@@ -746,9 +718,8 @@ static int mevpn_bind_do(struct mevpn_bd *bd, enum bgp_evpn_bd_bind_input input,
 	for (int k = 0; k < out.n; k++) {
 		switch (out.actions[k]) {
 		case BGP_EVPN_BD_DO_PUBLISH:
-			endpoint = bgp_model_evpn_endpoint(&bd->vtep, &bd->endpoint_follows);
-			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &endpoint, bd->tenant_vrf_id,
-						     bd->mcast_grp, bd->svi_ifindex);
+			endpoint = bgp_model_evpn_endpoint(&bd->said.source, &bd->endpoint_follows);
+			ret = bgp_evpn_local_vni_add(at->bgp, bd->vni, &endpoint, &bd->said);
 			/* a publish without a VNI makes it */
 			if (!at->vpn && at->bgp)
 				at->vpn = evpn_bd_lookup(at->bgp, bd->vni);
@@ -1144,10 +1115,9 @@ static bool mevpn_ipvrf_publish(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf
 
 	if (bgp_lookup_by_vrf_id(ip->vrf_id) != at->bgp_vrf)
 		return false;
-	endpoint = bgp_model_evpn_endpoint(&ip->originator, &ip->endpoint_follows);
-	return bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->svi_rmac, &ip->vrr_rmac,
-					&endpoint, ip->asymmetric, ip->svi_ifindex,
-					ip->is_anycast_mac) == 0;
+	endpoint = bgp_model_evpn_endpoint(&ip->said.source, &ip->endpoint_follows);
+	return bgp_evpn_local_l3vni_add(ip->l3vni, ip->vrf_id, &ip->said, &endpoint,
+					ip->asymmetric) == 0;
 }
 
 /* The debug line of an L3VNI that the echo of the full replay ends. */
@@ -2658,9 +2628,11 @@ static void mevpn_dropped_log(const char *what, const struct zapi_evpn_name *nam
  * since (by the object, or the full replay) is answered after this add,
  * with them. Without its RD it goes live and imports, it originates
  * nothing.
+ * An add for another Linux VRF than the object's publishes nothing: a commit
+ * has reached one of the two daemons.
  */
-int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name, struct ipaddr *vtep,
-			   vrf_id_t tenant_vrf_id, struct in_addr mcast_grp, ifindex_t svi_ifindex)
+int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name,
+			   const struct zapi_evpn_l2_said *said)
 {
 	struct mevpn_at at;
 	struct mevpn_bd *bd = mevpn_of_message(bgp, name, true, &at);
@@ -2671,10 +2643,13 @@ int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name, s
 		return 0;
 	}
 	was = mevpn_bind_current(bd, &at);
-	bd->vtep = *vtep;
-	bd->tenant_vrf_id = tenant_vrf_id;
-	bd->mcast_grp = mcast_grp;
-	bd->svi_ifindex = svi_ifindex;
+	if (bd->tenant[0] && strcmp(said->linux_vrf, bd->vrf)) {
+		if (BGP_DEBUG(zebra, ZEBRA))
+			zlog_debug("Rx VNI ADD of vpls %s for the VRF %s, it is in %s here",
+				   bd->vpls, said->linux_vrf, bd->vrf);
+		return mevpn_bind_do(bd, BGP_EVPN_BD_IN_ADD_OTHER_VRF, was, &at);
+	}
+	bd->said = *said;
 	return mevpn_bind_do(bd, BGP_EVPN_BD_IN_ADD, was, &at);
 }
 
@@ -3012,8 +2987,7 @@ bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp)
 }
 
 int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
-			     struct ethaddr *svi_rmac, struct ethaddr *vrr_rmac,
-			     struct ipaddr *originator, ifindex_t svi_ifindex, bool is_anycast_mac)
+			     const struct zapi_evpn_l3_said *said)
 {
 	struct mevpn_ipvrf *ip = mevpn.on ? mevpn_ipvrf_of_name(name) : NULL;
 	struct mevpn_ipvrf_at at;
@@ -3025,11 +2999,7 @@ int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
 	at.bgp_vrf = mevpn_ipvrf_instance(ip);
 	mevpn_ipvrf_bind_current(ip, &at);
 	ip->vrf_id = vrf_id;
-	ip->svi_rmac = *svi_rmac;
-	ip->vrr_rmac = *vrr_rmac;
-	ip->originator = *originator;
-	ip->svi_ifindex = svi_ifindex;
-	ip->is_anycast_mac = is_anycast_mac;
+	ip->said = *said;
 	mevpn_ipvrf_reason_set(ip, mevpn_rd_reason(&ip->rd, ip->detail, sizeof(ip->detail)));
 	/*
 	 * Published, or published again with what changed (the Router's MAC,
@@ -3143,6 +3113,20 @@ void bgp_model_evpn_vrf_changed(const struct vrf *vrf)
 	}
 }
 
+const char *bgp_model_evpn_vni_vrf(vni_t vni)
+{
+	const struct mevpn_bd *bd = mevpn_find(vni);
+
+	return bd ? bd->vrf : VRF_DEFAULT_NAME;
+}
+
+bool bgp_model_evpn_vni_endpoint_follows(vni_t vni)
+{
+	const struct mevpn_bd *bd = mevpn_find(vni);
+
+	return bd && bd->endpoint_follows;
+}
+
 uint32_t bgp_model_evpn_vni_evi(vni_t vni)
 {
 	const struct mevpn_bd *bd = mevpn_find(vni);
@@ -3211,24 +3195,27 @@ enum bgp_evpn_bd_link_reason bgp_model_evpn_bd_link(const struct evpn_bd *vpn, s
 	/* an IP-VRF is found by its VRF, its vrf entry says whose it is */
 	const struct mevpn_ipvrf *ip = bd && bd->tenant[0] ? mevpn_ipvrf_find(bd->vrf) : NULL;
 	/*
-	 * Routed is the SVI of bgpd's own VNI: zebra's last add outlives the
-	 * VNI it was about. The SVI was seen in a VRF by its number: it counts
-	 * while that is the number of the tenant's VRF, which can go and be
-	 * back under another one before zebra adds the VNI again. The L3VNI is the one the instance holds: the
-	 * IP-VRF's binding takes the outcome of an add only after it.
+	 * The word for the SVI is that of bgpd's own VNI: zebra's last add
+	 * outlives the VNI it was about. When the VRF goes and is back, zebra
+	 * takes the word back in front of the end. The L3VNI is the one the
+	 * instance holds: the IP-VRF's binding takes the outcome of an add only
+	 * after it.
 	 */
+	const struct vrf *vrf;
 	struct bgp_evpn_bd_link_in in = {
 		.bind = bd ? bd->bind.bind : BGP_EVPN_BD_ABSENT,
 		.tenant = bd ? bd->tenant : "",
-		.routed = bd && vpn->svi_ifindex && mevpn_vrf_is_own(bd, vpn->tenant_vrf_id),
+		.svi = vpn->svi,
 		.linked = vpn->bgp_vrf,
 	};
 
 	if (ip) {
 		/* a guess that saves the search of the instances, checked */
+		vrf = vrf_lookup_by_name(bd->vrf);
 		if (!at_hand)
 			at_hand = vpn->bgp_vrf ? vpn->bgp_vrf
-					       : bgp_lookup_by_vrf_id(vpn->tenant_vrf_id);
+				  : vrf	       ? bgp_lookup_by_vrf_id(vrf->vrf_id)
+					       : NULL;
 		in.instance = at_hand && mevpn_ipvrf_instance_runs(at_hand) &&
 					      mevpn_ipvrf_of(at_hand) == ip
 				      ? at_hand

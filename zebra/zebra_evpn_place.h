@@ -23,6 +23,7 @@
 #include "lib/prefix.h"
 #include "lib/vlan.h"
 #include "lib/vrf.h"
+#include "lib/zapi_evpn.h"
 
 #include "zebra/zebra_evpn_device.h"
 #include "zebra/zebra_evpn_inst.h"
@@ -211,6 +212,19 @@ extern struct zevpn_svi_wait zevpn_svi_wait_step(const struct zevpn_svi_wait *be
 /* The word of the instance with that value, word is that of zevpn_place_decide() */
 extern enum zevpn_word zevpn_svi_wait_word(const struct zevpn_svi_wait *wait, enum zevpn_word word);
 
+/* What decides about the word for the SVI of a bridge domain */
+struct zevpn_svi_facts {
+	/* its entry names a tenant */
+	bool tenant;
+	/* it has an SVI that is up */
+	bool up;
+	/* the VRF of the tenant runs, and the SVI is in that */
+	bool vrf_runs;
+	bool in_vrf;
+};
+
+extern enum zapi_evpn_svi zevpn_svi_word(const struct zevpn_svi_facts *f);
+
 /* Whether a device with this address and port is the one of the endpoint: "up", or why not */
 extern enum zevpn_word zevpn_endpoint_word(const struct zevpn_inst_endpoint *want,
 					   enum zevpn_fact source_fact, const struct ipaddr *source,
@@ -225,13 +239,11 @@ extern bool zevpn_endpoint_has_source(const struct zevpn_inst_endpoint *endpoint
 
 /* What a VNI_ADD or an L3VNI_ADD says, as it is encoded: a field that it does not have is zero */
 struct zevpn_content {
+	/* VNI_ADD */
+	struct zapi_evpn_l2_said l2;
+	/* L3VNI_ADD, the VRF is in its header */
 	vrf_id_t vrf_id;
-	ifindex_t svi;
-	struct ethaddr svi_mac;
-	struct ethaddr anycast_mac;
-	bool is_anycast;
-	struct ipaddr source;
-	struct in_addr group;
+	struct zapi_evpn_l3_said l3;
 };
 
 /* The last VNI_ADD or L3VNI_ADD, and the session of bgpd that got it */

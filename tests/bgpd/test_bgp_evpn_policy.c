@@ -650,7 +650,7 @@ int main(void)
 	assert(EVPN_ENABLED(def));
 	vni100 = evpn_bd_lookup(def, 100);
 	assert(vni100 && CHECK_FLAG(vni100->flags, EVPN_BD_FLAG_CFGD));
-	assert(bgp_lookup_by_vrf_id(vni100->tenant_vrf_id) == def);
+	assert(vni100->svi == ZAPI_EVPN_SVI_NO_TENANT);
 	probe_on_command = on_command;
 
 	vni_rd_cases();

@@ -47,6 +47,13 @@ for line in (
     "place of an address: it is whole or none",
     "place of an address: without a bridge domain it has one octet",
     "place of an address: no such kind, the name of an L3VNI",
+    "what an L3VNI has: it is whole or none",
+    "what an L3VNI has: two are the same exactly if they say the same",
+    "what an L3VNI has: no such address, no such shared MAC",
+    "what an L3VNI has: ZAPI_EVPN_L3_SAID_MAX octets are enough",
+    "what is said of a bridge domain: it is whole or none",
+    "what is said of a bridge domain: two are the same exactly if they say the same",
+    "what is said of a bridge domain: no such word, one that does not fit the name",
 ):
     TestZapiEvpn.okfail(line)
 TestZapiEvpn.exit_cleanly()

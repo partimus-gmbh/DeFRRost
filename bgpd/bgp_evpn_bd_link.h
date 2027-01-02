@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include "vxlan.h"
+#include "zapi_evpn.h"
 
 #include "bgpd/bgp_evpn_bd_bind.h"
 
@@ -45,8 +46,8 @@ struct bgp_evpn_bd_link_in {
 	 */
 	struct bgp *instance;
 	vni_t instance_l3vni;
-	/* bgpd's VNI of the bridge domain has an SVI, in the tenant's VRF as it is now */
-	bool routed;
+	/* zebra's word for the SVI of bgpd's VNI of the bridge domain */
+	enum zapi_evpn_svi svi;
 	/* the instance the bridge domain is linked to now, NULL for none */
 	const struct bgp *linked;
 };
