@@ -790,10 +790,11 @@ int if_is_running(const struct interface *ifp)
 
 /* Is the interface operative, eg. either UP & RUNNING
    or UP & !ZEBRA_INTERFACE_LINK_DETECTION and
-   if ptm checking is enabled, then ptm check has passed */
+   if ptm checking is enabled, then ptm check has passed.
+   One that zebra calls held down is not. */
 int if_is_operative(const struct interface *ifp)
 {
-	return ((ifp->flags & IFF_UP) &&
+	return ((ifp->flags & IFF_UP) && !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_HELD_DOWN) &&
 		(((ifp->flags & IFF_RUNNING)
 #ifdef IFF_LOWER_UP
 		  && (ifp->flags & IFF_LOWER_UP)
@@ -806,7 +807,7 @@ int if_is_operative(const struct interface *ifp)
    or UP & !ZEBRA_INTERFACE_LINK_DETECTION, without PTM check */
 int if_is_no_ptm_operative(const struct interface *ifp)
 {
-	return ((ifp->flags & IFF_UP) &&
+	return ((ifp->flags & IFF_UP) && !CHECK_FLAG(ifp->status, ZEBRA_INTERFACE_HELD_DOWN) &&
 		(((ifp->flags & IFF_RUNNING)
 #ifdef IFF_LOWER_UP
 		  && (ifp->flags & IFF_LOWER_UP)

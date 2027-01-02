@@ -241,6 +241,23 @@ static bool every_told(void)
 	return ok;
 }
 
+/* The link of an interface behind an add, as it was and as it is. */
+static bool every_link(void)
+{
+	static const uint32_t sessions[] = { ZAPI_SESSION_NONE, 1, UINT32_MAX };
+	bool ok = true;
+
+	for (size_t told = 0; told < array_size(sessions); told++) {
+		ok &= zapi_told_link(sessions[told], false, false) == ZAPI_LINK_SAME;
+		ok &= zapi_told_link(sessions[told], true, true) == ZAPI_LINK_SAME;
+		ok &= zapi_told_link(sessions[told], true, false) ==
+		      (told ? ZAPI_LINK_DOWN : ZAPI_LINK_SAME);
+		ok &= zapi_told_link(sessions[told], false, true) ==
+		      (told ? ZAPI_LINK_UP : ZAPI_LINK_SAME);
+	}
+	return ok;
+}
+
 #define N_THINGS 3
 #define N_ROUNDS 3
 
@@ -335,6 +352,7 @@ int main(int argc, char **argv)
 	       without.ok && without.ended == 0 && without.sequences > with_rule.sequences);
 
 	result("what a client has from zebra, by the session that told it", every_told());
+	result("the link of an interface behind an add", every_link());
 	result("every inventory of three sessions, complete or not",
 	       every_inventory_from_every_start());
 

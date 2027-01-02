@@ -22,7 +22,11 @@ unsigned int zif_tell_steps(enum zif_tell_event event, const struct zif_tell_fac
 		return ZIF_SAY_ADD | ZIF_GIVE_ADDRESSES |
 		       (usable ? ZIF_SAY_UP | ZIF_GIVE_ROUTES : 0);
 	case ZIF_TELL_SETTLED:
-		return facts->told && usable ? ZIF_SAY_UP | ZIF_GIVE_ROUTES : 0;
+		if (!facts->told)
+			return 0;
+		if (usable)
+			return ZIF_SAY_UP | ZIF_GIVE_ROUTES;
+		return facts->link_up && facts->protodown ? ZIF_SAY_DOWN : 0;
 	case ZIF_TELL_LEAVES:
 		return ZIF_TAKE_ADDRESSES | (facts->told ? ZIF_SAY_GONE : 0);
 	}

@@ -270,6 +270,11 @@ struct interface {
 #define ZEBRA_INTERFACE_LINKDETECTION (1 << 2)
 #define ZEBRA_INTERFACE_VRF_LOOPBACK (1 << 3)
 #define ZEBRA_INTERFACE_DUMMY (1 << 4)
+/*
+ * In a client alone: zebra has it from the kernel that the device is held protodown.
+ * It is down then, whatever its flags and link detection say.
+ */
+#define ZEBRA_INTERFACE_HELD_DOWN (1 << 5)
 
 	/* Interface flags. */
 	uint64_t flags;

@@ -843,8 +843,8 @@ static void if_tell(struct interface *ifp, enum zif_tell_event event, bool settl
 		zebra_interface_delete_update(ifp);
 	if (steps & ZIF_SAY_ADD)
 		zebra_interface_add_update(ifp);
-	if (steps & ZIF_SAY_UP)
-		zebra_interface_up_update(ifp);
+	if (steps & (ZIF_SAY_UP | ZIF_SAY_DOWN))
+		zebra_interface_state_update(ifp);
 	if (steps & ZIF_GIVE_ADDRESSES) {
 		frr_each (if_connected, ifp->connected, ifc)
 			if (CHECK_FLAG(ifc->conf, ZEBRA_IFC_REAL))
@@ -1076,7 +1076,7 @@ static void if_up_users(struct interface *ifp, bool install_connected)
 			  __func__, ifp->name);
 		return;
 	}
-	zebra_interface_up_update(ifp);
+	zebra_interface_state_update(ifp);
 
 	if_nbr_ipv6ll_to_ipv4ll_neigh_add_all(ifp);
 
@@ -2724,6 +2724,9 @@ static void zebra_if_dplane_ifp_apply(struct zebra_dplane_ctx *ctx)
 						frrtrace(3, frr_zebra, if_dplane_ifp_handling,
 							 name, ifp->ifindex, 3);
 					}
+				} else {
+					/* PTM has it down: the rest of the message is news */
+					zebra_interface_state_update(ifp);
 				}
 			} else {
 				ifp->flags = flags;

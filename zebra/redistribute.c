@@ -643,31 +643,6 @@ stream_failure:
 	return;
 }
 
-/* Interface up information. */
-void zebra_interface_up_update(struct interface *ifp)
-{
-	const struct zebra_if *zif = ifp->info;
-	struct zserv *client;
-
-	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_debug("MESSAGE: ZEBRA_INTERFACE_UP %s vrf %s(%u)",
-			   ifp->name, ifp->vrf->name, ifp->vrf->vrf_id);
-
-	if (zif->told && (ifp->ptm_status || !ifp->ptm_enable)) {
-		frr_each (zserv_client_list, &zrouter.client_list, client) {
-			/* Do not send unsolicited messages to synchronous
-			 * clients.
-			 */
-			if (client->synchronous)
-				continue;
-
-			zsend_interface_update(ZEBRA_INTERFACE_UP,
-					       client, ifp);
-			zsend_interface_link_params(client, ifp);
-		}
-	}
-}
-
 /* Down for the clients, if they have the interface. */
 static void interface_down_tell(struct interface *ifp)
 {
@@ -678,8 +653,8 @@ static void interface_down_tell(struct interface *ifp)
 		return;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
-		zlog_debug("MESSAGE: ZEBRA_INTERFACE_DOWN %s vrf %s(%u)",
-			   ifp->name, ifp->vrf->name, ifp->vrf->vrf_id);
+		zlog_debug("MESSAGE: ZEBRA_INTERFACE_DOWN %s vrf %s(%u)", ifp->name,
+			   ifp->vrf->name, ifp->vrf->vrf_id);
 
 	frr_each (zserv_client_list, &zrouter.client_list, client) {
 		/* Do not send unsolicited messages to synchronous clients. */
@@ -687,6 +662,36 @@ static void interface_down_tell(struct interface *ifp)
 			continue;
 
 		zsend_interface_update(ZEBRA_INTERFACE_DOWN, client, ifp);
+	}
+}
+
+/*
+ * What the clients hear of an interface that they have, with all that zebra has of it:
+ * up when it can be used, else down. This is the only place that says up.
+ */
+void zebra_interface_state_update(struct interface *ifp)
+{
+	const struct zebra_if *zif = ifp->info;
+	struct zserv *client;
+
+	if (!zebra_if_is_usable(ifp)) {
+		interface_down_tell(ifp);
+		return;
+	}
+	if (!zif->told)
+		return;
+
+	if (IS_ZEBRA_DEBUG_EVENT)
+		zlog_debug("MESSAGE: ZEBRA_INTERFACE_UP %s vrf %s(%u)", ifp->name, ifp->vrf->name,
+			   ifp->vrf->vrf_id);
+
+	frr_each (zserv_client_list, &zrouter.client_list, client) {
+		/* Do not send unsolicited messages to synchronous clients. */
+		if (client->synchronous)
+			continue;
+
+		zsend_interface_update(ZEBRA_INTERFACE_UP, client, ifp);
+		zsend_interface_link_params(client, ifp);
 	}
 }
 
@@ -729,7 +734,7 @@ void zebra_interface_delete_update(struct interface *ifp)
 	if (!zif->told)
 		return;
 	/* one that is down is down for them too */
-	if (if_is_operative(ifp))
+	if (zebra_if_is_usable(ifp))
 		interface_down_tell(ifp);
 	zif->told = false;
 
