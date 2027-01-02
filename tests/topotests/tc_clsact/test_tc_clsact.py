@@ -29,9 +29,8 @@ gets an operator's plain ingress qdisc before they start, r1-eth5 nothing.
   preference deleted, a filter at another preference, and the clsact
   deleted are logged decoded with their device, parent, preference,
   protocol and handle.
-- Startup: zebra reads the ingress filters of each device that has a
-  clsact or an ingress qdisc, each filter as an event of the read, and
-  logs the end of each read. A device without one is not read.
+- Startup: zebra leaves the operator's clsacts, their filters and the
+  plain ingress qdisc as they were, and creates no clsact where none is.
 - Results: sharpd learns the result of each of its requests, done or
   refused with the kernel's reason: the filter the foreign one keeps out
   is refused, a remove of what is not there is done, and so is a remove
@@ -106,8 +105,7 @@ def tgen(request):
     r1.cmd_raises("tc qdisc add dev r1-eth2 clsact")
     add_by_hand(r1, "r1-eth2", *FOREIGN2)
     r1.cmd_raises("tc qdisc add dev r1-eth4 ingress")
-    r1.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    r1.load_config(TopoRouter.RD_SHARP)
+    r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "sharpd"])
     tgen.start_router()
     out = r1.vtysh_cmd("debug zebra tc")
     assert "TC debugging is on" in out, out
@@ -193,24 +191,17 @@ def ifindex(r1, dev):
     return json.loads(r1.cmd_raises("ip -j link show dev " + dev))[0]["ifindex"]
 
 
-def test_startup_read(tgen):
-    """zebra read the operator's filters of r1-eth1 and r1-eth2 at startup,
-    and r1-eth4 (an ingress qdisc, no filter): each read ended. r1-eth0
-    has no clsact and was not read."""
+def test_startup_state(tgen):
+    """After zebra's start the operator's filters of r1-eth1 and r1-eth2
+    are in their clsacts, r1-eth4 keeps its plain ingress qdisc, and r1-eth0
+    has no clsact."""
     r1 = tgen.gears["r1"]
-    for dev, foreign in (("r1-eth1", FOREIGN1), ("r1-eth2", FOREIGN2)):
-        pref, proto, handle, mac = foreign
-        expect_log(
-            r1,
-            0,
-            filter_event("read", ifindex(r1, dev), pref, PROTO[proto], handle)
-            + r" dst-mac %s" % mac,
-        )
-    for dev in ("r1-eth1", "r1-eth2", "r1-eth4"):
-        expect_log(r1, 0, r"tc filter read: ifindex %d: done" % ifindex(r1, dev))
-    assert not re.search(
-        r"tc filter read: ifindex %d:" % ifindex(r1, "r1-eth0"), log_since(r1, 0)
-    ), "r1-eth0 was read"
+    expect_ingress(r1, "r1-eth1", [hand(FOREIGN1)])
+    expect_ingress(r1, "r1-eth2", [hand(FOREIGN2)])
+    for dev in ("r1-eth1", "r1-eth2"):
+        assert qdiscs(r1, dev).count("clsact") == 1, qdiscs(r1, dev)
+    assert "ingress" in qdiscs(r1, "r1-eth4"), qdiscs(r1, "r1-eth4")
+    assert "clsact" not in qdiscs(r1, "r1-eth0"), qdiscs(r1, "r1-eth0")
 
 
 def test_clsact_created_when_absent(tgen):

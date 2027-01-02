@@ -50,7 +50,7 @@ be specified (:ref:`common-invocation-options`).
 
 .. code-block:: shell
 
-   # /usr/lib/frr/bgpd -d -f /some-folder/bgpd.conf -l 100.0.1.2 -l fd00::2:2
+   # /usr/lib/frr/bgpd -d -l 100.0.1.2 -l fd00::2:2
 
 .. option:: -n, --no_kernel
 

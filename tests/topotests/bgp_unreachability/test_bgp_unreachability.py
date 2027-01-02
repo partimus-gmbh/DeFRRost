@@ -97,11 +97,9 @@ def setup_module(mod):
     tgen.start_topology()
 
     for _, (rname, router) in enumerate(tgen.routers().items(), 1):
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, f"{rname}/zebra.conf")
-        )
-        router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, f"{rname}/bgpd.conf"), "--model"
+        router.load_frr_config(
+            os.path.join(CWD, f"{rname}/frr.conf"),
+            daemons=["zebra", ("bgpd", "--model")],
         )
 
     tgen.start_router()

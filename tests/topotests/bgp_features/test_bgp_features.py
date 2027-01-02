@@ -112,6 +112,16 @@ def build_topo(tgen):
 #####################################################
 
 
+# the daemons each router runs
+DAEMONS = {
+    "r1": ["zebra", ("bgpd", "--model"), "ospfd", "ospf6d"],
+    "r2": ["zebra", ("bgpd", "--model"), "ospfd", "ospf6d"],
+    "r3": ["zebra", "ospfd", "ospf6d"],
+    "r4": ["zebra", ("bgpd", "--model")],
+    "r5": ["zebra", ("bgpd", "--model")],
+}
+
+
 def setup_module(module):
     tgen = Topogen(build_topo, module.__name__)
     tgen.start_topology()
@@ -119,26 +129,9 @@ def setup_module(module):
     # Starting Routers
     router_list = tgen.routers()
     for rname, router in router_list.items():
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)), daemons=DAEMONS[rname]
         )
-        if os.path.exists(os.path.join(CWD, "{}/bgpd.conf".format(rname))):
-            logger.info("{} uses BGPd".format(rname))
-            router.load_config(
-                TopoRouter.RD_BGP,
-                os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-                "--model",
-            )
-        if os.path.exists(os.path.join(CWD, "{}/ospfd.conf".format(rname))):
-            logger.info("{} uses OSPFd".format(rname))
-            router.load_config(
-                TopoRouter.RD_OSPF, os.path.join(CWD, "{}/ospfd.conf".format(rname))
-            )
-        if os.path.exists(os.path.join(CWD, "{}/ospf6d.conf".format(rname))):
-            logger.info("{} uses OSPF6d".format(rname))
-            router.load_config(
-                TopoRouter.RD_OSPF6, os.path.join(CWD, "{}/ospf6d.conf".format(rname))
-            )
         router.start()
 
 

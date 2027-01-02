@@ -4,19 +4,16 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The files mgmtd reads at a start describe one configuration together, the
-YANG sections of the per-daemon files included.
+The YANG section of frr.conf at a start describes the configuration.
 
-r1 keeps its configuration per daemon, each file with a section of its
-own: zebra.conf the route-map RZ and the BGP instance (AS 65001),
-staticd.conf the prefix-list PS, mgmtd.conf the access-list AM, the
-route-map RM and the input queue limit of all BGP instances. r2 holds the
-same in one section of an integrated frr.conf. r3 and r4 hold what r1 and
-r2 hold, each file with the line "end" before its section, as "show
-running-config" prints it. All run bgpd --model. After the start,
-mgmtd's running data, zebra and bgpd hold all of it on each router.
+r2 holds in one section of its frr.conf the route-map RZ and the BGP
+instance (AS 65001), the prefix-list PS, the access-list AM, the
+route-map RM and the input queue limit of all BGP instances. r4 holds the
+same with the line "end" before its section, as "show running-config"
+prints it. Both run bgpd --model. After the start, mgmtd's running data,
+zebra and bgpd hold all of it on each router.
 
-    r1, r2, r3, r4 --- s1
+    r2, r4 --- s1
 """
 
 import os
@@ -24,14 +21,14 @@ import re
 
 import pytest
 from lib.policy_model import FILTER, ROUTE_MAP, running
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.staticd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-ROUTERS = ["r1", "r2", "r3", "r4"]
+ROUTERS = ["r2", "r4"]
 ROUTE_MAPS = ["RM", "RZ"]
 PREFIX_LISTS = ["PS"]
 ACCESS_LISTS = ["AM"]
@@ -45,15 +42,7 @@ POLICY_DAEMONS = ["zebra", "bgpd"]
 def tgen(request):
     tgen = Topogen({"s1": tuple(ROUTERS)}, request.module.__name__)
     tgen.start_topology()
-    for name in ("r1", "r3"):
-        router = tgen.gears[name]
-        path = os.path.join(CWD, name)
-        router.load_config(TopoRouter.RD_ZEBRA, os.path.join(path, "zebra.conf"))
-        router.load_config(TopoRouter.RD_STATIC, os.path.join(path, "staticd.conf"))
-        # after zebra, which copies its file to mgmtd.conf
-        router.load_config(TopoRouter.RD_MGMTD, os.path.join(path, "mgmtd.conf"))
-        router.load_config(TopoRouter.RD_BGP, None, "--model")
-    for name in ("r2", "r4"):
+    for name in ROUTERS:
         tgen.gears[name].load_frr_config(
             os.path.join(CWD, name, "frr.conf"),
             extra_daemons=[("bgpd", "--model"), "staticd"],

@@ -1156,47 +1156,35 @@ def start_topology(tgen, bgp_model=False):
                     feature.add("ospf6")
                     break
 
-        # Loading empty mgmtd.conf file to router, to start the mgmtd daemon
-        router.load_config(
-            TopoRouter.RD_MGMTD, "{}/{}/mgmtd.conf".format(tgen.logdir, rname)
-        )
+        # Starting the mgmtd daemon
+        router.load_config(TopoRouter.RD_MGMTD, "")
 
-        # Loading empty zebra.conf file to router, to start the zebra deamon
-        router.load_config(
-            TopoRouter.RD_ZEBRA, "{}/{}/zebra.conf".format(tgen.logdir, rname)
-        )
+        # Starting the zebra daemon
+        router.load_config(TopoRouter.RD_ZEBRA, "")
 
-        # Loading empty bgpd.conf file to router, to start the bgp deamon
+        # Starting the bgp daemon
         if "bgp" in feature:
             router.load_config(
                 TopoRouter.RD_BGP,
-                "{}/{}/bgpd.conf".format(tgen.logdir, rname),
+                "",
                 _with_model(tgen, rname) if bgp_model else None,
             )
 
-        # Loading empty pimd.conf file to router, to start the pim deamon
+        # Starting the pim daemon
         if "pim" in feature:
-            router.load_config(
-                TopoRouter.RD_PIM, "{}/{}/pimd.conf".format(tgen.logdir, rname)
-            )
+            router.load_config(TopoRouter.RD_PIM, "")
 
-        # Loading empty pimd.conf file to router, to start the pim deamon
+        # Starting the pim daemon
         if "pim6" in feature:
-            router.load_config(
-                TopoRouter.RD_PIM6, "{}/{}/pim6d.conf".format(tgen.logdir, rname)
-            )
+            router.load_config(TopoRouter.RD_PIM6, "")
 
         if "ospf" in feature:
-            # Loading empty ospf.conf file to router, to start the ospf deamon
-            router.load_config(
-                TopoRouter.RD_OSPF, "{}/{}/ospfd.conf".format(tgen.logdir, rname)
-            )
+            # Starting the ospf daemon
+            router.load_config(TopoRouter.RD_OSPF, "")
 
         if "ospf6" in feature:
-            # Loading empty ospf.conf file to router, to start the ospf deamon
-            router.load_config(
-                TopoRouter.RD_OSPF6, "{}/{}/ospf6d.conf".format(tgen.logdir, rname)
-            )
+            # Starting the ospf daemon
+            router.load_config(TopoRouter.RD_OSPF6, "")
 
     # Starting routers
     logger.info("Starting all routers once topology is created")

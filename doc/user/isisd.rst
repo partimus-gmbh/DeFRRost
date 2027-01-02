@@ -27,7 +27,7 @@ must be too.
 *isisd* is a backend of *mgmtd*. *mgmtd* holds the configuration of *isisd*:
 the ``router isis`` nodes, the IS-IS settings of the interfaces, the key
 chains and affinity maps they use, and the host and logging settings.
-*mgmtd* reads it from :file:`frr.conf` (or :file:`isisd.conf`) and gives it
+*mgmtd* takes it from :file:`frr.conf` and gives it
 to *isisd* every time *isisd* connects, so *isisd* restarted alone gets its
 instances back. *isisd* generates its LSPs once that configuration is
 applied, and not again when it is given unchanged (*mgmtd* restarted with the
@@ -970,7 +970,7 @@ A simple example:
 
 A Traffic Engineering configuration, with Inter-ASv2 support.
 
-First, the :file:`zebra.conf` part:
+First, the part of :file:`frr.conf` for *zebra*:
 
 .. code-block:: frr
 
@@ -1009,7 +1009,7 @@ First, the :file:`zebra.conf` part:
      neighbor 10.1.1.2 as 65000
 
 
-Then the :file:`isisd.conf` itself:
+Then the part for *isisd*:
 
 .. code-block:: frr
 

@@ -69,7 +69,6 @@ def build_topo(tgen):
 
 
 def setup_module(module):
-
     thisDir = os.path.dirname(os.path.realpath(__file__))
     tgen = Topogen(build_topo, module.__name__)
     tgen.start_topology()
@@ -78,8 +77,9 @@ def setup_module(module):
 
     # Starting Routers
     for router in ["r1", "r2", "r3"]:
-        net[router].loadConf("zebra", "%s/%s/zebra.conf" % (thisDir, router))
-        net[router].loadConf("ldpd", "%s/%s/ldpd.conf" % (thisDir, router))
+        net[router].loadConf("frr", "%s/%s/frr.conf" % (thisDir, router))
+        net[router].loadConf("zebra", "")
+        net[router].loadConf("ldpd", "")
         tgen.gears[router].start()
 
     # For debugging after starting FRR daemons, uncomment the next line
@@ -87,13 +87,11 @@ def setup_module(module):
 
 
 def teardown_module(module):
-
     tgen = get_topogen()
     tgen.stop_topology()
 
 
 def test_default_behaviour():
-
     global fatal_error
 
     # Skip if previous fatal error condition is raised
@@ -159,7 +157,6 @@ def test_default_behaviour():
 
 
 def test_disable_establish_hello():
-
     global fatal_error
 
     # Skip if previous fatal error condition is raised
@@ -223,7 +220,6 @@ def test_disable_establish_hello():
 
 
 if __name__ == "__main__":
-
     # To suppress tracebacks, either use the following pytest call or add "--tb=no" to cli
     # retval = pytest.main(["-s", "--tb=no"])
     retval = pytest.main(["-s"])

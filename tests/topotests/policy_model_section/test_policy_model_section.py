@@ -8,10 +8,9 @@ Route-maps, access-lists and prefix-lists are model-driven: they live in
 the YANG section of the configuration file, the MD-CLI and mgmtd's native
 front end edit them, and no text command writes or prints them.
 
-r1 keeps its configuration per daemon: zebra.conf holds the interfaces
-and the section (the library copies it to mgmtd.conf), ospfd.conf the
-OSPF instance with the text binding "redistribute connected route-map RM".
-r2 holds the same in one frr.conf. The section holds the prefix-list PL,
+r1 and r2 hold in their frr.conf the interfaces, the OSPF instance with
+the text binding "redistribute connected route-map RM" and the section.
+The section holds the prefix-list PL,
 the route-map RM (match PL, set metric 77) and the route-map BM with a BGP
 clause. r3 is an OSPF neighbor of both and observes their AS-external
 LSAs.
@@ -27,7 +26,7 @@ import pytest
 from lib import topotest
 from lib.mgmt_edit import config_loads_ok, config_refused, native_edit_ok
 from lib.policy_model import FILTER, ROUTE_MAP, running
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.ospfd, pytest.mark.mgmtd]
@@ -38,7 +37,7 @@ DIVIDER = "yang-config json"
 RELOAD = "/usr/lib/frr/frr-reload.py"
 ROUTER_IDS = {"r1": "1.1.1.1", "r2": "2.2.2.2", "r3": "3.3.3.3"}
 # the file of each router that holds the section after write memory
-SAVED = {"r1": "/etc/frr/mgmtd.conf", "r2": "/etc/frr/frr.conf"}
+SAVED = {"r1": "/etc/frr/frr.conf", "r2": "/etc/frr/frr.conf"}
 # a line of the text part that prints a route-map or a list
 POLICY_LINE = re.compile(
     r"^(route-map|access-list|(ip|ipv6|mac) (prefix-list|access-list))\b"
@@ -59,10 +58,7 @@ def second(router):
 def tgen(request):
     tgen = Topogen({"s1": ("r1", "r3"), "s2": ("r2", "r3")}, request.module.__name__)
     tgen.start_topology()
-    r1 = tgen.gears["r1"]
-    r1.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r1/zebra.conf"))
-    r1.load_config(TopoRouter.RD_STATIC, None)
-    r1.load_config(TopoRouter.RD_OSPF, os.path.join(CWD, "r1/ospfd.conf"))
+    tgen.gears["r1"].load_frr_config(os.path.join(CWD, "r1/frr.conf"))
     tgen.gears["r2"].load_frr_config(os.path.join(CWD, "r2/frr.conf"))
     tgen.gears["r3"].load_frr_config(os.path.join(CWD, "r3/frr.conf"))
     tgen.start_router()
@@ -152,7 +148,8 @@ def test_started(tgen):
     mgmtd's running holds both modules."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
-    config_loads_ok(tgen.gears["r2"])
+    for name in ("r1", "r2"):
+        config_loads_ok(tgen.gears[name])
     config_loads_ok(tgen.gears["r3"])
     converged(tgen)
     holds_policy(tgen)
@@ -231,11 +228,7 @@ def test_write_memory_and_restart(tgen):
     for name in ("r1", "r2"):
         node = tgen.gears[name]
         out = node.vtysh_cmd("write memory")
-        # integrated: [OK], per daemon: a line per file
-        assert "[OK]" in out or SAVED[name] in out.replace("//", "/"), "%s: %s" % (
-            name,
-            out,
-        )
+        assert "[OK]" in out, "%s: %s" % (name, out)
         saved = node.cmd_raises("cat " + SAVED[name])
         _, divider, section = saved.partition("\n%s\n" % DIVIDER)
         assert divider, "%s: no section in %s\n%s" % (name, SAVED[name], saved)
@@ -243,7 +236,8 @@ def test_write_memory_and_restart(tgen):
         assert ROUTE_MAP in section and FILTER in section, section
     for name in ("r1", "r2"):
         restart(tgen.gears[name])
-    config_loads_ok(tgen.gears["r2"])
+    for name in ("r1", "r2"):
+        config_loads_ok(tgen.gears[name])
     converged(tgen)
     holds_policy(tgen)
 
@@ -309,14 +303,9 @@ def test_rejected_section(tgen):
         entry["ipv4-prefix-length-greater-or-equal"] = 16
         node.cmd("rm -f %s.yang-rejected" % path)
         write_file(node, path, saved_file(node, path, section))
-        if name == "r1":
-            # mgmtd reads zebra.conf too: its section must not load either
-            text = node.cmd_raises("sed '/^%s/,$d' /etc/frr/zebra.conf" % DIVIDER)
-            write_file(node, "/etc/frr/zebra.conf", text)
         restart(node)
-        if name == "r2":
-            loads, node.net.config_loads = node.net.config_loads, []
-            assert loads and loads[-1][0] != 0, "the load was not refused: %s" % loads
+        loads, node.net.config_loads = node.net.config_loads, []
+        assert loads and loads[-1][0] != 0, "the load was not refused: %s" % loads
         kept = node.cmd_raises("cat %s.yang-rejected" % path)
         assert "ipv4-prefix-length-greater-or-equal" in kept, kept
         assert policy_in_running(node) == ([], []), policy_in_running(node)

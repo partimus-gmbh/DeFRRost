@@ -66,16 +66,9 @@ def setup_module(mod):
     tgen.gears["r3"].cmd("ip address add dev vrf1 192.0.2.8/32")
 
     for _, (rname, router) in enumerate(router_list.items(), 1):
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_BGP,
-            os.path.join(CWD, "{}/bgpd.conf".format(rname)),
-            "--model",
-        )
-        router.load_config(
-            TopoRouter.RD_LDP, os.path.join(CWD, "{}/ldpd.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)),
+            daemons=["zebra", ("bgpd", "--model"), "ldpd"],
         )
 
     tgen.start_router()

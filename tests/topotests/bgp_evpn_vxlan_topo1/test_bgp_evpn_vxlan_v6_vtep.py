@@ -130,7 +130,7 @@ def setup_module(mod):
     # This is a sample of configuration loading.
     router_list = tgen.routers()
 
-    # For all registered routers, load the zebra configuration file
+    # For all registered routers, load the configuration file
     for rname, router in router_list.items():
         if rname in ("PE1", "PE2"):
             router.load_frr_config(
@@ -138,16 +138,9 @@ def setup_module(mod):
                 extra_daemons=[("bgpd", "--model")],
             )
             continue
-        router.load_config(
-            TopoRouter.RD_ZEBRA,
-            os.path.join(CWD, "{}/zebra_v6_vtep.conf".format(rname)),
-        )
-        router.load_config(
-            TopoRouter.RD_OSPF6,
-            os.path.join(CWD, "{}/ospfd_v6_vtep.conf".format(rname)),
-        )
-        router.load_config(
-            TopoRouter.RD_BGP, os.path.join(CWD, "{}/bgpd_v6_vtep.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr_v6_vtep.conf".format(rname)),
+            daemons=["zebra", "ospf6d", "bgpd"],
         )
 
     # After loading the configurations, this function loads configured daemons.

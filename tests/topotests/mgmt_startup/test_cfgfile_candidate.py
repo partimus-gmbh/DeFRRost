@@ -4,12 +4,11 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-After mgmtd's start from configuration files its candidate holds what its
-running holds, so that the first commit after the start changes only what
-its edit changes, whichever front end sends it.
+After mgmtd's start from a configuration file its candidate holds what
+its running holds, so that the first commit after the start changes only
+what its edit changes, whichever front end sends it.
 
-r1 starts from a per-daemon zebra.conf, which mgmtd reads itself, r2 from
-an integrated frr.conf, which vtysh loads. Both hold an interface and two
+r2 starts from frr.conf, which vtysh loads. It holds an interface and two
 static routes. A native merge of the root that only adds the description
 of another interface must be accepted and leave the interface and the
 routes in place.
@@ -21,7 +20,7 @@ import os
 import pytest
 from lib.common_config import step
 from lib.mgmt_edit import native_edit_ok
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 from util import check_kernel
 
 pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
@@ -33,18 +32,14 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 def tgen(request):
     "Setup/Teardown the environment and provide tgen argument to tests"
 
-    tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
+    tgen = Topogen({"s1": ("r2",)}, request.module.__name__)
     tgen.start_topology()
 
-    tgen.gears["r1"].load_config(
-        TopoRouter.RD_ZEBRA, os.path.join(CWD, "split_r1", "zebra.conf")
-    )
     tgen.gears["r2"].load_frr_config(os.path.join(CWD, "unified_r2", "frr.conf"))
 
-    # The routers' daemons only: TopoRouter.start() goes on with classic
-    # commands on a router with per-daemon files, and a classic command first
-    # takes running into a candidate older than it (lib/command.c). The
-    # checks are on what the start alone leaves.
+    # The routers' daemons only: a classic command first takes running into
+    # a candidate older than it (lib/command.c). The checks are on what the
+    # start alone leaves.
     for router in tgen.routers().values():
         result = router.net.startRouter(tgen)
         assert result == "", "%s: %s" % (router.name, result)
@@ -80,7 +75,7 @@ def check_started(router):
     return running
 
 
-@pytest.mark.parametrize("rname", ["r1", "r2"])
+@pytest.mark.parametrize("rname", ["r2"])
 def test_candidate_is_running_after_start(tgen, rname):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -96,7 +91,7 @@ def test_candidate_is_running_after_start(tgen, rname):
     )
 
 
-@pytest.mark.parametrize("rname", ["r1", "r2"])
+@pytest.mark.parametrize("rname", ["r2"])
 def test_root_merge_after_start(tgen, rname):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)

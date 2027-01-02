@@ -19,6 +19,7 @@
 #include "lib/northbound_cli.h"
 #include "lib/vty.h"
 #include "mgmtd/mgmt.h"
+#include "mgmtd/mgmt_conf_files.h"
 #include "mgmtd/mgmt_fe_adapter.h"
 #include "mgmtd/mgmt_startup.h"
 #include "lib/mgmt_backends.h"
@@ -83,7 +84,7 @@ void vty_mgmt_resume_response(struct vty *vty, int ret)
 }
 
 /* ======================================================= */
-/* Startup Read Config Files for all mgmt-enabled daemons. */
+/* The start of the configuration.                        */
 /* ======================================================= */
 
 /* Whether path is proven absent: an open that failed for another cause is no absence. */
@@ -95,101 +96,59 @@ static bool mgmt_config_absent(const char *path)
 }
 
 /*
- * One configuration file of mgmtd's own into vty, if it exists. Whether all of
- * it went into the candidate: absent, or opened and read without an error,
- * its YANG section included.
+ * The per-daemon files of the daemons mgmtd holds and of mgmtd itself: none
+ * is read, the configuration of the router is frr.conf. Beside frr.conf they
+ * are named in a warning, without it the start fails and names them
+ * (mgmt_conf_files.h).
  */
-static bool mgmt_vty_read_own_file(struct vty *vty, const char *path, uint *count)
+static void mgmt_conf_files_check(void)
 {
-	uint line_num = 0;
-	bool section, replace;
-	bool complete = true;
-	FILE *confp;
-
-	confp = vty_open_config(path, config_default);
-	if (!confp) {
-		if (mgmt_config_absent(path))
-			return true;
-		zlog_err("mgmtd: could not open config file: %s", path);
-		return false;
-	}
-
-	zlog_info("mgmtd: reading config file: %s", path);
-
-	if (config_text_from_file(vty, confp, &line_num, &section, &replace) != CMD_SUCCESS)
-		complete = false;
-	if (section && !mgmt_yang_section_read_file(vty, confp, path, replace))
-		complete = false;
-	(*count)++;
-
-	fclose(confp);
-	return complete;
-}
-
-/*
- * Whether every file that exists was opened, read and committed without an
- * error: only then do the files give a complete configuration
- * (mgmt_startup_files_read()).
- */
-static bool mgmt_vty_read_configs(void)
-{
+	const char *pathspace = mgmt_daemon_info->pathspace;
+	char dir[PATH_MAX];
 	char path[PATH_MAX];
-	struct vty *vty;
-	uint count = 0;
-	uint index;
-	bool complete = true;
+	char found[8 * PATH_MAX];
+	bool exists[array_size(mgmt_daemons) + 1];
+	size_t count = 0, index;
+	bool frr_conf;
 
-	vty = vty_new();
-	vty->wfd = STDERR_FILENO;
-	vty->type = VTY_FILE; /* We don't send these changes to backends */
-	vty->node = CONFIG_NODE;
-	vty->config = true;
-	vty->pending_allowed = true;
-
-	/*
-	 * The files go into mgmtd's candidate, the one every front end edits,
-	 * and are committed from it. Read into another tree, they would be in
-	 * running but not in the candidate, and the next commit from the
-	 * candidate would take them out of running again.
-	 */
-	vty->candidate_config = vty_mgmt_candidate_config;
-
-	/*
-	 * The text of the files and their YANG sections: every engine. The
-	 * read takes no lock: until it ends, mgmt_owner admits nothing else
-	 * (mgmt_config_read_in()).
-	 */
-	for (index = 0; index < array_size(mgmt_daemons); index++) {
-		snprintf(path, sizeof(path), "%s/%s.conf", frr_sysconfdir, mgmt_daemons[index]);
-		if (!mgmt_vty_read_own_file(vty, path, &count))
-			complete = false;
+	/* the directory of the files as the daemons and vtysh name it (lib/libfrr.c) */
+	snprintfrr(dir, sizeof(dir), "%s%s%s", frr_sysconfdir, pathspace ? pathspace : "",
+		   pathspace ? "/" : "");
+	found[0] = '\0';
+	for (index = 0; index <= array_size(mgmt_daemons); index++) {
+		snprintfrr(path, sizeof(path), "%s%s.conf", dir,
+			   index < array_size(mgmt_daemons) ? mgmt_daemons[index] : "mgmtd");
+		exists[count] = !mgmt_config_absent(path);
+		if (exists[count]) {
+			if (found[0])
+				strlcat(found, ", ", sizeof(found));
+			strlcat(found, path, sizeof(found));
+		}
+		count++;
 	}
+	snprintfrr(path, sizeof(path), "%s%s", dir, INTEGRATE_DEFAULT_CONFIG);
+	frr_conf = !mgmt_config_absent(path);
 
-	snprintf(path, sizeof(path), "%s/mgmtd.conf", frr_sysconfdir);
-	if (!mgmt_vty_read_own_file(vty, path, &count))
-		complete = false;
-
-	vty->pending_allowed = false;
-
-	if (!count)
-		vty_close(vty);
-	else if (!vty_read_file_finish(vty, NULL))
-		complete = false;
-
-	/* a refused commit leaves the lines of the files in the candidate only */
-	nb_config_replace(vty_mgmt_candidate_config, running_config, true);
-
-	zlog_info("mgmtd: finished reading config files%s",
-		  complete ? "" : ", not all of them applied");
-
-	return complete;
+	switch (mgmt_conf_files_verdict(frr_conf, exists, count)) {
+	case MGMT_CONF_FILES_NONE:
+		break;
+	case MGMT_CONF_FILES_IGNORED:
+		zlog_warn("mgmtd: not read, the configuration is %s alone: %s", path, found);
+		break;
+	case MGMT_CONF_FILES_REFUSED:
+		zlog_err("mgmtd: per-daemon configuration files are not read, move their configuration into %s: %s",
+			 path, found);
+		fprintf(stderr,
+			"mgmtd: per-daemon configuration files are not read, move their configuration into %s: %s\n",
+			path, found);
+		exit(1);
+	}
 }
 
 
 /*
- * This is analogous to frr_config_read_in() in libfrr.c, but customized for
- * mgmtd. It reads in all the mgmt-enabled daemon config files, this method is
- * now deprecrated in favor of integrated config via vtysh.
+ * The start of mgmtd's configuration: it reads no file, frr.conf is loaded
+ * by vtysh. A start that finds per-daemon files and no frr.conf ends here.
  */
 static void mgmt_config_read_in(struct event *event)
 {
@@ -198,7 +157,8 @@ static void mgmt_config_read_in(struct event *event)
 	bool complete;
 
 	if (vty_mgmt_fe_enabled()) {
-		complete = mgmt_vty_read_configs();
+		mgmt_conf_files_check();
+		complete = true;
 		/* mgmt_owner admits others now, before the backends are let go */
 		mgmt_ds_owner_step(&read_done, &answer, NULL);
 		mgmt_startup_files_read(complete);

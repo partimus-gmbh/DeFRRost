@@ -97,11 +97,8 @@ def setup_module(module):
             True,
         )
 
-        router.load_config(
-            TopoRouter.RD_ZEBRA, os.path.join(CWD, "{}/zebra.conf".format(rname))
-        )
-        router.load_config(
-            TopoRouter.RD_PBRD, os.path.join(CWD, "{}/pbrd.conf".format(rname))
+        router.load_frr_config(
+            os.path.join(CWD, "{}/frr.conf".format(rname)), daemons=["zebra", "pbrd"]
         )
 
     tgen.start_router()

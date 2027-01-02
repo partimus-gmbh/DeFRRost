@@ -80,9 +80,16 @@ class LTemplate:
         # This is a sample of configuration loading.
         router_list = tgen.routers()
 
-        # For all registered routers, load the zebra configuration file
+        # A router with an frr.conf starts the daemons the suite names for
+        # it (customize.ltemplateDaemons, the router's name to a list as
+        # load_frr_config() takes it) or the ones its file names.
+        daemons = getattr(customize, "ltemplateDaemons", {})
         for rname, router in router_list.items():
             logger.info("Setting up %s" % rname)
+            config = os.path.join(self.testdir, rname, "frr.conf")
+            if os.path.exists(config):
+                router.load_frr_config(config, daemons=daemons.get(rname))
+                continue
             for rd_val in TopoRouter.RD:
                 config = os.path.join(
                     self.testdir, "{}/{}.conf".format(rname, TopoRouter.RD[rd_val])

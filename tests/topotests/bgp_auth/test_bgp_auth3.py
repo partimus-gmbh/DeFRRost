@@ -147,9 +147,9 @@ def setup_module(mod):
 
     # For all registered routers, load the zebra configuration file
     for router in router_list.values():
-        router.load_config(TopoRouter.RD_ZEBRA, "zebra.conf")
-        router.load_config(TopoRouter.RD_OSPF, "")
-        router.load_config(TopoRouter.RD_BGP, "", "--model")
+        router.load_frr_config(
+            "frr.conf", daemons=["zebra", "ospfd", ("bgpd", "--model")]
+        )
 
     # After copying the configurations, this function loads configured daemons.
     tgen.start_router()

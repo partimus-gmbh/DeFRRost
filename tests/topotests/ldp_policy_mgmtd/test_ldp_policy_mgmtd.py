@@ -6,11 +6,10 @@
 """
 ldpd gets its access-lists from mgmtd.
 
-r2 keeps its access-lists in zebra.conf and its LDP configuration in
-ldpd.conf, and advertises labels only for the prefixes of the
-access-list ADV: of its loopback addresses 2.2.2.2/32 and 2.2.2.22/32,
-the first. r1 (integrated configuration) observes the labels it gets
-from r2.
+r2 keeps its access-lists in the YANG section of its frr.conf, and
+advertises labels only for the prefixes of the access-list ADV: of its
+loopback addresses 2.2.2.2/32 and 2.2.2.22/32, the first. r1 observes
+the labels it gets from r2.
 
     r1 --- s1 --- r2
 """
@@ -19,7 +18,7 @@ import os
 
 import pytest
 from lib.mgmt_edit import native_edit_ok
-from lib.topogen import Topogen, TopoRouter
+from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.ldpd, pytest.mark.mgmtd]
@@ -53,11 +52,9 @@ def tgen(request):
     tgen = Topogen({"s1": ("r1", "r2")}, request.module.__name__)
     tgen.start_topology()
     tgen.gears["r1"].load_frr_config(os.path.join(CWD, "r1/frr.conf"))
-    r2 = tgen.gears["r2"]
-    r2.load_config(TopoRouter.RD_ZEBRA, os.path.join(CWD, "r2/zebra.conf"))
-    r2.load_config(TopoRouter.RD_MGMTD, None)
-    r2.load_config(TopoRouter.RD_STATIC, None)
-    r2.load_config(TopoRouter.RD_LDP, os.path.join(CWD, "r2/ldpd.conf"))
+    tgen.gears["r2"].load_frr_config(
+        os.path.join(CWD, "r2/frr.conf"), daemons=["zebra", "ldpd"]
+    )
     tgen.start_router()
     yield tgen
     tgen.stop_topology()
@@ -119,11 +116,11 @@ def test_bound_list_removed_denies(tgen):
 
 
 def test_ldpd_restarted_alone(tgen):
-    """ldpd restarted alone on r2 (own file): it gets ADV from mgmtd again,
-    and r1 the same labels."""
+    """ldpd restarted alone on r2, its part of frr.conf loaded again: it gets
+    ADV from mgmtd again, and r1 the same labels."""
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     r2.net.killRouterDaemons(["ldpd"])
-    error = r2.net.startRouterDaemons(["ldpd"], replay_config=False)
+    error = r2.net.startRouterDaemons(["ldpd"])
     assert error == "", "r2: starting ldpd: %s" % error
     assert wait_labels(r1, [FIRST], [SECOND]) is None
 
