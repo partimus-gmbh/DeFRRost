@@ -168,9 +168,12 @@ struct zebra_tc_row_id zebra_tc_row_of(const struct zebra_tc_key *key, enum zebr
 /* What a filter can do to the mark's byte ZEBRA_TC_MARK_FIELD. */
 enum zebra_tc_marks {
 	ZEBRA_TC_MARKS_NOT,
-	/* it writes the whole byte: content.mark says what */
+	/* one action writes the mark, with the whole byte: content.mark says what */
 	ZEBRA_TC_MARKS_BYTE,
-	/* it writes a part of the byte, or nobody can tell what it does */
+	/*
+	 * It writes a part of the byte, or nobody can tell what it does. If
+	 * several actions write the mark, content has that of none of them.
+	 */
 	ZEBRA_TC_MARKS_UNREADABLE,
 };
 
@@ -237,7 +240,8 @@ struct zebra_tc_look {
 	ifindex_t ifindex;
 	/*
 	 * 0: the look is whole. Else an errno, and the rest is not to be used.
-	 * EBADMSG for an answer that could not be read, ENODATA for none.
+	 * EBADMSG for an answer that could not be read, EIO for one that did not
+	 * come, ENODATA if the kernel was not asked.
 	 */
 	int error;
 	enum zebra_tc_place place;
