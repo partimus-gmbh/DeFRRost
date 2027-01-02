@@ -243,10 +243,8 @@ def start(name):
     )
     for router in tgen.routers().values():
         config_loads_ok(router)
-    run_all(
-        gears["c1"],
-        "ip route add default via 10.11.0.1\nip -6 route add default via fd00:11::1",
-    )
+    for gateway in ("10.11.0.1", "fd00:11::1"):
+        topotest.add_kernel_route(gears["c1"], "default via %s" % gateway)
     # the neighbors of r1 have not restarted themselves
     for name in ("r2", "r3", "c1"):
         startup_ends(gears[name])

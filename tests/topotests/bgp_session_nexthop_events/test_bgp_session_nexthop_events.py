@@ -122,15 +122,18 @@ def setup_module(mod):
 
     tgen.start_router()
 
-    r1.cmd_raises("ip route add {}/32 via 10.0.12.2".format(R2_SRC))
-    r1.cmd_raises("ip route add {}/32 via 10.0.14.4".format(R4_SRC))
-    tgen.gears["r2"].cmd_raises("ip route add {}/32 via 10.0.12.1".format(R1_SRC))
-    tgen.gears["r4"].cmd_raises("ip route add {}/32 via 10.0.14.1".format(R1_SRC))
-    tgen.gears["r5"].cmd_raises("ip route add {}/32 via 10.0.15.1".format(R1_SRC))
-    r1.cmd_raises("ip route add {}/32 via 10.0.16.6".format(R6_SRC))
-    tgen.gears["r6"].cmd_raises(
-        "ip -6 route add {}/128 via 2001:db8:16::1".format(R1_LO_V6)
-    )
+    for rname, prefix, gateway in (
+        ("r1", R2_SRC + "/32", "10.0.12.2"),
+        ("r1", R4_SRC + "/32", "10.0.14.4"),
+        ("r2", R1_SRC + "/32", "10.0.12.1"),
+        ("r4", R1_SRC + "/32", "10.0.14.1"),
+        ("r5", R1_SRC + "/32", "10.0.15.1"),
+        ("r1", R6_SRC + "/32", "10.0.16.6"),
+        ("r6", R1_LO_V6 + "/128", "2001:db8:16::1"),
+    ):
+        topotest.add_kernel_route(
+            tgen.gears[rname], "{} via {}".format(prefix, gateway)
+        )
     r1.cmd_raises(
         "ip route add {} via {} dev r1-eth3 onlink".format(
             THIRD_PARTY_PREFIX, THIRD_PARTY_NEXT_HOP

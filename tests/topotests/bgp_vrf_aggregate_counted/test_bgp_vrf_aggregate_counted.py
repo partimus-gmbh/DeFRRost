@@ -68,7 +68,7 @@ def setup_module(mod):
             os.path.join(CWD, name, "frr.conf"), ["zebra", ("bgpd", "--model")]
         )
     tgen.start_router()
-    r2.cmd_raises("ip route add 10.0.1.0/24 via 10.0.0.1")
+    topotest.add_kernel_route(r2, "10.0.1.0/24 via 10.0.0.1")
 
 
 def teardown_module(_mod):

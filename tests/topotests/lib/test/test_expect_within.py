@@ -2,7 +2,7 @@
 #
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
-"""Tests for expect_within(), with a clock that only the test moves."""
+"""Tests for expect_within() and what waits by it, with a clock that only the test moves."""
 
 import functools
 import os
@@ -15,7 +15,7 @@ sys.path.append(os.path.join(CWD, "../../"))
 
 # pylint: disable=C0413
 from lib import topotest  # noqa: E402
-from lib.topotest import expect_within  # noqa: E402
+from lib.topotest import add_kernel_route, expect_within  # noqa: E402
 
 
 class Clock:
@@ -123,3 +123,39 @@ def test_a_wanted_value_that_is_false(clock, value):
 
 if __name__ == "__main__":
     sys.exit(pytest.main())
+
+
+class Kernel:
+    "A gear whose kernel takes a route from ready seconds on."
+
+    def __init__(self, clock, ready):
+        self.name, self.net, self.asked = "r1", self, []
+        self._word = source(
+            clock,
+            ready,
+            (0, "", ""),
+            (2, "", "Error: Nexthop has invalid gateway.\n"),
+        )
+
+    def cmd_status(self, cmd, warn):  # pylint: disable=unused-argument
+        self.asked.append(cmd)
+        return self._word()
+
+
+def test_a_kernel_route_waits_for_its_address(clock):
+    kernel = Kernel(clock, 1)
+    add_kernel_route(kernel, "default via 10.0.0.1")
+    assert kernel.asked == ["ip -4 route replace default via 10.0.0.1"] * 3
+
+
+def test_an_ipv6_route_at_once(clock):
+    kernel = Kernel(clock, 0)
+    add_kernel_route(kernel, "default via 2001:db8::1")
+    assert kernel.asked == ["ip -6 route replace default via 2001:db8::1"]
+
+
+def test_a_kernel_route_that_is_never_taken(clock):
+    with pytest.raises(AssertionError) as caught:
+        add_kernel_route(Kernel(clock, 60), "default via 10.0.0.1")
+    assert "r1: the route default via 10.0.0.1: not within 30 s" in str(caught.value)
+    assert "refused: Error: Nexthop has invalid gateway." in str(caught.value)
