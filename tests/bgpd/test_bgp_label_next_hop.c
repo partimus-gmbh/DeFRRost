@@ -20,6 +20,8 @@
 
 #include "command.h"
 #include "hash.h"
+#include "ipaddr.h"
+#include "memory.h"
 #include "prefix.h"
 #include "qobj.h"
 #include "routemap.h"
@@ -34,6 +36,8 @@
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_policy_clauses.h"
+#include "bgpd/bgp_policy_object.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_table.h"
@@ -85,11 +89,14 @@ static const struct {
 	{ "next-hop-unchanged", PEER_FLAG_NEXTHOP_UNCHANGED },
 };
 
-/* The words of a route-map on the way out, NULL for no map. */
+#define POLICY_WORD "word of a policy"
+
+/* The words of a route-map or of a policy on the way out, none for no map. */
 static const struct {
 	const char *name;
 	const char *rule;
 	const char *value;
+	const struct policy_action_type *action;
 } words[] = {
 	{ "no policy" },
 	{ "peer-address", "ip next-hop", "peer-address" },
@@ -97,7 +104,43 @@ static const struct {
 	{ "192.0.2.77", "ip next-hop", "192.0.2.77" },
 	{ "2001:db8:77::1", "ipv6 next-hop global", "2001:db8:77::1" },
 	{ "ipv6 peer-address", "ipv6 next-hop peer-address", "true" },
+	{ "a policy: self", POLICY_WORD, NULL, &bgp_policy_set_next_hop_self },
+	{ "a policy: unchanged", POLICY_WORD, NULL, &bgp_policy_set_next_hop_unchanged },
+	{ "a policy: 192.0.2.77 and its label", POLICY_WORD, "192.0.2.77",
+	  &bgp_policy_set_next_hop_keep_label },
+	{ "a policy: 2001:db8:77::1 and its label", POLICY_WORD, "2001:db8:77::1",
+	  &bgp_policy_set_next_hop_keep_label },
 };
+
+/* The action of a policy as a rule of a route-map: its value is the number of the word. */
+static enum route_map_cmd_result_t action_apply(void *rule, const struct prefix *prefix,
+						void *object)
+{
+	struct bgp_policy_object *obj = container_of(object, struct bgp_policy_object, path);
+	const size_t word = *(const size_t *)rule;
+	struct ipaddr address = {};
+
+	if (words[word].value)
+		assert(str2ipaddr(words[word].value, &address) == 0);
+	words[word].action->change(&address, prefix, obj);
+	return RMAP_OKAY;
+}
+
+static void *action_compile(const char *arg)
+{
+	size_t *word = XCALLOC(MTYPE_TMP, sizeof(*word));
+
+	*word = strtoul(arg, NULL, 10);
+	return word;
+}
+
+static void action_free(void *rule)
+{
+	XFREE(MTYPE_TMP, rule);
+}
+
+static const struct route_map_rule_cmd action_cmd = { POLICY_WORD, action_apply, action_compile,
+						      action_free };
 
 /* The next hop that the route came with. */
 static const struct {
@@ -517,6 +560,7 @@ static void check(const char *name, bool ok)
 int main(void)
 {
 	struct route_map_index *index;
+	char number[8];
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	qobj_init();
@@ -526,11 +570,14 @@ int main(void)
 	master = event_master_create(NULL);
 	bgp_master_init(master, BGP_SOCKET_SNDBUF_SIZE, list_new());
 	bgp_route_map_init();
+	route_map_install_set(&action_cmd);
 	for (size_t i = 0; i < array_size(words); i++) {
 		if (!words[i].rule)
 			continue;
 		index = route_map_index_get(route_map_get(words[i].name), RMAP_PERMIT, 10);
-		assert(route_map_add_set(index, words[i].rule, words[i].value) ==
+		snprintfrr(number, sizeof(number), "%zu", i);
+		assert(route_map_add_set(index, words[i].rule,
+					 words[i].action ? number : words[i].value) ==
 		       RMAP_COMPILE_SUCCESS);
 	}
 

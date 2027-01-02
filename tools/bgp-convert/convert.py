@@ -20,6 +20,8 @@ suite with a refused file is left as it is.
   convert.py suites [-o DIR] [--write] [--report FILE] [--list FILE]
                     [--validate YANGDIR[:YANGDIR...]] TOPOTESTS [SUITE...]
 
+  convert.py policy [--check] [--unchecked] [--yang DIR] FILE
+
 suites converts the named suites (every suite with a .conf file when none
 are named, or the names in --list). A suite whose BGP is not converted
 gets its policy converted alone ("policy only"), its BGP and its test
@@ -29,6 +31,13 @@ every section with yanglint against the YANG modules in the given
 directories (the modules the section names and what they import). --black BLACK
 formats the test programs written with that black (the edits the
 run-time stage writes are one line each).
+
+policy turns the route-maps and lists of FILE, a stored configuration of
+this fork, into /policy and the bindings into chains. It converts what gives
+the same result for every route and refuses the rest, each with its line and
+the reason, and writes nothing then. The old file stays beside the new one
+as FILE.before-policy. yanglint checks the file before and after. --check
+writes nothing at all.
 
 file refuses a file with an Ethernet segment that no entry of the services
 can hold: its ESI is all ones, or its interface has a name that is not
@@ -40,6 +49,7 @@ import argparse
 import collections
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,13 +57,20 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import bfd  # noqa: E402
+import classic  # noqa: E402
 import conffile  # noqa: E402
 import model  # noqa: E402
+import policyforms  # noqa: E402
 import suite  # noqa: E402
+import topolicy  # noqa: E402
 
 SECTION_SPLIT = "\n" + conffile.DIVIDER + "\n"
 NOT_UTF_8 = "a line that is not UTF-8"
 SKIPPED = "segments skipped: %d"
+BACKUP = ".before-policy"
+YANG = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "yang"
+)
 
 
 def cmd_file(args):
@@ -76,6 +93,92 @@ def cmd_file(args):
         print("%s: %s" % (args.file, SKIPPED % fres.skipped_segments), file=sys.stderr)
     sys.stdout.write(new if new is not None else text)
     return 0
+
+
+def cmd_policy(args):
+    """The route-maps and lists of a file to /policy. The file is written
+    when nothing of it is refused, and the old one kept beside it."""
+
+    def complain(line, reason):
+        print("%s:%d: %s" % (args.file, line, reason), file=sys.stderr)
+
+    try:
+        with open(args.file, encoding="utf-8") as f:
+            text = f.read()
+    except UnicodeDecodeError as err:
+        complain(err.object.count(b"\n", 0, err.start) + 1, NOT_UTF_8)
+        return 1
+    if not args.unchecked and shutil.which("yanglint") is None:
+        print(
+            "yanglint is not here: it checks the file before and after. "
+            "--unchecked goes on without it",
+            file=sys.stderr,
+        )
+        return 1
+    live = [args.yang, os.path.join(args.yang, "ietf")]
+    if not args.unchecked and SECTION_SPLIT in text:
+        error = validate(text, live)
+        if error:
+            complain(0, "the file is not valid as it is: %s" % error)
+            return 1
+    try:
+        new, result = topolicy.convert_text(text)
+    except classic.SectionError as err:
+        complain(0, "%s" % err)
+        return 1
+    for line, note in result.notes:
+        complain(line, "note: " + note)
+    for line, reason in sorted(result.refusals):
+        complain(line, reason)
+    if new is None:
+        return 1
+    if new == text:
+        print("%s: nothing to convert" % args.file, file=sys.stderr)
+        return 0
+    if not args.unchecked and SECTION_SPLIT in new:
+        forms = os.path.join(args.yang, policyforms.FORMS)
+        error = validate(new, [forms] + live)
+        if error:
+            complain(0, "the converted file is not valid: %s" % error)
+            return 1
+    if args.check:
+        return 0
+    if os.path.exists(args.file + BACKUP):
+        print("%s is there already" % (args.file + BACKUP), file=sys.stderr)
+        return 1
+    try:
+        replace(args.file, new, args.file + BACKUP)
+    except OSError as err:
+        print("%s: not written: %s" % (args.file, err), file=sys.stderr)
+        return 1
+    return 0
+
+
+def replace(path, text, backup):
+    """Write text to path in one step, with the owner and the mode it has,
+    and keep what it held as backup. When a step fails path is as it was,
+    and neither the backup nor the new file stays."""
+    held = os.stat(path)
+    handle, made = tempfile.mkstemp(
+        prefix=os.path.basename(path), dir=os.path.dirname(os.path.abspath(path))
+    )
+    leftover = [made]
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        shutil.copystat(path, made)
+        if (held.st_uid, held.st_gid) != (os.geteuid(), os.getegid()):
+            os.chown(made, held.st_uid, held.st_gid)
+        leftover.append(backup)
+        shutil.copy2(path, backup)
+        os.replace(made, path)
+    except BaseException:
+        for name in leftover:
+            if os.path.exists(name):
+                os.unlink(name)
+        raise
 
 
 def validate(text, yang_dirs):
@@ -363,7 +466,16 @@ def main():
     p.add_argument("--write", action="store_true")
     p.add_argument("--report")
     p.add_argument("--validate")
+    p = sub.add_parser("policy")
+    p.add_argument("--check", action="store_true", help="write nothing")
+    p.add_argument(
+        "--unchecked", action="store_true", help="do not ask yanglint before and after"
+    )
+    p.add_argument("--yang", default=YANG, help="the YANG modules of the tree")
+    p.add_argument("file")
     args = parser.parse_args()
+    if args.cmd == "policy":
+        return cmd_policy(args)
     if args.cmd == "file":
         return cmd_file(args)
     if args.cmd == "suites":

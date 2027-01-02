@@ -10,7 +10,7 @@ place unsuppress-policy ipv4-unicast ipv6-unicast ipv4-multicast ipv6-multicast 
 place allow-own-as-policy ipv4-unicast ipv6-unicast ipv4-multicast ipv6-multicast ipv4-labeled-unicast ipv6-labeled-unicast ipv4-vpn ipv6-vpn l2vpn-evpn
 place advertise-policy ipv4-unicast ipv6-unicast ipv4-multicast ipv6-multicast ipv4-labeled-unicast ipv6-labeled-unicast ipv4-vpn ipv6-vpn l2vpn-evpn
 place condition-policy ipv4-unicast ipv6-unicast ipv4-multicast ipv6-multicast ipv4-labeled-unicast ipv6-labeled-unicast ipv4-vpn ipv6-vpn l2vpn-evpn
-place default-originate ipv4-unicast ipv6-unicast
+place default-originate ipv4-unicast ipv6-unicast ipv4-labeled-unicast ipv6-labeled-unicast
 place rib-policy ipv4-unicast ipv6-unicast
 place network ipv4-unicast ipv6-unicast
 place static-route ipv4-vpn ipv6-vpn
@@ -24,183 +24,188 @@ place ip-prefix-routes ipv4-unicast ipv6-unicast
 place install-filter ipv4-unicast ipv6-unicast
 place next-hop-filter ipv4-unicast ipv6-unicast
 place kernel-table-import ipv4-unicast ipv6-unicast
-from/family                                                     ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. .. .. ..
-from/prefix-list                                                ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. .. .. ..
-from/ipv4-prefix-length                                         .x.x.x.x. .x.x.x.x. .x.x.x.x. .x.x.x.x. .x.x.x.x. .x.x.x.x. .x .x .x .x .x .x .x .x .x .x .x .x .x .x
-from/ipv6-prefix-length                                         x.x.x.x.. x.x.x.x.. x.x.x.x.. x.x.x.x.. x.x.x.x.. x.x.x.x.. x. x. x. x. x. x. x. x. x. x. x. x. x. x.
-from/mac-list                                                   xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/protocol                                                   xxxxxxxxx ......... ......... xxxxxxxxx ......... ......... .. .. .. .. .. .. .. .. .. .. .. .. .. ..
-from/protocol-instance                                          xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx .. .. ..
-from/source-vrf                                                 xxxxxxxxx ..xxxxxxx ..xxxxxxx xxxxxxxxx ..xxxxxxx ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/received-from/address                                      ......... ......... ......... ......... ......... ......... .. .. xx xx xx .. xx .. .. .. .. xx xx xx
-from/received-from/interface                                    ......... ......... ......... ......... ......... ......... .. .. xx xx xx .. xx .. .. .. .. xx xx xx
-from/received-from/group                                        ......... ......... ......... ......... ......... ......... .. .. xx xx xx .. xx .. .. .. .. xx xx xx
-from/received-from/prefix-list                                  ......... ......... ......... ......... ......... ......... .. .. xx xx xx .. xx .. .. .. .. xx xx xx
-from/received-from/this-router                                  ......... ......... ......... ......... ......... ......... .. .. xx xx xx .. xx .. .. .. .. xx xx xx
-from/sent-to/address                                            xxxxxxxxx ......... ......... xxxxxxxxx ......... xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/sent-to/interface                                          xxxxxxxxx ......... ......... xxxxxxxxx ......... xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/sent-to/group                                              xxxxxxxxx ......... ......... xxxxxxxxx ......... xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/next-hop/address                                           ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. .. .. ..
-from/next-hop/prefix-list                                       ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. .. .. ..
-from/next-hop/type                                              xxxxxxxxx ......... ......... xxxxxxxxx ......... ......... .. .. .. .. .. .. .. .. .. .. .. .. .. ..
-from/next-hop/interface                                         xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx ......... .. .. .. .. .. .. .. .. .. .. .. .. .. ..
-from/metric                                                     ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/tag                                                        ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. .. .. ..
-from/local-preference                                           ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/origin                                                     ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/as-path/list                                               ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/as-path/min-length                                         ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/as-path/max-length                                         ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/community/list                                             ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/community/regex-list                                       ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/community/match                                            ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/community/min-count                                        ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/community/max-count                                        ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/large-community/list                                       ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/large-community/regex-list                                 ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/large-community/match                                      ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/large-community/min-count                                  ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/large-community/max-count                                  ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/extended-community/list                                    ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/extended-community/regex-list                              ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/extended-community/match                                   ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/extended-community/min-count                               ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/extended-community/max-count                               ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/community-alias                                            ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/large-community-alias                                      ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/rpki                                                       ........x ........x ........x ........x ........x ........x .. .. xx xx .. .. .. .. .. .. .. xx xx xx
-from/rpki-extended-community                                    ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/aspa/direction                                             ......... ......... ......... ......... ......... ......... .. .. xx xx .. .. .. .. .. .. .. xx xx xx
-from/aspa/state                                                 ......... ......... ......... ......... ......... ......... .. .. xx xx .. .. .. .. .. .. .. xx xx xx
-from/evpn/route-type                                            xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/ip-family                                             xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/route-distinguisher/as2/administrator                 xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/route-distinguisher/as2/assigned-number               xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/route-distinguisher/ipv4/administrator                xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/route-distinguisher/ipv4/assigned-number              xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/route-distinguisher/as4/administrator                 xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/route-distinguisher/as4/assigned-number               xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/l2vni                                                 xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/l3vni                                                 xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/rt2-mpls-label1                                       xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/rt2-mpls-label2                                       xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/rt5-mpls-label                                        xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/gateway-ip/address                                    xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/gateway-ip/prefix-list                                xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/evpn/gateway-ip/none                                       xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/vpn-dataplane                                              ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. xx xx xx
-from/multicast/source-address                                   xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/multicast/source-prefix-list                               xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/multicast/group-address                                    xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/multicast/group-prefix-list                                xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/multicast/interface                                        xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/multicast/source-interface                                 xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-from/policy                                                     ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. .. .. ..
-action/type                                                     ......... ......... ......... ......... ......... ......... .. .. .. .. .. .. .. .. .. .. .. .. .. ..
-action/metric/set                                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. .. .. .. .. xx .. .. .. xx .. xx xx xx
-action/metric/add                                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. .. .. .. .. xx .. .. .. xx .. xx xx xx
-action/metric/subtract                                          ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. .. .. .. .. xx .. .. .. xx .. xx xx xx
-action/metric/minimum                                           xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/metric/maximum                                           xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/local-preference/set                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/local-preference/add                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/local-preference/subtract                                ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/metric-type                                              xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/tag                                                      ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx .. .. .. .. xx .. .. .. xx .. xx xx xx
-action/color                                                    ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx .. .. .. xx .. .. .. xx xx xx xx xx
-action/aigp-metric/set                                          ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/aigp-metric/add                                          ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/aigp-metric/remove                                       ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/weight                                                   ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/distance                                                 ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx .. xx xx .. xx xx xx xx xx xx
-action/origin                                                   ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/originator-id                                            ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/table                                                    ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx .. xx xx .. xx xx xx xx xx xx
-action/label-index                                              xxxx..xxx xxxx..xxx xxxx..xxx xxxxxxxxx xxxx..xxx xxxxxxxxx xx xx .. .. .. xx .. .. .. xx xx xx xx xx
-action/atomic-aggregate                                         ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/aggregator/as-number                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/aggregator/address                                       ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/next-hop/self                                            xxxxxxxxx ......xx. ......xx. xxxxxxxxx ......xx. xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/next-hop/unchanged                                       xxxxxxxxx ......... ......... xxxxxxxxx ......... xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/next-hop/peer-address                                    ....xxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/next-hop/override-keep-label                             xxxx..... xxxx..... xxxx..... xxxxxxxxx xxxx..... xxxxxxxxx xx xx xx .. xx xx xx xx xx xx xx xx xx xx
-action/next-hop/ipv4-address                                    ....xxxxx ....xxxxx ....xxxxx xxxxxxxxx ....xxxxx xxxxxxxxx xx .. .. .. .. xx .. xx xx xx xx xx xx xx
-action/next-hop/ipv6-global                                     ....xxxxx ....xxxxx ....xxxxx xxxxxxxxx ....xxxxx xxxxxxxxx xx .. .. .. .. xx .. xx xx xx xx xx xx xx
-action/next-hop/ipv6-link-local                                 ....xxxxx ....xxxxx ....xxxxx xxxxxxxxx ....xxxxx xxxxxxxxx xx .. .. .. .. xx .. xx xx xx xx xx xx xx
-action/next-hop/ipv6-prefer-global                              ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx .. xx xx xx xx xx xx xx xx xx xx xx xx
-action/vpn-export-next-hop                                      xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx .. xx xx xx xx xx
-action/community/set/community                                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/community/set/well-known                                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/community/set/list                                       ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/community/remove/all                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/community/remove/community                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/community/remove/well-known                              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/community/remove/list                                    ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/community/remove/regex-list                              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/community/add/community                                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/community/add/well-known                                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/community/add/list                                       ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/large-community/set/large-community                      ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/large-community/set/list                                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/large-community/remove/all                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/large-community/remove/large-community                   ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/large-community/remove/list                              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/large-community/remove/regex-list                        ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/large-community/add/large-community                      ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/large-community/add/list                                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/set/route-target/as2                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/set/route-target/ipv4                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/set/route-target/as4                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/set/route-origin/as2                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/set/route-origin/ipv4                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/set/route-origin/as4                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/set/node-target/router-id             ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/set/color                             ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/set/raw                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/set/list                              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/all                            ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/route-target/as2               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/route-target/ipv4              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/route-target/as4               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/route-origin/as2               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/route-origin/ipv4              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/route-origin/as4               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/node-target/router-id          ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/color                          ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/raw                            ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/list                           ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/remove/regex-list                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/add/route-target/as2                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/add/route-target/ipv4                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/add/route-target/as4                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/add/route-origin/as2                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/add/route-origin/ipv4                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/add/route-origin/as4                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/add/node-target/router-id             ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/add/color                             ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/add/raw                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/add/list                              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/link-bandwidth/type                   ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/link-bandwidth/bandwidth              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/extended-community/link-bandwidth/non-transitive         ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/exclude/all                                      ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/exclude/as-number                                ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/exclude/list                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/replace/any                                      ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/replace/as-number                                ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/replace/list                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/replace/with                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/prepend/as-number                                ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/prepend/last-as                                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/prepend/sequence                                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/as-path/prepend/repeat                                   ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .. xx .. .. .. xx .. .. .. xx .. xx xx xx
-action/evpn/gateway-ip                                          xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xx xx xx xx xx xx xx xx xx xx .. xx xx xx
-action/evpn/router-mac                                          xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/evpn/l2vni                                               xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/evpn/l3vni                                               xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/evpn/rt2-mpls-label1                                     xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/evpn/rt2-mpls-label2                                     xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/evpn/rt5-mpls-label                                      xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/l3vpn-encapsulation                                      xxxxxx..x xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx .. .. .. xx .. .. .. xx xx xx xx xx
-action/forwarding-address                                       xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx xx xx xx
-action/source-address                                           xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xx xx xx xx xx xx xx xx xx xx xx .. xx xx
+place ospf-redistribute ipv4-unicast
+place ospf-default-originate ipv4-unicast
+place ospf6-redistribute ipv6-unicast
+place isis-redistribute ipv4-unicast ipv6-unicast
+place multicast-filter ipv4-multicast ipv6-multicast
+from/family                                                     ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. .. .. .. . . . .. ..
+from/prefix-list                                                ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. .. .. .. . . . .. xx
+from/ipv4-prefix-length                                         .x.x.x.x. .x.x.x.x. .x.x.x.x. .x.x.x.x. .x.x.x.x. .x.x.x.x. .x.x .x .x .x .x .x .x .x .x .x .x .x .x .x x x x xx xx
+from/ipv6-prefix-length                                         x.x.x.x.. x.x.x.x.. x.x.x.x.. x.x.x.x.. x.x.x.x.. x.x.x.x.. x.x. x. x. x. x. x. x. x. x. x. x. x. x. x. x x x xx xx
+from/mac-list                                                   xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/protocol                                                   xxxxxxxxx ......... ......... xxxxxxxxx ......... ......... .... .. .. .. .. .. .. .. .. .. .. .. .. .. x x x xx xx
+from/protocol-instance                                          xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx .. .. .. x x x xx xx
+from/source-vrf                                                 xxxxxxxxx ..xxxxxxx ..xxxxxxx xxxxxxxxx ..xxxxxxx ......... ..xx .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/received-from/address                                      ......... ......... ......... ......... ......... ......... .... .. xx xx xx .. xx .. .. .. .. xx xx xx x x x xx xx
+from/received-from/interface                                    ......... ......... ......... ......... ......... ......... .... .. xx xx xx .. xx .. .. .. .. xx xx xx x x x xx xx
+from/received-from/group                                        ......... ......... ......... ......... ......... ......... .... .. xx xx xx .. xx .. .. .. .. xx xx xx x x x xx xx
+from/received-from/prefix-list                                  ......... ......... ......... ......... ......... ......... .... .. xx xx xx .. xx .. .. .. .. xx xx xx x x x xx xx
+from/received-from/this-router                                  ......... ......... ......... ......... ......... ......... .... .. xx xx xx .. xx .. .. .. .. xx xx xx x x x xx xx
+from/sent-to/address                                            xxxxxxxxx ......... ......... xxxxxxxxx ......... xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/sent-to/interface                                          xxxxxxxxx ......... ......... xxxxxxxxx ......... xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/sent-to/group                                              xxxxxxxxx ......... ......... xxxxxxxxx ......... xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/next-hop/address                                           ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. .. .. .. . . x xx xx
+from/next-hop/prefix-list                                       ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. .. .. .. . . x xx xx
+from/next-hop/type                                              xxxxxxxxx ......... ......... xxxxxxxxx ......... ......... .... .. .. .. .. .. .. .. .. .. .. .. .. .. . . x xx xx
+from/next-hop/interface                                         xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx ......... .... .. .. .. .. .. .. .. .. .. .. .. .. .. . . . xx xx
+from/metric                                                     ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/tag                                                        ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. .. .. .. . . . .. xx
+from/local-preference                                           ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/origin                                                     ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/as-path/list                                               ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/as-path/min-length                                         ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/as-path/max-length                                         ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/community/list                                             ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/community/regex-list                                       ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/community/match                                            ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/community/min-count                                        ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/community/max-count                                        ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/large-community/list                                       ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/large-community/regex-list                                 ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/large-community/match                                      ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/large-community/min-count                                  ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/large-community/max-count                                  ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/extended-community/list                                    ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/extended-community/regex-list                              ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/extended-community/match                                   ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/extended-community/min-count                               ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/extended-community/max-count                               ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/community-alias                                            ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/large-community-alias                                      ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/rpki                                                       ........x ........x ........x ........x ........x ........x .... .. xx xx .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/rpki-extended-community                                    ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/aspa/direction                                             ......... ......... ......... ......... ......... ......... .... .. xx xx .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/aspa/state                                                 ......... ......... ......... ......... ......... ......... .... .. xx xx .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/evpn/route-type                                            xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/ip-family                                             xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/route-distinguisher/as2/administrator                 xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/route-distinguisher/as2/assigned-number               xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/route-distinguisher/ipv4/administrator                xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/route-distinguisher/ipv4/assigned-number              xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/route-distinguisher/as4/administrator                 xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/route-distinguisher/as4/assigned-number               xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/l2vni                                                 xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/l3vni                                                 xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/rt2-mpls-label1                                       xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/rt2-mpls-label2                                       xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/rt5-mpls-label                                        xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/gateway-ip/address                                    xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/gateway-ip/prefix-list                                xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/evpn/gateway-ip/none                                       xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+from/vpn-dataplane                                              ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. xx xx xx x x x xx xx
+from/multicast/source-address                                   xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx ..
+from/multicast/source-prefix-list                               xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx ..
+from/multicast/group-address                                    xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx ..
+from/multicast/group-prefix-list                                xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx ..
+from/multicast/interface                                        xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx ..
+from/multicast/source-interface                                 xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx ..
+from/policy                                                     ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. .. .. .. . . . .. ..
+action/type                                                     ......... ......... ......... ......... ......... ......... .... .. .. .. .. .. .. .. .. .. .. .. .. .. . . . .. ..
+action/metric/set                                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... .. .. .. .. xx .. .. .. xx .. xx xx xx . x . .. xx
+action/metric/add                                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... .. .. .. .. xx .. .. .. xx .. xx xx xx . x . xx xx
+action/metric/subtract                                          ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... .. .. .. .. xx .. .. .. xx .. xx xx xx . x . xx xx
+action/metric/minimum                                           xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx . x x xx xx
+action/metric/maximum                                           xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx . x x xx xx
+action/local-preference/set                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/local-preference/add                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/local-preference/subtract                                ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/metric-type                                              xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx . x . xx xx
+action/tag                                                      ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx .. .. .. .. xx .. .. .. xx .. xx xx xx . x . xx xx
+action/color                                                    ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx .. .. .. xx .. .. .. xx xx xx xx xx x x x xx xx
+action/aigp-metric/set                                          ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/aigp-metric/add                                          ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/aigp-metric/remove                                       ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/weight                                                   ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/distance                                                 ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx .. xx xx .. xx xx xx xx xx xx x x x xx xx
+action/origin                                                   ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/originator-id                                            ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/table                                                    ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx .. xx xx .. xx xx xx xx xx xx x x x xx xx
+action/label-index                                              xxxx..xxx xxxx..xxx xxxx..xxx xxxxxxxxx xxxx..xxx xxxxxxxxx xxxx xx .. .. .. xx .. .. .. xx xx xx xx xx x x x xx xx
+action/atomic-aggregate                                         ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/aggregator/as-number                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/aggregator/address                                       ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/next-hop/self                                            xxxxxxxxx ......xx. ......xx. xxxxxxxxx ......xx. xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/next-hop/unchanged                                       xxxxxxxxx ......... ......... xxxxxxxxx ......... xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/next-hop/peer-address                                    ....xxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/next-hop/override-keep-label                             xxxx..... xxxx..... xxxx..... xxxxxxxxx xxxx..... xxxxxxxxx xxxx xx xx .. xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/next-hop/ipv4-address                                    ....xxxxx ....xxxxx ....xxxxx xxxxxxxxx ....xxxxx xxxxxxxxx xxxx .. .. .. .. xx .. xx xx xx xx xx xx xx x x x xx xx
+action/next-hop/ipv6-global                                     ....xxxxx ....xxxxx ....xxxxx xxxxxxxxx ....xxxxx xxxxxxxxx xxxx .. .. .. .. xx .. xx xx xx xx xx xx xx x x x xx xx
+action/next-hop/ipv6-link-local                                 ....xxxxx ....xxxxx ....xxxxx xxxxxxxxx ....xxxxx xxxxxxxxx xxxx .. .. .. .. xx .. xx xx xx xx xx xx xx x x x xx xx
+action/next-hop/ipv6-prefer-global                              ......... xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx .. xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/vpn-export-next-hop                                      xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx .. xx xx xx xx xx x x x xx xx
+action/community/set/community                                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/community/set/well-known                                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/community/set/list                                       ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/community/remove/all                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/community/remove/community                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/community/remove/well-known                              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/community/remove/list                                    ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/community/remove/regex-list                              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/community/add/community                                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/community/add/well-known                                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/community/add/list                                       ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/large-community/set/large-community                      ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/large-community/set/list                                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/large-community/remove/all                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/large-community/remove/large-community                   ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/large-community/remove/list                              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/large-community/remove/regex-list                        ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/large-community/add/large-community                      ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/large-community/add/list                                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/set/route-target/as2                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/set/route-target/ipv4                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/set/route-target/as4                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/set/route-origin/as2                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/set/route-origin/ipv4                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/set/route-origin/as4                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/set/node-target/router-id             ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/set/color                             ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/set/raw                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/set/list                              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/all                            ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/route-target/as2               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/route-target/ipv4              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/route-target/as4               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/route-origin/as2               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/route-origin/ipv4              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/route-origin/as4               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/node-target/router-id          ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/color                          ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/raw                            ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/list                           ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/remove/regex-list                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/add/route-target/as2                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/add/route-target/ipv4                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/add/route-target/as4                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/add/route-origin/as2                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/add/route-origin/ipv4                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/add/route-origin/as4                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/add/node-target/router-id             ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/add/color                             ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/add/raw                               ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/add/list                              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/link-bandwidth/type                   ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/link-bandwidth/bandwidth              ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/extended-community/link-bandwidth/non-transitive         ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/exclude/all                                      ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/exclude/as-number                                ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/exclude/list                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/replace/any                                      ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/replace/as-number                                ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/replace/list                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/replace/with                                     ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/prepend/as-number                                ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/prepend/last-as                                  ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/prepend/sequence                                 ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/as-path/prepend/repeat                                   ......... ......... ......... xxxxxxxxx ......... xxxxxxxxx .... xx .. .. .. xx .. .. .. xx .. xx xx xx x x x xx xx
+action/evpn/gateway-ip                                          xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx .. xx xx xx x x x xx xx
+action/evpn/router-mac                                          xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/evpn/l2vni                                               xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/evpn/l3vni                                               xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/evpn/rt2-mpls-label1                                     xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/evpn/rt2-mpls-label2                                     xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/evpn/rt5-mpls-label                                      xxxxxxxx. xxxxxxxx. xxxxxxxx. xxxxxxxxx xxxxxxxx. xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x x xx xx
+action/l3vpn-encapsulation                                      xxxxxx..x xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx .. .. .. xx .. .. .. xx xx xx xx xx x x x xx xx
+action/forwarding-address                                       xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx xx xx xx x x . xx xx
+action/source-address                                           xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxxxxxxx xxxx xx xx xx xx xx xx xx xx xx xx .. xx xx x x x xx xx

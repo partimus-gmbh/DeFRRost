@@ -853,7 +853,7 @@ module frr-policy {
         leaf bandwidth {
           when "../type = 'value'";
           type uint32 {
-            range "1..25600";
+            range "1..max";
           }
           units "Mbps";
           description

@@ -14,6 +14,7 @@
 #include "frregex_real.h"
 #include "policy_hold.h"
 #include "policy_hold_engines.h"
+#include "policy_release.h"
 #include "routemap.h"
 
 #include "bgpd/bgpd.h"
@@ -229,15 +230,20 @@ void as_list_bind(struct as_list **held, const char *name)
 	as_list_release(old);
 }
 
-/* The list behind aslist in the order of the names, the first one for NULL. */
-static struct as_list *as_list_next(struct as_list *aslist)
+/* The list behind aslist in the order of the names of the space, the first one for NULL. */
+static struct as_list *as_list_next_in(unsigned int space, struct as_list *aslist)
 {
 	struct policy_object *obj = aslist ? &aslist->obj : NULL;
 
 	do
-		obj = policy_object_next(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_CONFIG, obj);
+		obj = policy_object_next(POLICY_AS_PATH_LIST, 0, space, obj);
 	while (obj && !obj->present);
 	return as_list_of(obj);
+}
+
+static struct as_list *as_list_next(struct as_list *aslist)
+{
+	return as_list_next_in(POLICY_SPACE_CONFIG, aslist);
 }
 
 static void __attribute__((_CONSTRUCTOR(1000))) as_list_object_setup(void)
@@ -502,6 +508,47 @@ int bgp_as_path_lists_text(struct vty *vty)
 	return write;
 }
 
+struct as_list *bgp_policy_as_path_list_hold(const char *name)
+{
+	return as_list_of(
+		policy_object_hold_name(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_POLICY, name));
+}
+
+void bgp_policy_as_path_list_set(const char *name, const struct bgp_as_path_entry *entries,
+				 size_t count)
+{
+	struct as_filter_chain entered = {};
+	struct as_filter *asfilter;
+	struct policy_object *obj;
+	struct frregex *reg;
+
+	for (size_t i = 0; i < count; i++) {
+		reg = bgp_regcomp(entries[i].regstr);
+		if (!reg) {
+			zlog_err("policy: as-path-list %s: %s is no regular expression", name,
+				 entries[i].regstr);
+			continue;
+		}
+		asfilter = as_filter_make(reg, entries[i].regstr, entries[i].type);
+		asfilter->seq = i + 1;
+		as_list_filter_add(&entered, asfilter);
+	}
+	obj = policy_object_define(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_POLICY, name);
+	policy_release_add(obj);
+	policy_object_edit(obj, as_list_of(obj)->head, entered.head);
+}
+
+void bgp_policy_as_path_list_unset(const char *name)
+{
+	struct policy_object *obj = policy_object_find(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_POLICY,
+						       name);
+
+	if (!obj || !obj->present)
+		return;
+	policy_release_add(obj);
+	as_list_delete(as_list_of(obj));
+}
+
 static void bgp_aspath_filter_cmd_completion(vector comps,
 					     struct cmd_token *token)
 {
@@ -532,5 +579,7 @@ void bgp_filter_reset(void)
 	struct as_list *aslist;
 
 	while ((aslist = as_list_next(NULL)))
+		as_list_delete(aslist);
+	while ((aslist = as_list_next_in(POLICY_SPACE_POLICY, NULL)))
 		as_list_delete(aslist);
 }

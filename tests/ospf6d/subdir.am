@@ -59,3 +59,45 @@ tests_ospf6d_test_ospf6_routemap_object_SOURCES = \
 	tests/lib/routemap_takers.h \
 	# end
 EXTRA_DIST += tests/ospf6d/test_ospf6_routemap_object.py
+
+# the conditions and actions of ospf6d for a policy
+if OSPF6D
+check_PROGRAMS += tests/ospf6d/test_ospf6_policy_clauses
+endif
+tests_ospf6d_test_ospf6_policy_clauses_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_ospf6_policy_clauses_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_ospf6_policy_clauses_LDADD = $(ALL_TESTS_LDADD)
+tests_ospf6d_test_ospf6_policy_clauses_SOURCES = \
+	tests/ospf6d/test_ospf6_policy_clauses.c \
+	tests/lib/policy_rows.h \
+	ospf6d/ospf6_policy_clauses.c \
+	# end
+EXTRA_DIST += tests/ospf6d/test_ospf6_policy_clauses.py
+
+if OSPF6D
+check_PROGRAMS += tests/ospf6d/test_ospf6_policy_render
+endif
+tests_ospf6d_test_ospf6_policy_render_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_ospf6_policy_render_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_ospf6_policy_render_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_ospf6d_test_ospf6_policy_render_SOURCES = \
+	tests/ospf6d/test_ospf6_policy_render.c \
+	tests/lib/policy_rows.h \
+	ospf6d/ospf6_policy_clauses.c \
+	# end
+nodist_tests_ospf6d_test_ospf6_policy_render_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += tests/ospf6d/test_ospf6_policy_render.py
+
+# the route-maps of the daemon against the policies that the converter makes of them
+if OSPF6D
+check_PROGRAMS += tests/ospf6d/test_ospf6_policy_old_new
+endif
+tests_ospf6d_test_ospf6_policy_old_new_CFLAGS = $(TESTS_CFLAGS)
+tests_ospf6d_test_ospf6_policy_old_new_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_ospf6d_test_ospf6_policy_old_new_LDADD = $(OSPF6_TEST_LDADD)
+tests_ospf6d_test_ospf6_policy_old_new_SOURCES = \
+	tests/ospf6d/test_ospf6_policy_old_new.c \
+	tests/lib/policy_old_new.h \
+	# end
+nodist_tests_ospf6d_test_ospf6_policy_old_new_SOURCES = yang/frr-policy.yang.c
+EXTRA_DIST += tests/ospf6d/test_ospf6_policy_old_new.py

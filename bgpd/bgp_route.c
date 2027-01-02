@@ -170,6 +170,16 @@ DEFINE_HOOK(bgp_rpki_prefix_status,
 DEFINE_HOOK(bgp_aspa_path_status, (struct peer *peer, struct attr *attr, int direction),
 	    (peer, attr, direction));
 
+int bgp_prefix_rpki_state(struct peer *peer, struct attr *attr, const struct prefix *prefix)
+{
+	return hook_call(bgp_rpki_prefix_status, peer, attr, prefix);
+}
+
+int bgp_path_aspa_state(struct peer *peer, struct attr *attr, int direction)
+{
+	return hook_call(bgp_aspa_path_status, peer, attr, direction);
+}
+
 DEFINE_HOOK(bgp_route_update,
 	    (struct bgp *bgp, afi_t afi, safi_t safi, struct bgp_dest *bn,
 	     struct bgp_path_info *old_route, struct bgp_path_info *new_route),
@@ -709,7 +719,9 @@ void bgp_path_adv_labels(struct bgp_dest *dest, struct bgp_path_info *pi, struct
 		bgp_adv_label(dest, pi, to, afi, safi, attr, labels, num_labels);
 		return;
 	}
-	if (bgp_path_adv_nh_bound_label(pi, to, afi, safi)) {
+	/* a policy that kept the next hop or named another keeps the label */
+	if (!(attr && CHECK_FLAG(attr->rmap_change_flags, BATTR_RMAP_LABEL_RECEIVED)) &&
+	    bgp_path_adv_nh_bound_label(pi, to, afi, safi)) {
 		labels[0] = bgp_mplsvpn_nh_label_bind_get_label(pi);
 		*num_labels = 1;
 		return;

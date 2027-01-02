@@ -185,7 +185,7 @@ static void check_chains(const char *path)
 {
 	struct policy_case *cases = policy_cases_read(path), *one;
 	unsigned int taken = 0, refused = 0, wrong = 0;
-	char errmsg[2048], **bind;
+	char errmsg[8192], **bind;
 	struct lyd_node *tree;
 	bool ok, passed;
 

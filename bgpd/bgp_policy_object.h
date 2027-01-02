@@ -21,6 +21,10 @@
  * bgp_policy_object_over() is for a caller whose own attribute is made for this
  * question already: the policy sets that one, the caller ends it, and the
  * object has nothing to end.
+ *
+ * The clauses of bgpd/bgp_policy_clauses.h get the object itself.
+ * bgp_policy_route_ops makes and ends the copy of it that a called statement
+ * changes (lib/policy_statement.h).
  */
 
 #ifndef _FRR_BGP_POLICY_OBJECT_H
@@ -31,6 +35,31 @@
 #include "bgpd/bgp_route.h"
 
 struct bgp_policy_object {
+	/*
+	 * The neighbor that sent the route to this router, peer_self of an
+	 * instance for a route that this router made. A leaked route came from
+	 * the neighbor of the route it is a copy of.
+	 */
+	const struct peer *received_from;
+	/* The neighbor the route is about to be sent to, NULL where it is not sent. */
+	const struct peer *sent_to;
+	/*
+	 * The attribute of the path in the table, NULL for a route that has
+	 * none. On the way out the length of the next hop in the working copy
+	 * is made for the session already, this one is as the route has it.
+	 */
+	const struct attr *stored;
+	/* An action set the next hop, which a condition behind it reads. */
+	bool next_hop_set;
+	/* The last word of the next hop was one of its address leaves, which add up. */
+	bool next_hop_addresses;
+	/*
+	 * A word of the next hop ran. came has the one before the first did,
+	 * those fields alone (bgp_attr_next_hop_copy()).
+	 */
+	bool came_known;
+	struct attr came;
+
 	/* for route_map_apply() */
 	struct bgp_path_info path;
 	struct bgp_path_info_extra extra;
@@ -54,5 +83,8 @@ extern void bgp_policy_object_over(struct bgp_policy_object *obj, struct bgp_des
 /* The ends of bgp_policy_object_make(). */
 extern void bgp_policy_object_take(struct bgp_policy_object *obj, struct attr *to);
 extern void bgp_policy_object_drop(struct bgp_policy_object *obj);
+
+struct policy_route_ops;
+extern const struct policy_route_ops bgp_policy_route_ops;
 
 #endif /* _FRR_BGP_POLICY_OBJECT_H */
