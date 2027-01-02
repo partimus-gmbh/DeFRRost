@@ -41,6 +41,10 @@ is not selected goes out as well, one that dampening keeps does not.
 - r3 withdraws the route of the next hop 198.51.100.9, r1 keeps it as
   history. RED's link gets an address of 198.51.100.0/24, so the next hop
   resolves. r3 announces the route as it was: it is valid at r1, r2 has it.
+- The tenant BLUE (VRF blue) imports 65001:101, so its import holds the VPN
+  copy and that one r3's route. r3's session ends while dampening knows a
+  flap of the route, and while it suppresses the route: the route, its copy
+  and the import go, bgpd runs, and the session comes back with the route.
 
 After every step the record of copies of r1 and r2 has no error
 (lib/bgp_copies.py).
@@ -72,7 +76,10 @@ from tenant_lib import (
     backend,
     established,
     keeping_default,
+    make_vrf,
     tenant_path,
+    vrf_entry,
+    vrf_xpath,
     wait_for,
     ORIGINS,
     origin_vrfs,
@@ -90,6 +97,8 @@ RED_RD = "65001:1"
 ROUTE = "203.0.113.3/32"
 # another route of r3: r4 has it once r1 is through with what came before
 MARKER = "203.0.113.30/32"
+# a route of r3 that stands before ROUTE in RED's table
+EARLIER = "203.0.113.2/32"
 RED_TABLE = 10
 MED = 50
 MED_AGAIN = 70
@@ -145,6 +154,23 @@ LONG = damping(15, 100, 400, 60)
 LONG_AGAIN = damping(15, 100, 400, 50)
 # a change of attribute suppresses, for about 20 seconds
 QUICK = damping(1, 400, 450, 1)
+# one penalty suppresses, for longer than the test
+ONE_FLAP = damping(15, 100, 900, 60)
+
+# BLUE imports what RED exports
+BLUE = {
+    "autonomous-system": 65001,
+    "address-family": {
+        "ipv4-unicast": {
+            "vpn-leaking": {
+                "import-from-vpn": True,
+                "import-route-target": {
+                    "as2": [{"global-admin": 65001, "local-admin": 101}]
+                },
+            }
+        }
+    },
+}
 
 
 def red():
@@ -236,12 +262,12 @@ def r3_med(r3, med):
     native_edit_ok(r3, "merge", "/", typed_on(r3, tree))
 
 
-def r1_state(r1):
-    """r1's path of the route from r3 in RED: "damped" (suppressed by
+def r1_state(r1, prefix=ROUTE):
+    """r1's path of the route, or of prefix, from r3 in RED: "damped" (suppressed by
     dampening), "history" (withdrawn, kept by dampening), "valid",
     "invalid" (its next hop not resolved), None (none), and its MED (0
     none)."""
-    out = r1.vtysh_json("show bgp vrf red ipv4 unicast %s json" % ROUTE)
+    out = r1.vtysh_json("show bgp vrf red ipv4 unicast %s json" % prefix)
     for path in (out or {}).get("paths", []):
         if path.get("peer", {}).get("peerId") != R3:
             continue
@@ -254,15 +280,16 @@ def r1_state(r1):
     return None, 0
 
 
-def r1_is(r1, want, med=None):
-    "A check: r1's path of the route is in the state want (and of MED med where given)."
+def r1_is(r1, want, med=None, prefix=ROUTE):
+    """A check: r1's path of the route, or of prefix, is in the state want
+    (and of MED med where given)."""
 
     def check():
-        state, got = r1_state(r1)
+        state, got = r1_state(r1, prefix)
         if state == want and (med is None or got == med):
             return None
         return "r1's path of %s in RED is %s with MED %s, not %s with MED %s" % (
-            ROUTE,
+            prefix,
             state,
             got,
             want,
@@ -518,6 +545,95 @@ def test_next_hop_resolved_while_history(tgen):
     wait_for(vpn_has(r2, True), "the route announced again at r2")
     bgp_copies.check("the next hop resolved while the route was history")
     r1.cmd_raises("ip addr del 198.51.100.1/24 dev r1-eth1")
+
+
+def r1_flaps(r1, want):
+    "A check: dampening knows want flaps of r1's path of the route."
+
+    def check():
+        out = r1.vtysh_json("show bgp vrf red ipv4 unicast %s json" % ROUTE) or {}
+        flaps = [
+            path.get("dampeningFlapCount", 0)
+            for path in out.get("paths", [])
+            if path.get("peer", {}).get("peerId") == R3
+        ]
+        return None if flaps == [want] else "the flaps known: %s" % flaps
+
+    return check
+
+
+def blue_has(r1, want):
+    "A check: BLUE at r1 has the route from RED (want) or not."
+
+    def check():
+        out = r1.vtysh_json("show bgp vrf blue ipv4 unicast %s json" % ROUTE)
+        if out is None:
+            return "r1 did not answer"
+        paths = len(out.get("paths", []))
+        return None if paths == (1 if want else 0) else "BLUE has %d paths" % paths
+
+    return check
+
+
+def red_session(r1, address, state):
+    "The admin-state of RED's neighbor address: its session ends or comes back."
+    neighbor = {"neighbor": [{"address": address, "admin-state": state}]}
+    edit_ok(r1, "merge", tenant_path("RED"), {MODULE: neighbor})
+
+
+def test_imported_in_another_tenant(tgen):
+    """BLUE imports what RED exports: it has r3's route. r4's session ends:
+    what is announced to a neighbor holds the destination in RED's table, and
+    from here on the copies alone are to hold it."""
+    r1, _, r3 = routers(tgen)
+    red_session(r1, R4, "disable")
+    red_damping(r1, {"enabled": False})
+    announce_next_hop(r3, "10.0.3.1", R3)
+    wait_for(r1_is(r1, "valid"), "the route of r3's own next hop at r1")
+    make_vrf(r1, "blue", 20, "10.0.5.1")
+    edit_ok(r1, "merge", vrf_xpath("BLUE"), vrf_entry("BLUE", "blue", BLUE))
+    wait_for(blue_has(r1, True), "r3's route in BLUE")
+    bgp_copies.check("the route imported in BLUE")
+
+
+@pytest.mark.parametrize(
+    "parameters,state",
+    [(NOT_SUPPRESSING, "valid"), (ONE_FLAP, "damped")],
+    ids=["flap-known", "suppressed"],
+)
+def test_session_ends_after_a_flap(tgen, parameters, state):
+    """r3's route flapped: dampening knows it and uses it, or suppresses it.
+    r3's session ends: the route goes with its copies. The session back, the
+    route is there again and dampening knows nothing of it.
+
+    Another route of r3, kept as history, has no copy: RED's selection is
+    asked for it first, so it takes r3's route out of RED's table while its
+    copies still wait for the selections of the default instance and BLUE."""
+    r1, _, r3 = routers(tgen)
+    red_damping(r1, parameters)
+    r3_announces(r3, True, EARLIER)
+    wait_for(r1_is(r1, "valid", prefix=EARLIER), "r3's earlier route at r1")
+    r3_announces(r3, False, EARLIER)
+    wait_for(r1_is(r1, "history", prefix=EARLIER), "the earlier route as history")
+    r3_announces(r3, False)
+    wait_for(r1_is(r1, "history"), "the route kept as history at r1")
+    r3_announces(r3, True)
+    wait_for(r1_is(r1, state), "the route announced again at r1")
+    wait_for(r1_flaps(r1, 1), "the flap of the route at r1")
+    wait_for(blue_has(r1, state == "valid"), "the route in BLUE after the flap")
+
+    red_session(r1, R3, "disable")
+    wait_for(r1_is(r1, None), "the route gone at r1")
+    wait_for(blue_has(r1, False), "the route gone in BLUE", count=10)
+    died = r1.check_router_running()
+    assert died == "", "r1 after the end of r3's session: %s" % died
+    bgp_copies.check("the end of the session after a flap")
+
+    red_session(r1, R3, "enable")
+    wait_for(r1_is(r1, "valid"), "the route back at r1", count=90)
+    wait_for(r1_flaps(r1, 0), "the flaps of the route back at r1", count=10)
+    wait_for(blue_has(r1, True), "the route back in BLUE")
+    bgp_copies.check("the session back after a flap")
 
 
 def test_memory_leak(tgen):

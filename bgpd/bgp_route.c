@@ -428,9 +428,8 @@ void bgp_path_info_extra_free(struct bgp_path_info_extra **extra)
 	if (e->vrfleak)
 		bgp_copy_unlink(&e->vrfleak->link);
 
-	if (e->damp_info)
-		bgp_damp_info_free(e->damp_info, NULL, 0);
-	e->damp_info = NULL;
+	/* it ended when the path left its table */
+	assert(!e->damp_info);
 	if (e->vrfleak && e->vrfleak->parent) {
 		struct bgp_path_info *bpi =
 			(struct bgp_path_info *)e->vrfleak->parent;

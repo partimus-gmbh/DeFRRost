@@ -28,7 +28,10 @@ struct bgp_damp_info {
 	/* Back reference to associated dampening configuration. */
 	struct bgp_damp_config *config;
 
-	/* Back reference to bgp_path_info. */
+	/*
+	 * Back reference to bgp_path_info, a path of a table: its reap ends
+	 * this information (bgp_damp_path_reaped()).
+	 */
 	struct bgp_path_info *path;
 
 	/* Back reference to bgp_node. */
@@ -132,6 +135,8 @@ extern int bgp_damp_update(struct bgp_path_info *path, struct bgp_dest *dest,
 			   afi_t afi, safi_t saff);
 extern void bgp_damp_info_free(struct bgp_damp_info *bdi,
 			       struct reuselist *list, int withdraw);
+/* path has left its table: dampening knows nothing of it from here on. */
+extern void bgp_damp_path_reaped(struct bgp_path_info *path);
 /* Forget the dampening of every route of bdc, the dampening goes on. */
 extern void bgp_damp_path_released(struct bgp *bgp, struct bgp_dest *dest,
 				   struct bgp_path_info *pi, afi_t afi, safi_t safi);

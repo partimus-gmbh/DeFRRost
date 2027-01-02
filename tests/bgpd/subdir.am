@@ -1976,6 +1976,27 @@ nodist_tests_bgpd_test_bgp_connected_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_connected.py
 
+# the end of the dampening information of a path against the end of the path
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_damp_end
+endif
+tests_bgpd_test_bgp_damp_end_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_damp_end_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_damp_end_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_damp_end_SOURCES = \
+	tests/bgpd/test_bgp_damp_end.c \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_damp_end_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_damp_end.py
+
 # what the entries of one address ask zebra, and which of them take an answer
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_nht_question
