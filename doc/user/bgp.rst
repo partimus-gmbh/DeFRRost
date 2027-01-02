@@ -3444,7 +3444,7 @@ links without transceivers. The stop is one of 5 seconds that zebra is asked for
      - 0 s of what it sends. To it 3.1 s of the broadcasts and 0.1 s of the rest
      - 0.5 s of what it sends. To it 9 s of what the others send by this PE
    * - port-active, LACP
-     - 1.3 s both ways
+     - 1.6 s both ways
      - 13.4 s both ways
    * - port-active, ``active-backup``
      - 0.6 s both ways
@@ -3561,15 +3561,20 @@ the ports are as the network configuration of the host has left them.
 
 All-active ports when FRR is stopped
 """"""""""""""""""""""""""""""""""""
-They stay up, and a server with LACP goes on sending a part of its flows to this PE, about half
-with two PEs. **They are lost**: zebra takes the routes and MAC addresses of the others away.
+``systemctl stop frr`` and ``systemctl restart frr`` first give up what another PE serves too
+(:ref:`evpn-mh-stop-asked`). This is about the ports that are not given up: FRR or a daemon of it is
+killed, zebra is restarted alone, or nothing tells the server.
 
-- All of FRR is stopped: for as long as it is away, 3 to 4 seconds in a plain restart. The
+They stay up, and a server goes on sending a part of its flows to this PE, about half with two
+PEs. **They are lost**: zebra takes the routes and MAC addresses of the others away.
+
+- All of FRR is away: for as long as that takes, 3 to 4 seconds in a plain restart. The
   broadcasts of the overlay do not reach the server for 0.9 seconds then, and for about 3
   seconds at a longer stop.
 - zebra alone is restarted: 1 second, and 0.6 seconds for the broadcasts.
 
-So take the ports out before a planned stop. **That cuts off a server with no other PE.**
+So take the ports of a server that nothing tells out before a planned stop. **That cuts off a
+server with no other PE.**
 
 1. Give the segment a ``preference`` here that is worse than that of the other PE. That needs the
    algorithm ``preference`` (the default) or ``lowest-preference`` at both, without ``evi-range``.
@@ -3589,8 +3594,10 @@ sets the link up when it starts. With some transceivers a link needs some second
 A stop that zebra is asked for
 """"""""""""""""""""""""""""""
 zebra can give the segments up while all daemons still run, so that little of the above is
-lost (:ref:`evpn-mh-link-hold` has numbers). ``SIGUSR2`` to zebra asks for that. The scripts of FRR do not send it: a script of
-your own that stops all daemons can. For each segment that another PE serves too:
+lost (:ref:`evpn-mh-link-hold` has numbers). ``SIGUSR2`` to zebra asks for that, and the scripts of
+FRR send it in front of each stop or restart of all daemons. That makes the stop 2 to 3 seconds
+longer, never more, also when zebra does not answer, and only when there is something to give up. For
+each segment that another PE serves too:
 
 - **All-active, with LACP** or with ``link-hold admin-down``: the server is told to use its other
   links, as in :ref:`evpn-mh-link-hold`. It leaves within a second or so. Until then this PE forwards what the
@@ -3607,15 +3614,21 @@ goes away behind the request the port stays held, since the stop is on its way.
 
 While there is something to give up the file ``evpn-served`` is in the run directory of FRR. It
 names the zebra that has written it: ``# process PID START``, the start as in field 22 of
-``/proc/PID/stat``. Send the signal only when it is there and names the zebra that runs. It is
+``/proc/PID/stat``. A script of your own that stops all daemons can ask too: send the signal only
+when the file is there and names the zebra that runs. It is
 deleted when all is given up and bgpd is told. A segment that comes behind that is not given up
 in this stop: what its server sends here is lost as without the request. The routes of bgpd need up to 1.5 seconds more. Do
-not wait for more than 3 seconds in all, as a server may not follow.
+not wait for more than 3 seconds in all, as a server may not follow. The scripts of FRR do the same.
 
 The ports stay held while FRR is stopped, and the next zebra lets the servers back as in
-:ref:`evpn-mh-startup-delay`. If this PE is elected again the broadcasts of the overlay do not reach
-the servers of an all-active segment for about 3 seconds then, as behind a boot: the PE that comes
-back waits that long before it forwards them (RFC 7432). When no stop comes within 10 seconds the PE serves its segments
+:ref:`evpn-mh-startup-delay`.
+
+When the PE is back, the broadcasts of the overlay to a server of an all-active segment can be
+missing for about 3.0 seconds. That is so when this PE is elected again as the one that forwards
+them: the other PE ends at once, and this one waits for 3 seconds before it begins, as behind a boot
+(RFC 7432). What the server sends goes on meanwhile, and so does what is sent to it alone.
+
+When no stop comes within 10 seconds the PE serves its segments
 again. Another request begins that time anew, and takes up what came since the one before. When zebra alone ends nothing is given up. ``show evpn es ESI`` has ``stop`` as what the
 port is held for, and what is still awaited (in JSON ``linkHoldAwaits``).
 
