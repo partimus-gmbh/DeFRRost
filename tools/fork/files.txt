@@ -424,6 +424,8 @@ tests/bgpd/test_bgp_rib_walk_world.h
 tests/bgpd/test_bgp_routemap_clauses.c
 tests/bgpd/test_bgp_schema.c
 tests/bgpd/test_bgp_schema.h
+tests/bgpd/test_bgp_self_macs.c
+tests/bgpd/test_bgp_self_macs.h
 tests/bgpd/test_bgp_session_hold.c
 tests/bgpd/test_bgp_session_hold.h
 tests/bgpd/test_bgp_show_vrfs.c
@@ -472,6 +474,7 @@ tests/isisd/test_isis_pdu_counter.c
 tests/isisd/test_isis_te.c
 tests/isisd/test_isis_tilfa_max_metric.c
 tests/ldpd/test_ldp_label_message.c
+tests/lib/northbound/test_candidate_defaults.c
 tests/lib/northbound/test_cb_count.c
 tests/lib/northbound/test_cli_apply.c
 tests/lib/northbound/test_config_diff.c
@@ -497,6 +500,7 @@ tests/lib/test_filter_rules.c
 tests/lib/test_frr_getopt.c
 tests/lib/test_frrstr_xpath.c
 tests/lib/test_hash_tables.c
+tests/lib/test_if_names.c
 tests/lib/test_key_chain_refs.c
 tests/lib/test_keychain_model.c
 tests/lib/test_keychain_time.c

@@ -229,10 +229,13 @@ struct if_link_params {
 #define HAS_LINK_PARAMS(ifp)  ((ifp)->link_params != NULL)
 
 PREDECL_DLIST(if_connected);
+PREDECL_RBTREE_NONUNIQ(if_names);
 
 /* Interface structure */
 struct interface {
 	RB_ENTRY(interface) name_entry, index_entry;
+	/* all interfaces with a name, whatever their VRF: lib/if.c keeps it with name_entry */
+	struct if_names_item names_item;
 
 	/* Interface name.  This should probably never be changed after the
 	   interface is created, because the configuration info for this
@@ -341,31 +344,6 @@ RB_PROTOTYPE(if_name_head, interface, name_entry, if_cmp_func)
 RB_HEAD(if_index_head, interface);
 RB_PROTOTYPE(if_index_head, interface, index_entry, if_cmp_index_func)
 DECLARE_QOBJ_TYPE(interface);
-
-#define IFNAME_RB_INSERT(v, ifp)                                                      \
-	({                                                                            \
-		struct interface *_iz =                                               \
-			RB_INSERT(if_name_head, &v->ifaces_by_name, (ifp));           \
-		if (_iz)                                                              \
-			flog_err(                                                     \
-				EC_LIB_INTERFACE,                                     \
-				"%s(%s): corruption detected -- interface with this " \
-				"name exists already in VRF %s!",                     \
-				__func__, (ifp)->name, (ifp)->vrf->name);             \
-		_iz;                                                                  \
-	})
-
-#define IFNAME_RB_REMOVE(v, ifp)                                                                   \
-	({                                                                                         \
-		struct interface *_iz = RB_REMOVE_MEMBER(if_name_head, &v->ifaces_by_name, (ifp)); \
-		if (_iz == NULL)                                                                   \
-			flog_err(EC_LIB_INTERFACE,                                                 \
-				 "%s(%s): corruption detected -- interface with this "             \
-				 "name doesn't exist in VRF %s!",                                  \
-				 __func__, (ifp)->name, (ifp)->vrf->name);                         \
-		_iz;                                                                               \
-	})
-
 
 #define IFINDEX_RB_INSERT(v, ifp)                                                     \
 	({                                                                            \

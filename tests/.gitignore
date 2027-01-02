@@ -78,6 +78,7 @@ frr_northbound*
 /bgpd/test_bgp_profile_defaults
 /bgpd/test_bgp_model_neighbor_rules
 /bgpd/test_bgp_neighbor_cfg_rules
+/bgpd/test_bgp_self_macs
 /bgpd/test_bgp_show_vrfs
 /bgpd/test_bgp_table
 /bgpd/test_bgp_model_global_apply
@@ -146,6 +147,7 @@ frr_northbound*
 /lib/cli/test_commands_defun.c
 /lib/northbound/test_oper_data
 /lib/northbound/test_config_diff
+/lib/northbound/test_candidate_defaults
 /lib/northbound/test_cli_apply
 /lib/northbound/test_owned_paths
 /lib/northbound/test_finish_object
@@ -165,6 +167,7 @@ frr_northbound*
 /lib/cxxcompat
 /lib/fuzz_zlog
 /lib/test_hash_tables
+/lib/test_if_names
 /lib/test_assert
 /lib/test_atomhash_fast
 /lib/test_atomhash_slow

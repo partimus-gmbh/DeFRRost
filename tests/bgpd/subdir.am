@@ -1886,6 +1886,23 @@ tests_bgpd_test_bgp_evpn_domain_status_SOURCES = \
 EXTRA_DIST += tests/bgpd/test_bgp_evpn_domain_status.py
 
 
+# the MACs of the local interfaces
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_self_macs
+endif
+tests_bgpd_test_bgp_self_macs_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_self_macs_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_self_macs_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_self_macs_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_evpn_self_mac_changed \
+	-Wl,--wrap=hash_iterate \
+	# end
+tests_bgpd_test_bgp_self_macs_SOURCES = \
+	tests/bgpd/test_bgp_self_macs.c \
+	tests/bgpd/test_bgp_self_macs.h \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_self_macs.py
+
 # "show bgp vrfs" of few and of many tenants
 if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_show_vrfs
