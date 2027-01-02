@@ -4874,7 +4874,7 @@ void bgp_zebra_init(struct event_loop *master)
 	hook_register_prio(if_unreal, 0, bgp_ifp_destroy);
 
 	/* Set default values. */
-	bgp_zclient = zclient_new(master, &zclient_options_default, bgp_handlers,
+	bgp_zclient = zclient_new(master, &zclient_options_vrf_state, bgp_handlers,
 				  array_size(bgp_handlers));
 	zclient_init(bgp_zclient, ZEBRA_ROUTE_BGP, 0, &bgpd_privs);
 	bgp_zclient->zebra_buffer_write_ready = bgp_zebra_buffer_write_ready;

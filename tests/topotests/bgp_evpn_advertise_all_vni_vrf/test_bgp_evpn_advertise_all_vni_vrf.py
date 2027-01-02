@@ -79,6 +79,15 @@ from lib.mgmt_edit import (
 )
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
+from lib.vrf_contradiction import (
+    each_ends_once,
+    exit_status,
+    log_sizes,
+    pids,
+    processes,
+    start_new,
+    vrf_rename,
+)
 
 pytestmark = [
     pytest.mark.bgpd,
@@ -1296,15 +1305,27 @@ def test_domain_underlay_flap_leaves_an_instance_outside():
 
 def test_domain_tenant_linux_vrf_renamed():
     """The kernel renames RED2 to RED3 and a new VRF RED2 comes: RED's L3
-    instance sits in another VRF than its Linux VRF, RED3."""
+    instance sits in another VRF than its Linux VRF, RED3. bgpd and staticd
+    know RED2 by the number RED3 has now: each ends once, zebra and mgmtd run
+    on. New ones take mgmtd's configuration and zebra's VRFs, and EVPN runs
+    again."""
     tgen = _routers_have_failure()
 
     pe = tgen.gears["pe1"]
-    pe.run("ip link set dev RED2 down")
-    pe.run("ip link set dev RED2 name RED3")
-    pe.run("ip link set dev RED3 up")
+    ending = ["bgpd", "staticd"]
+    before = pids(pe)
+    assert sorted(before) == ["bgpd", "mgmtd", "staticd", "zebra"], before
+    sizes = log_sizes(pe, ending)
+    held = processes(pe, ending)
     # RED3 keeps the table it had as RED2
+    vrf_rename(pe, "RED2", "RED3")
     _linux_vrf(pe, "RED2", 1104)
+    each_ends_once(pe, ending, sizes, "RED2")
+    assert {d: exit_status(held[d]) for d in ending} == {d: 75 for d in ending}
+    assert pids(pe) == {d: before[d] for d in ("mgmtd", "zebra")}
+    start_new(pe, ending)
+    _expect_underlay_works(tgen)
+    _expect_domain(pe, DOMAIN_ON)
     _expect_domain(
         pe,
         {"state": "pending", "reason": "in another VRF", "instanceVrf": "RED3"},

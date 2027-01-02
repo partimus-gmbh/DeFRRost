@@ -17,6 +17,7 @@ struct zclient;
 
 /* For vrf_bitmap_t. */
 #include "vrf.h"
+#include "vrf_zapi.h"
 
 /* For union g_addr */
 #include "nexthop.h"
@@ -457,6 +458,15 @@ struct zclient {
 	 * (which otherwise would duplicate VRF/interface add/delete/etc.
 	 */
 	bool auxiliary;
+
+	/*
+	 * What a VRF add of zebra is compared with, on the main session of a
+	 * daemon alone: whether a contradiction ends the process, whether the
+	 * first inventory is over, and whether the line has been written.
+	 */
+	bool vrf_ends;
+	enum zclient_vrf_state vrf_state;
+	bool vrf_logged;
 
 	/* BFD enabled with bfd_protocol_integration_init() */
 	bool bfd_integration;
@@ -1055,9 +1065,18 @@ struct zclient_options {
 	 * not.  (This is also set for synchronous clients.)
 	 */
 	bool auxiliary;
+
+	/*
+	 * The daemon keeps state per VRF, so a VRF add of zebra that
+	 * contradicts what the session knows ends the process (vrf_zapi.h).
+	 * The main session of such a daemon asks for it by
+	 * zclient_options_vrf_state, zclient_options_default does not have it.
+	 */
+	bool vrf_ends;
 };
 
 extern const struct zclient_options zclient_options_default;
+extern const struct zclient_options zclient_options_vrf_state;
 extern const struct zclient_options zclient_options_sync;
 extern const struct zclient_options zclient_options_auxiliary;
 

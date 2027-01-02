@@ -2206,7 +2206,7 @@ static zclient_handler *const ospf_handlers[] = {
 void ospf_zebra_init(struct event_loop *mst, unsigned short instance)
 {
 	/* Allocate zebra structure. */
-	ospf_zclient = zclient_new(mst, &zclient_options_default, ospf_handlers,
+	ospf_zclient = zclient_new(mst, &zclient_options_vrf_state, ospf_handlers,
 				   array_size(ospf_handlers));
 	zclient_init(ospf_zclient, ZEBRA_ROUTE_OSPF, instance, &ospfd_privs);
 	ospf_zclient->zebra_connected = ospf_zebra_connected;
