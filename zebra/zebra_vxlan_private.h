@@ -380,7 +380,5 @@ extern struct ipaddr zl3vni_rmac_row(const struct zebra_l3vni *zl3vni,
 extern void zl3vni_rmacs_source_changed(struct zebra_l3vni *zl3vni, const struct ipaddr *before);
 extern void zebra_vxlan_process_l3vni_oper_up(struct zebra_l3vni *zl3vni);
 extern void zebra_vxlan_process_l3vni_oper_down(struct zebra_l3vni *zl3vni);
-extern void zebra_vxlan_stale_remote_mac_add_l3vni(struct zebra_l3vni *zl3vni,
-						   struct ethaddr *macaddr, struct ipaddr vtep_ip);
 
 #endif /* _ZEBRA_VXLAN_PRIVATE_H */

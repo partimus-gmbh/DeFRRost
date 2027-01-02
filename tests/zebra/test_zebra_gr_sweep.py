@@ -59,8 +59,6 @@ CASES = [
     "the routes of the main session stay for its restart alone",
     "the sessions of the next life keep their routes",
     "nothing is left behind the restart",
-    "a remote MAC read back from the kernel is there",
-    "a remote MAC read back from the kernel and not sent goes",
     "a remote MAC sent after the start stays",
     "the stale time is over in a VRF: the client waits for the queue",
     "the VRF ends before that: nothing is left of the client",

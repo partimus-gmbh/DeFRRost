@@ -466,10 +466,41 @@ links that is the link address, not the VTEP address:
    10.254.254.254 via 10.99.0.1 dev eth1 src 10.99.0.11
 
 The forwarding entries of a VXLAN device for a VNI declared under
-``frr-services`` belong to zebra. Do not write flood entries (MAC
-``00:00:00:00:00:00``) there by hand or with another program: after a graceful
-start (``zebra -K``) zebra cannot tell them from its own and removes those bgpd
-does not announce.
+``frr-services`` belong to zebra, and those of the same MACs on the device's port
+in the bridge do too. The kernel does not say who wrote an entry, so zebra takes
+each with the flag ``extern_learn`` or ``sticky`` for its own:
+
+- What another program changes or deletes of an entry that zebra needs, zebra
+  puts right.
+- An entry for a MAC that no node announces goes: at once while zebra runs, and
+  one from before zebra's start 120 seconds after the start, or after the time
+  given with ``zebra -K``. Until then bgpd has the time to announce the MACs,
+  and the entries forward as before. ``show evpn`` says when that is, and how
+  many MACs had such entries.
+- An entry without either flag is replaced if zebra has one for the MAC, and left
+  alone if not. The VXLAN device must not learn (``learning off``).
+
+This has limits:
+
+- A remote host that left its node while zebra was not running keeps its entries
+  until the start is over, and frames for it go to the old node and are not
+  flooded. A new route for the MAC ends that earlier. So does a frame of the host
+  at this node, unless the entry is static.
+- If bgpd needs longer than the start to learn the routes, entries go and come
+  back with the routes. The frames are flooded in between.
+- The kernel can leave entries out of a listing while others are deleted, without
+  a sign of it. zebra reads all entries at least twice, but one that is missing
+  each time stays. It goes when zebra reads them all again, because a VNI gets
+  its device or its VLAN or a bridge switches its VLAN filtering, with a route
+  for the MAC, or after the next start of zebra.
+- The entries of a VNI that is not declared any more are not zebra's. Remove
+  those that a configuration change left behind while zebra was not running with
+  ``bridge fdb del``.
+- A FIB behind the FPM is not told that an entry from before zebra's start goes.
+
+Do not write flood entries (MAC ``00:00:00:00:00:00``) on the device by hand or
+with another program: after a graceful start (``zebra -K``) zebra cannot tell
+them from its own and removes those bgpd does not announce.
 
 bgpd, zebra and mgmtd of one node have to be of the same build. Upgrade and
 restart them together, also on the way back to an older build.
@@ -3744,9 +3775,8 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    - ``asleep``: the bridge filters by VLAN and the entry has none, so no frame
      finds it. zebra leaves it as it is.
    - ``none``: zebra has nothing to write. The MAC is on this node, it is a
-     duplicate that is frozen, its segment has no VTEP, or the entry is one from
-     before a graceful restart. The bridge has none of zebra's either if the
-     device's was refused.
+     duplicate that is frozen, or its segment has no VTEP. The bridge has none of
+     zebra's either if the device's was refused.
 
    Of the bridge's entry alone:
 
@@ -3775,9 +3805,7 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    ``none`` and the frames are flooded. The MAC is inactive until its host sends
    a frame at the port again.
 
-   ``bridgeRow`` says ``stands`` also for an entry from before a graceful
-   restart, without ``answeredSecondsAgo``. A host that the bridge has learned
-   itself has ``none``.
+   A host that the bridge has learned itself has ``none`` as its ``bridgeRow``.
 
    A write that was refused, met a local entry or has no clear answer is tried
    again, at first after 200 ms and later every 10 seconds, and ``nextTryMsecs`` says when.
@@ -3832,7 +3860,20 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 .. clicmd:: show evpn [json]
 
    Display how many VNIs zebra serves and its global EVPN settings, while EVPN
-   is on. Then, also while EVPN is off, the VNIs that nobody declares: a VXLAN
+   is on, and with them ``leftoverRows``, the search for forwarding entries that
+   no node announces:
+
+   - ``startOver``: whether zebra's start is over. Before that
+     ``startEndsInSeconds`` says when it is, and nothing is searched for.
+   - ``look``: ``waits`` for the end of the start, ``reads`` all entries of the
+     kernel, ``pauses`` between two reads, or is ``over``. It begins again when a
+     VNI gets its device or its VLAN, or a bridge switches its VLAN filtering.
+   - ``wholeReads``: the reads that were whole since it last began. The last one
+     found nothing new, or it was the fourth.
+   - ``found``: the MACs with such entries since zebra started, also those whose
+     host is at this node now. zebra deletes the entries.
+
+   Then, also while EVPN is off, the VNIs that nobody declares: a VXLAN
    device of the kernel carries them, and no bridge domain and no tenant of
    ``frr-services`` names them. zebra makes no instance for such a VNI and
    bgpd hears nothing of it.

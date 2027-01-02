@@ -740,6 +740,44 @@ tests_zebra_test_evpn_fdb_gw_row_SOURCES = \
 	zebra/zebra_evpn_pace.c \
 	# end
 EXTRA_DIST += tests/zebra/test_evpn_fdb_gw_row.py
+# the rows of a remote MAC against what the kernel says of them, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_fdb_heard
+endif
+tests_zebra_test_evpn_fdb_heard_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_fdb_heard_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_fdb_heard_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_fdb_heard_SOURCES = \
+	tests/zebra/test_evpn_fdb_heard.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_br.c \
+	zebra/zebra_evpn_fdb_gw.c \
+	zebra/zebra_evpn_fdb_look.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_fdb_heard.py \
+	# end
+# what a row on a VXLAN device says, and when to look for leftovers, without I/O
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_evpn_fdb_look
+endif
+tests_zebra_test_evpn_fdb_look_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_evpn_fdb_look_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_evpn_fdb_look_LDADD = $(ALL_TESTS_LDADD)
+tests_zebra_test_evpn_fdb_look_SOURCES = \
+	tests/zebra/test_evpn_fdb_look.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_br.c \
+	zebra/zebra_evpn_fdb_gw.c \
+	zebra/zebra_evpn_fdb_look.c \
+	zebra/zebra_evpn_fdb_obj.c \
+	zebra/zebra_evpn_pace.c \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_evpn_fdb_look.py \
+	# end
 # when the rows of both kinds are sent, without I/O
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_evpn_fdb_turns
@@ -873,7 +911,8 @@ tests_zebra_test_zebra_evpn_fdb_wire_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_zebra_test_zebra_evpn_fdb_wire_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=dplane_tagged_enqueue \
 	-Wl,--wrap=dplane_nh_fdb_add -Wl,--wrap=dplane_nhg_fdb_add -Wl,--wrap=dplane_nh_fdb_del -Wl,--wrap=zsvc_vni_mac_delivery -Wl,--wrap=zsvc_irb_devices_schedule \
 	-Wl,--wrap=dplane_fdb_read_specific_mac -Wl,--wrap=zsvc_vni_default_gateway_as_static -Wl,--wrap=zsvc_adv_begin \
-	-Wl,--wrap=zsvc_adv_warn_delay -Wl,--wrap=zsvc_adv_desired
+	-Wl,--wrap=zsvc_adv_warn_delay -Wl,--wrap=zsvc_adv_desired -Wl,--wrap=zebra_evpn_vni_admitted \
+	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=_event_add_timer -Wl,--wrap=dplane_ctx_get_evpn_replay_read
 tests_zebra_test_zebra_evpn_fdb_wire_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl

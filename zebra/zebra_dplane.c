@@ -329,6 +329,8 @@ struct dplane_mac_info {
 	bool dp_watched;
 	/* it came in a read and in no message */
 	bool of_read;
+	/* the row as the answer to a look has it */
+	struct dplane_fdb_row row;
 	uint16_t ndm_state;
 	uint8_t ndm_flags;
 };
@@ -3558,6 +3560,20 @@ bool dplane_ctx_mac_get_of_read(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.macinfo.of_read;
+}
+
+void dplane_ctx_mac_set_row(struct zebra_dplane_ctx *ctx, const struct dplane_fdb_row *row)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.macinfo.row = *row;
+}
+
+const struct dplane_fdb_row *dplane_ctx_mac_get_row(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return &ctx->u.macinfo.row;
 }
 
 bool dplane_ctx_mac_get_dp_static(const struct zebra_dplane_ctx *ctx)

@@ -473,8 +473,10 @@ static void vxlan_write(struct zevpn_binding *b, struct interface *ifp)
 	/* the device's rows of the instance's MACs, at the old one and the new */
 	if (before)
 		zfdb_dev_kick_instance(b, before);
-	if (ifp)
+	if (ifp) {
 		zfdb_dev_kick_instance(b, ifp);
+		zfdb_look_ask();
+	}
 }
 
 void zevpn_bindings_walk(const struct interface *ifp,
@@ -519,10 +521,13 @@ void zevpn_set_bridge(const struct zevpn_binding *binding, struct interface *ifp
 void zevpn_set_vid(const struct zevpn_binding *binding, vlanid_t vid)
 {
 	struct zevpn_binding *b = writable(binding);
+	bool differs = b->vid != vid;
 
-	field_written(b, ZEVPN_FIELD_VLAN, b->vid != vid);
+	field_written(b, ZEVPN_FIELD_VLAN, differs);
 	b->vid = vid;
 	l2_settle(b);
+	if (differs && vid)
+		zfdb_look_ask();
 }
 
 void zevpn_set_svi(const struct zevpn_binding *binding, struct interface *ifp)

@@ -876,6 +876,25 @@ uint32_t dplane_ctx_get_intf_txqlen(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_intf_carrier_changes(struct zebra_dplane_ctx *ctx, uint32_t cchanges);
 uint32_t dplane_ctx_get_intf_carrier_changes(const struct zebra_dplane_ctx *ctx);
 
+/*
+ * A row of a forwarding database as the kernel tells it, by a message or in a
+ * read. The function that reads the answer to a look has read it, so it can be
+ * compared like that one. In front of a delete message it is what has gone.
+ */
+struct dplane_fdb_row {
+	enum dplane_fdb_row_of {
+		/* neither of the two, or it cannot be read */
+		DPLANE_FDB_ROW_OF_NONE = 0,
+		/* a VXLAN device's, with a destination */
+		DPLANE_FDB_ROW_OF_DEVICE,
+		DPLANE_FDB_ROW_OF_BRIDGE,
+	} of;
+	union {
+		struct zfdb_dev_row dev;
+		struct zfdb_br_row br;
+	};
+};
+
 /* Accessors for MAC information */
 vlanid_t dplane_ctx_mac_get_vlan(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_mac_is_sticky(const struct zebra_dplane_ctx *ctx);
@@ -892,6 +911,7 @@ bool dplane_ctx_mac_get_dp_static(const struct zebra_dplane_ctx *ctx);
 /* the kernel tells of the row's activity, and the row came in a read and in no message */
 bool dplane_ctx_mac_get_dp_watched(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_mac_get_of_read(const struct zebra_dplane_ctx *ctx);
+const struct dplane_fdb_row *dplane_ctx_mac_get_row(const struct zebra_dplane_ctx *ctx);
 uint16_t dplane_ctx_mac_get_ndm_state(const struct zebra_dplane_ctx *ctx);
 uint8_t dplane_ctx_mac_get_ndm_flags(const struct zebra_dplane_ctx *ctx);
 
@@ -906,6 +926,7 @@ void dplane_ctx_mac_set_local_inactive(struct zebra_dplane_ctx *ctx, bool local_
 void dplane_ctx_mac_set_dp_static(struct zebra_dplane_ctx *ctx, bool dp_static);
 void dplane_ctx_mac_set_dp_watched(struct zebra_dplane_ctx *ctx, bool watched);
 void dplane_ctx_mac_set_of_read(struct zebra_dplane_ctx *ctx, bool of_read);
+void dplane_ctx_mac_set_row(struct zebra_dplane_ctx *ctx, const struct dplane_fdb_row *row);
 void dplane_ctx_mac_set_ndm_state(struct zebra_dplane_ctx *ctx, uint16_t ndm_state); //__u16
 void dplane_ctx_mac_set_ndm_flags(struct zebra_dplane_ctx *ctx, uint8_t ndm_flags);
 

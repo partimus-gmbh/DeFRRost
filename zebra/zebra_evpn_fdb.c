@@ -335,6 +335,7 @@ struct zfdb_dev_do zfdb_dev_step(struct zfdb_dev_obj *obj, const struct zfdb_dev
 	struct zfdb_event base = ev->base;
 	struct zfdb_dev_do todo = {};
 	bool queued = ev->kind == ZFDB_EV_QUEUED && obj->state == ZFDB_OUT && !obj->request;
+	bool changed = obj->changed;
 
 	switch (ev->kind) {
 	case ZFDB_EV_KICK:
@@ -372,7 +373,8 @@ struct zfdb_dev_do zfdb_dev_step(struct zfdb_dev_obj *obj, const struct zfdb_dev
 		obj->last = (struct zfdb_dev_result){ .outcome = ZFDB_DEV_NOT_KNOWN };
 	if (todo.answered) {
 		obj->last = ev->result;
-		if (base.stands)
+		/* what changed meanwhile may be the row */
+		if (base.stands && !changed)
 			obj->ours = true;
 	}
 	return todo;
@@ -414,6 +416,11 @@ static void dev_step(struct zfdb_entry *entry, const struct zfdb_event *ev, stru
 	*todo = zfdb_dev_step(&dev->obj, &plain).base;
 }
 
+static void dev_doubt(struct zfdb_entry *entry)
+{
+	container_of(entry, struct dev_entry, entry)->obj.ours = false;
+}
+
 static void dev_send(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind)
 {
 	const struct zfdb_dev_calls *calls = container_of(table->calls, struct zfdb_dev_calls,
@@ -442,6 +449,7 @@ static const struct zfdb_kind dev_kind = {
 	.make = dev_make,
 	.free = dev_free,
 	.step = dev_step,
+	.doubt = dev_doubt,
 	.send = dev_send,
 	.to_group = dev_to_group,
 };

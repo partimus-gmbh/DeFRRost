@@ -428,9 +428,8 @@ def test_entry_lost_ends_advertisement():
 
 def entry_requests(node, mac, log):
     "How often zebra's log asks the kernel for the bridge's own entry of mac."
-    return len(
-        re.findall(r"request \d+: the bridge's own entry for %s onto" % mac, log)
-    )
+    sent = r"bridge row of MAC %s VLAN \d+ on \d+: [^\n]*, gateway on\b" % mac
+    return len(re.findall(sent, log))
 
 
 def zebra_log(node):

@@ -147,6 +147,9 @@ struct zfdb_br_row {
 	bool on_bridge;
 };
 
+/* Whether the row is what the wish asks for: one on a port, so net, access or host */
+extern bool zfdb_br_row_as_wished(const struct zfdb_br_row *row, const struct zfdb_br_wish *wish);
+
 enum zfdb_br_msg {
 	/* no message: the operation has its result */
 	ZFDB_BR_MSG_END = 0,
@@ -506,9 +509,6 @@ extern void zfdb_br_table_kick(struct zfdb_table *table, const struct zfdb_key *
  * if an operation is out that still leads to the VXLAN port.
  */
 extern void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *key);
-/* A row on a VXLAN port that an earlier zebra wrote, and told a remote FIB of. Nothing is sent */
-extern void zfdb_br_table_take_in(struct zfdb_table *table, const struct zfdb_key *key,
-				  const struct zfdb_br_told *told);
 extern void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key,
 				 uint32_t request, const struct zfdb_br_result *result);
 /*

@@ -97,11 +97,6 @@ struct zebra_mac {
 #define ZEBRA_MAC_IRB_MAC_ONLY 0x1000
 /* The IRB MAC belongs to an anycast set: every node has it */
 #define ZEBRA_MAC_IRB_ANYCAST 0x2000
-/*
- * A remote router MAC read back from the kernel: r_vtep_ip is the
- * destination of its row, no next hop. The first next hop clears it.
- */
-#define ZEBRA_MAC_RMAC_RESTORED 0x8000
 
 #define ZEBRA_MAC_ALL_LOCAL_FLAGS (ZEBRA_MAC_LOCAL | ZEBRA_MAC_LOCAL_INACTIVE)
 #define ZEBRA_MAC_ALL_PEER_FLAGS                                               \
@@ -186,9 +181,6 @@ struct zebra_mac {
 	 * said (zebra_evpn_rcv_names()).
 	 */
 	uint32_t session;
-
-	/* of an L2VNI, read from the kernel at a graceful start: nobody has said it yet */
-	bool restored;
 };
 
 /*
@@ -367,8 +359,6 @@ void zebra_evpn_mac_clear_fwd_info(struct zebra_mac *zmac);
 void zebra_evpn_mac_remote_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
 void zebra_evpn_mac_local_release(struct zebra_evpn *zevpn, struct zebra_mac *mac);
 void zebra_evpn_mac_dad_clear(struct zebra_mac *mac);
-extern void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethaddr *macaddr,
-					     struct ipaddr vtep_ip, bool sticky, vni_t vni);
 
 #ifdef __cplusplus
 }

@@ -190,6 +190,8 @@ struct zfdb_kind {
 	 * here and have nothing behind them.
 	 */
 	void (*step)(struct zfdb_entry *entry, const struct zfdb_event *ev, struct zfdb_do *todo);
+	/* somebody else may have written the row: it is not deleted before it is looked at */
+	void (*doubt)(struct zfdb_entry *entry);
 	/* read the wish and send it, by zfdb_table_step() and zfdb_table_queued() */
 	void (*send)(struct zfdb_table *table, struct zfdb_entry *entry, enum zfdb_event_kind kind);
 	/* the row that was sent last goes to the group, or leads to one that does */
@@ -249,6 +251,12 @@ extern void zfdb_table_kick_vni(struct zfdb_table *table, ifindex_t ifindex, int
 /* The same for each object of the device, or of the bridge */
 extern void zfdb_table_kick_device(struct zfdb_table *table, ifindex_t ifindex,
 				   int64_t incarnation);
+/*
+ * The kernel tells of the key what does not fit to what was sent. That can be
+ * late or an echo, so it ends no wait for an answer, but nothing goes away
+ * unseen behind it. A key without an object gets one.
+ */
+extern void zfdb_table_heard(struct zfdb_table *table, const struct zfdb_key *key);
 /* A kick, and the operation is sent now: something else goes behind it */
 extern void zfdb_table_write(struct zfdb_table *table, const struct zfdb_key *key);
 /* The operation of the key is sent now if it is due, else nothing: another table's goes behind it */

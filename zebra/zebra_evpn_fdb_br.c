@@ -256,7 +256,7 @@ static enum zfdb_br_msg op_begin(struct zfdb_br_operation *op)
 	return ZFDB_BR_MSG_PUT;
 }
 
-static bool row_as_wished(const struct zfdb_br_row *row, const struct zfdb_br_wish *wish)
+bool zfdb_br_row_as_wished(const struct zfdb_br_row *row, const struct zfdb_br_wish *wish)
 {
 	if (row->port != wish->port || row->state == ZFDB_BR_ROW_LOCAL)
 		return false;
@@ -320,7 +320,7 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, bool vxlan)
 
 	switch (op->wish.want) {
 	case ZFDB_BR_NET:
-		if (row_as_wished(row, &op->wish)) {
+		if (zfdb_br_row_as_wished(row, &op->wish)) {
 			op->result.inactive = false;
 			return op_end(op, ZFDB_BR_STANDS, 0);
 		}
@@ -331,7 +331,7 @@ static enum zfdb_br_msg op_found(struct zfdb_br_operation *op, bool vxlan)
 		return op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port);
 
 	case ZFDB_BR_ACCESS:
-		if (row_as_wished(row, &op->wish))
+		if (zfdb_br_row_as_wished(row, &op->wish))
 			return op_end(op, ZFDB_BR_STANDS, 0);
 		if (vxlan || marked)
 			return op_delete(op, ZFDB_BR_PHASE_DELETE_FOUND, row->port);
@@ -744,7 +744,9 @@ static void obj_answered(struct zfdb_br_obj *obj, const struct zfdb_br_event *ev
 	obj->last = ev->result;
 	/* any answer but "not known" says that no other VXLAN port has a row of zebra */
 	if (ev->result.outcome != ZFDB_BR_NOT_KNOWN) {
-		obj->own = obj->before[0] = stands ? obj->sent.at : no_place;
+		obj->before[0] = stands ? obj->sent.at : no_place;
+		/* what changed meanwhile may be the row */
+		obj->own = obj->changed ? no_place : obj->before[0];
 		obj->before[1] = no_place;
 	}
 	/* a key has one row, and the newer port is where the kernel told it last */
@@ -1083,6 +1085,11 @@ static void br_step(struct zfdb_entry *entry, const struct zfdb_event *ev, struc
 	*todo = zfdb_br_step(br_obj(entry), &plain).base;
 }
 
+static void br_doubt(struct zfdb_entry *entry)
+{
+	br_obj(entry)->own = no_place;
+}
+
 /* No frame finds the row at VLAN 0 of a bridge that filters */
 static bool br_no_vlan(const struct zfdb_table *table, const struct zfdb_key *key)
 {
@@ -1149,6 +1156,7 @@ static const struct zfdb_kind br_kind = {
 	.make = br_make,
 	.free = br_free,
 	.step = br_step,
+	.doubt = br_doubt,
 	.send = br_send,
 	.to_group = br_to_group,
 	.ended = br_ended,
@@ -1184,27 +1192,6 @@ void zfdb_br_table_send_first(struct zfdb_table *table, const struct zfdb_key *k
 		br_send(table, entry, ZFDB_EV_PASS);
 	else
 		zfdb_table_send_key(table, key);
-}
-
-void zfdb_br_table_take_in(struct zfdb_table *table, const struct zfdb_key *key,
-			   const struct zfdb_br_told *told)
-{
-	struct zfdb_entry *entry = zfdb_table_take_in(table, key);
-	struct zfdb_br_obj *obj;
-
-	if (!entry)
-		return;
-	obj = br_obj(entry);
-	obj->told = *told;
-	obj->before[0] = told->at;
-	obj->last.outcome = ZFDB_BR_STANDS;
-	obj->sent = (struct zfdb_br_wish){
-		.want = ZFDB_BR_NET,
-		.at = told->at,
-		.sticky = told->sticky,
-		.vni = told->vni,
-		.to = told->to,
-	};
 }
 
 void zfdb_br_table_answer(struct zfdb_table *table, const struct zfdb_key *key, uint32_t request,

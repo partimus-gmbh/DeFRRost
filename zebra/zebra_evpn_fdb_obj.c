@@ -68,6 +68,7 @@ static void obj_kick(struct zfdb_obj *obj, const struct zfdb_event *ev, struct z
 		return;
 	}
 	todo->forget = obj_forget(obj);
+	obj->changed = false;
 	obj->state = ZFDB_DUE;
 }
 
@@ -287,9 +288,10 @@ static bool entry_of(const struct zfdb_entry *entry, ifindex_t ifindex, int64_t 
 	return entry && entry->key.ifindex == ifindex && entry->key.incarnation == incarnation;
 }
 
-struct zfdb_entry *zfdb_table_kicked(struct zfdb_table *table, const struct zfdb_key *key)
+static struct zfdb_entry *table_kicked(struct zfdb_table *table, const struct zfdb_key *key,
+				       bool waits)
 {
-	struct zfdb_event ev = { .kind = ZFDB_EV_KICK, .waits = table->kind->waits };
+	struct zfdb_event ev = { .kind = ZFDB_EV_KICK, .waits = waits };
 	struct zfdb_entry *entry;
 	struct zfdb_do todo;
 
@@ -306,6 +308,11 @@ struct zfdb_entry *zfdb_table_kicked(struct zfdb_table *table, const struct zfdb
 		zfdb_rows_add(&table->rows, entry);
 	}
 	return zfdb_table_step(table, entry, &ev, &todo) ? entry : NULL;
+}
+
+struct zfdb_entry *zfdb_table_kicked(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	return table_kicked(table, key, table->kind->waits);
 }
 
 struct zfdb_entry *zfdb_table_take_in(struct zfdb_table *table, const struct zfdb_key *key)
@@ -328,6 +335,17 @@ void zfdb_table_kick(struct zfdb_table *table, const struct zfdb_key *key)
 {
 	if (zfdb_table_kicked(table, key))
 		table->calls->wake(table->arg);
+}
+
+void zfdb_table_heard(struct zfdb_table *table, const struct zfdb_key *key)
+{
+	struct zfdb_entry *entry = table_kicked(table, key, true);
+
+	if (!entry)
+		return;
+	/* whatever its state is, one that is due is not stepped at all */
+	table->kind->doubt(entry);
+	table->calls->wake(table->arg);
 }
 
 void zfdb_table_write(struct zfdb_table *table, const struct zfdb_key *key)

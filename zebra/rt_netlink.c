@@ -3918,6 +3918,89 @@ netlink_vxlan_flood_update_ctx(const struct zebra_dplane_ctx *ctx, int cmd,
 	((struct rtattr *)(((char *)(r)) + NLMSG_ALIGN(sizeof(struct ndmsg))))
 #endif
 
+/*
+ * What the kernel says of a VXLAN device's row, in the answer to a look, in a
+ * read and in a message alike. False if it cannot be read.
+ */
+static bool netlink_fdb_dev_row_read(const struct ndmsg *ndm, struct rtattr *const *tb,
+				     struct zfdb_dev_row *found)
+{
+	struct zfdb_dev_row row = {};
+	size_t dst;
+
+	row.extern_learn = ndm->ndm_flags & NTF_EXT_LEARNED;
+	row.sticky = ndm->ndm_flags & NTF_STICKY;
+	if (ndm->ndm_state & NUD_PERMANENT)
+		row.state = ZFDB_DEV_ROW_OTHER;
+	else if (ndm->ndm_state & NUD_NOARP)
+		row.state = ZFDB_DEV_ROW_STATIC;
+	row.own_path = tb[NDA_PORT] || tb[NDA_VNI] || tb[NDA_IFINDEX];
+
+	if (tb[NDA_NH_ID]) {
+		if (RTA_PAYLOAD(tb[NDA_NH_ID]) != sizeof(uint32_t))
+			return false;
+		row.to = ZFDB_DEV_TO_GROUP;
+		row.group = *(uint32_t *)RTA_DATA(tb[NDA_NH_ID]);
+	} else if (tb[NDA_DST]) {
+		dst = RTA_PAYLOAD(tb[NDA_DST]);
+		if (dst != IPV4_MAX_BYTELEN && dst != IPV6_MAX_BYTELEN)
+			return false;
+		row.to = ZFDB_DEV_TO_ADDRESS;
+		if (dst == IPV4_MAX_BYTELEN)
+			SET_IPADDR_V4(&row.vtep);
+		else
+			SET_IPADDR_V6(&row.vtep);
+		memcpy(&row.vtep.ip.addr, RTA_DATA(tb[NDA_DST]), dst);
+	}
+	*found = row;
+	return true;
+}
+
+/* The same for a row of the bridge */
+static bool netlink_fdb_br_row_read(const struct ndmsg *ndm, struct rtattr *const *tb,
+				    ifindex_t bridge, struct zfdb_br_row *found)
+{
+	struct rtattr *nfea[NFEA_MAX + 1] = {};
+	uint8_t notify = 0;
+
+	if (tb[NDA_FDB_EXT_ATTRS])
+		netlink_parse_rtattr_nested(nfea, NFEA_MAX, tb[NDA_FDB_EXT_ATTRS]);
+	if (nfea[NFEA_ACTIVITY_NOTIFY]) {
+		if (RTA_PAYLOAD(nfea[NFEA_ACTIVITY_NOTIFY]) != sizeof(uint8_t))
+			return false;
+		notify = *(uint8_t *)RTA_DATA(nfea[NFEA_ACTIVITY_NOTIFY]);
+	}
+
+	*found = (struct zfdb_br_row){
+		.port = ndm->ndm_ifindex,
+		.state = ndm->ndm_state & NUD_PERMANENT ? ZFDB_BR_ROW_LOCAL
+			 : ndm->ndm_state & NUD_NOARP	? ZFDB_BR_ROW_STATIC
+							: ZFDB_BR_ROW_DYNAMIC,
+		.sticky = ndm->ndm_flags & NTF_STICKY,
+		.extern_learn = ndm->ndm_flags & NTF_EXT_LEARNED,
+		.watched = notify & FDB_NOTIFY_BIT,
+		.inactive = notify & FDB_NOTIFY_INACTIVE_BIT,
+		.on_bridge = (ifindex_t)ndm->ndm_ifindex == bridge,
+	};
+	return true;
+}
+
+/* A VXLAN device's row has NTF_SELF and a destination, a bridge's has neither and names it */
+static struct dplane_fdb_row netlink_fdb_row(const struct ndmsg *ndm, struct rtattr *const *tb)
+{
+	struct dplane_fdb_row row = {};
+
+	if (ndm->ndm_flags & NTF_SELF) {
+		if ((tb[NDA_DST] || tb[NDA_NH_ID]) && netlink_fdb_dev_row_read(ndm, tb, &row.dev))
+			row.of = DPLANE_FDB_ROW_OF_DEVICE;
+	} else if (tb[NDA_MASTER] && RTA_PAYLOAD(tb[NDA_MASTER]) == sizeof(uint32_t) &&
+		   netlink_fdb_br_row_read(ndm, tb, *(uint32_t *)RTA_DATA(tb[NDA_MASTER]),
+					   &row.br)) {
+		row.of = DPLANE_FDB_ROW_OF_BRIDGE;
+	}
+	return row;
+}
+
 /* read: a row of a read, which passes the messages that wait on the listening socket */
 static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read)
 {
@@ -3935,6 +4018,7 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read)
 	bool watched = false;
 	vni_t vni = 0;
 	uint32_t nhg_id = 0;
+	struct dplane_fdb_row row;
 	enum dplane_op_e op;
 
 	ndm = NLMSG_DATA(h);
@@ -4038,6 +4122,8 @@ static int netlink_macfdb_change(struct nlmsghdr *h, int len, bool read)
 
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 
+	row = netlink_fdb_row(ndm, tb);
+	dplane_ctx_mac_set_row(ctx, &row);
 	dplane_ctx_set_ifindex(ctx, ndm->ndm_ifindex);
 	dplane_ctx_mac_set_addr(ctx, &mac);
 	dplane_ctx_mac_set_nhg_id(ctx, nhg_id);
@@ -5109,9 +5195,7 @@ static bool netlink_fdb_dev_row(struct nlmsghdr *h, const struct zfdb_key *key,
 {
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct ndmsg));
 	const struct ndmsg *ndm = NLMSG_DATA(h);
-	struct zfdb_dev_row row = {};
 	struct rtattr *tb[NDA_MAX + 1];
-	size_t dst;
 
 	if (h->nlmsg_type != RTM_NEWNEIGH || len < 0)
 		return false;
@@ -5120,33 +5204,7 @@ static bool netlink_fdb_dev_row(struct nlmsghdr *h, const struct zfdb_key *key,
 	    RTA_PAYLOAD(tb[NDA_LLADDR]) != ETH_ALEN ||
 	    memcmp(RTA_DATA(tb[NDA_LLADDR]), &key->mac, ETH_ALEN))
 		return false;
-
-	row.extern_learn = ndm->ndm_flags & NTF_EXT_LEARNED;
-	row.sticky = ndm->ndm_flags & NTF_STICKY;
-	if (ndm->ndm_state & NUD_PERMANENT)
-		row.state = ZFDB_DEV_ROW_OTHER;
-	else if (ndm->ndm_state & NUD_NOARP)
-		row.state = ZFDB_DEV_ROW_STATIC;
-	row.own_path = tb[NDA_PORT] || tb[NDA_VNI] || tb[NDA_IFINDEX];
-
-	if (tb[NDA_NH_ID]) {
-		if (RTA_PAYLOAD(tb[NDA_NH_ID]) != sizeof(uint32_t))
-			return false;
-		row.to = ZFDB_DEV_TO_GROUP;
-		row.group = *(uint32_t *)RTA_DATA(tb[NDA_NH_ID]);
-	} else if (tb[NDA_DST]) {
-		dst = RTA_PAYLOAD(tb[NDA_DST]);
-		if (dst != IPV4_MAX_BYTELEN && dst != IPV6_MAX_BYTELEN)
-			return false;
-		row.to = ZFDB_DEV_TO_ADDRESS;
-		if (dst == IPV4_MAX_BYTELEN)
-			SET_IPADDR_V4(&row.vtep);
-		else
-			SET_IPADDR_V6(&row.vtep);
-		memcpy(&row.vtep.ip.addr, RTA_DATA(tb[NDA_DST]), dst);
-	}
-	*found = row;
-	return true;
+	return netlink_fdb_dev_row_read(ndm, tb, found);
 }
 
 /*
@@ -5240,10 +5298,9 @@ static bool netlink_fdb_kind(struct nlmsghdr *h, ifindex_t ifindex, bool *vxlan)
 static bool netlink_fdb_br_row(struct nlmsghdr *h, const struct zfdb_key *key,
 			       struct zfdb_br_row *found)
 {
-	struct rtattr *tb[NDA_MAX + 1], *nfea[NFEA_MAX + 1] = {};
+	struct rtattr *tb[NDA_MAX + 1];
 	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct ndmsg));
 	const struct ndmsg *ndm = NLMSG_DATA(h);
-	uint8_t notify = 0;
 
 	if (h->nlmsg_type != RTM_NEWNEIGH || len < 0)
 		return false;
@@ -5256,26 +5313,7 @@ static bool netlink_fdb_br_row(struct nlmsghdr *h, const struct zfdb_key *key,
 	    (tb[NDA_VLAN] && RTA_PAYLOAD(tb[NDA_VLAN]) != sizeof(uint16_t)) ||
 	    (tb[NDA_VLAN] ? *(uint16_t *)RTA_DATA(tb[NDA_VLAN]) : 0) != key->vlan)
 		return false;
-	if (tb[NDA_FDB_EXT_ATTRS])
-		netlink_parse_rtattr_nested(nfea, NFEA_MAX, tb[NDA_FDB_EXT_ATTRS]);
-	if (nfea[NFEA_ACTIVITY_NOTIFY]) {
-		if (RTA_PAYLOAD(nfea[NFEA_ACTIVITY_NOTIFY]) != sizeof(uint8_t))
-			return false;
-		notify = *(uint8_t *)RTA_DATA(nfea[NFEA_ACTIVITY_NOTIFY]);
-	}
-
-	*found = (struct zfdb_br_row){
-		.port = ndm->ndm_ifindex,
-		.state = ndm->ndm_state & NUD_PERMANENT ? ZFDB_BR_ROW_LOCAL
-			 : ndm->ndm_state & NUD_NOARP	? ZFDB_BR_ROW_STATIC
-							: ZFDB_BR_ROW_DYNAMIC,
-		.sticky = ndm->ndm_flags & NTF_STICKY,
-		.extern_learn = ndm->ndm_flags & NTF_EXT_LEARNED,
-		.watched = notify & FDB_NOTIFY_BIT,
-		.inactive = notify & FDB_NOTIFY_INACTIVE_BIT,
-		.on_bridge = (ifindex_t)ndm->ndm_ifindex == key->ifindex,
-	};
-	return true;
+	return netlink_fdb_br_row_read(ndm, tb, key->ifindex, found);
 }
 
 ssize_t netlink_fdb_br_say_encode(const struct dplane_fdb_br *br, const struct zfdb_br_say *say,

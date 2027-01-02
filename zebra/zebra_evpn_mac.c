@@ -1957,16 +1957,11 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 	bool is_dup_detect = false;
 	esi_t *old_esi;
 	struct zebra_mac *mac;
-	bool restored = false;
 
 	sticky = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_STICKY);
 	remote_gw = !!CHECK_FLAG(flags, ZEBRA_MACIP_TYPE_GW);
 
 	mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-	if (mac) {
-		restored = mac->restored;
-		mac->restored = false;
-	}
 
 	/* Ignore if the mac belongs to a local IRB set */
 	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_IRB) &&
@@ -1983,7 +1978,7 @@ int zebra_evpn_mac_remote_macip_add(struct zebra_evpn *zevpn, const struct ethad
 	 * If so, that needs to be updated first. Note that client could
 	 * install MAC and MACIP separately or just install the latter.
 	 */
-	if (!mac || restored || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
+	if (!mac || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
 	    sticky != !!CHECK_FLAG(mac->flags, ZEBRA_MAC_STICKY) ||
 	    remote_gw != !!CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW) ||
 	    !ipaddr_is_same(&mac->fwd_info.r_vtep_ip, vtep_ip) ||
@@ -2392,118 +2387,4 @@ int zebra_evpn_del_local_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac,
 	}
 
 	return 0;
-}
-
-/*
- * A read in graceful restart found a static (sticky) kernel entry of a MAC
- * zebra has already, from BGP's route: the earlier zebra wrote the entry. If
- * BGP does not make the MAC static any more, the row is looked at again. A
- * dynamic entry changes nothing: the read can be older than a static write of
- * this zebra.
- */
-static void zebra_vxlan_stale_remote_mac_read_existing(struct zebra_evpn *zevpn,
-						       struct zebra_mac *mac, bool sticky)
-{
-	if (sticky && CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) &&
-	    !zebra_evpn_rcv_mac_is_remote_static(zevpn, mac))
-		zebra_evpn_mac_fwd_changed(mac);
-}
-
-static void zebra_vxlan_stale_remote_mac_add_l2vni(struct zebra_evpn *zevpn,
-						   struct ethaddr *macaddr, struct ipaddr vtep_ip,
-						   bool sticky)
-{
-	struct zevpn_facts facts;
-	struct zebra_mac *mac;
-
-	mac = zebra_evpn_mac_lookup(zevpn, macaddr);
-	if (mac && CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL | ZEBRA_MAC_REMOTE)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN-GR: Remote %sMAC %pEA (%p) zevpn %p,VTEP %pIA L2VNI %d exists",
-				   sticky ? "sticky " : "", macaddr, mac, zevpn, &vtep_ip,
-				   zevpn->vni);
-		zebra_vxlan_stale_remote_mac_read_existing(zevpn, mac, sticky);
-		return;
-	}
-
-	/* the device's row is being written or removed: this is zebra's own write, read late */
-	if (zfdb_dev_find(zevpn->binding->vxlan_if, zevpn->vni, macaddr))
-		return;
-
-	/* Create remote MAC entry in table, or let the one held for neighbors take the row in */
-	if (!mac)
-		mac = zebra_evpn_mac_add(zevpn, macaddr);
-	if (!mac) {
-		zlog_debug("EVPN-GR: Failed to add remote MAC %pEA, VTEP %pIA, L2VNI %d", macaddr,
-			   &vtep_ip, zevpn->vni);
-		return;
-	}
-
-	mac->restored = true;
-	zebra_evpn_row_restored();
-
-	/* Set "remote" forwarding info. */
-	UNSET_FLAG(mac->flags, ZEBRA_MAC_AUTO);
-	SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE);
-	mac->fwd_info.r_vtep_ip = vtep_ip;
-	/* the row is the one that was read, nothing is to be done about it */
-	mac->by_device = mac->by_bridge = true;
-
-	/*
-	 * Sticky could be set either when ZEBRA_MAC_STICKY or
-	 * ZEBRA_MAC_REMOTE_DEF_GW is set. So set both here.
-	 * If one of them is not required, then zebra will
-	 * update it correctly when BGP downloads the remote MAC
-	 * to zebra.
-	 */
-	if (sticky) {
-		SET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
-		SET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW);
-	} else {
-		UNSET_FLAG(mac->flags, ZEBRA_MAC_STICKY);
-		UNSET_FLAG(mac->flags, ZEBRA_MAC_REMOTE_DEF_GW);
-	}
-	facts = zevpn_l2_dev_facts(zevpn);
-	if (facts.gap == ZEVPN_GAP_NONE)
-		zfdb_br_take_in(facts.br_ifp, facts.fdb_vid, macaddr, facts.ifp, zevpn->vni,
-				&vtep_ip, sticky);
-
-	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("EVPN-GR: Added stale remote %sMAC %pEA (%p) zevpn %p, VTEP %pIA L2VNI %d",
-			   sticky ? "sticky " : "", macaddr, mac, zevpn, &vtep_ip, zevpn->vni);
-}
-
-void zebra_vxlan_stale_remote_mac_add(const struct interface *ifp, struct ethaddr *macaddr,
-				      struct ipaddr vtep_ip, bool sticky, vni_t vni)
-{
-	struct zebra_evpn *zevpn;
-	struct zebra_l3vni *zl3vni = NULL;
-
-	/* Restore remote Router-MAC */
-	zl3vni = zl3vni_lookup(vni);
-	if (zl3vni) {
-		if (zl3vni->binding->vxlan_if != ifp) {
-			if (IS_ZEBRA_DEBUG_VXLAN)
-				zlog_debug("EVPN-GR: RMAC %pEA of L3VNI %u on %s, not its device",
-					   macaddr, vni, ifp->name);
-			zebra_vxlan_stale_row_ambiguous(ifp, vni, macaddr, &vtep_ip);
-			return;
-		}
-		/* a held one takes in nothing, the row stays as it is */
-		if (zebra_evpn_l3vni_admitted(vni))
-			zebra_vxlan_stale_remote_mac_add_l3vni(zl3vni, macaddr, vtep_ip);
-		return;
-	}
-
-	/* Restore remote MAC */
-	zevpn = zebra_evpn_lookup(vni);
-	if (!zevpn || !zevpn->binding->vxlan_if || zevpn->binding->vxlan_if != ifp) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("EVPN-GR: Add of remote %sMAC %pEA VNI %u, could not find EVPN inst/intf (%p)",
-				   sticky ? "sticky " : "", macaddr, vni, zevpn);
-		zebra_vxlan_stale_row_ambiguous(ifp, vni, macaddr, &vtep_ip);
-		return;
-	}
-
-	zebra_vxlan_stale_remote_mac_add_l2vni(zevpn, macaddr, vtep_ip, sticky);
 }

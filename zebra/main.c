@@ -362,15 +362,18 @@ void zebra_main_router_started(void)
 	zrouter.startup_time = monotime(NULL);
 	zrouter.rib_sweep_time = 0;
 	zrouter.graceful_restart = zebra_di.graceful_restart;
-	if (!zrouter.graceful_restart)
+	if (!zrouter.graceful_restart) {
 		event_add_timer(zrouter.master, rib_sweep_route, NULL, 0, &zrouter.t_rib_sweep);
-	else {
+		/* the rows of MACs have to wait for bgpd: nothing in them says whose they are */
+		zfdb_look_start(ZFDB_START_SEC);
+	} else {
 		int gr_cleanup_time;
 
 		gr_cleanup_time = zebra_di.gr_cleanup_time ? zebra_di.gr_cleanup_time
 							   : ZEBRA_GR_DEFAULT_RIB_SWEEP_TIME;
 		event_add_timer(zrouter.master, rib_sweep_route, NULL, gr_cleanup_time,
 				&zrouter.t_rib_sweep);
+		zfdb_look_start(gr_cleanup_time);
 	}
 
 	/* before a client can connect, behind the flag that says what a row of the kernel is */

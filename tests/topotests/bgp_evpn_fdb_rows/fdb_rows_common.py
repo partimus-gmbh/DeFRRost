@@ -69,16 +69,17 @@ def run(leaf, *commands):
         leaf.cmd_raises(command)
 
 
-def vxlan_device(leaf, vni, name=None, port=4789, options=""):
+def vxlan_device(leaf, vni, name=None, port=4789, options="", vlan=None):
     "A VXLAN device of one VNI in br0, in the VNI's VLAN."
     name = name or "vxlan%d" % vni
+    vlan = vlan or VLAN[vni]
     run(
         leaf,
         "ip link add %s type vxlan id %d dstport %d local %s nolearning %s"
         % (name, vni, port, LO[leaf.name], options),
         "ip link set %s master br0 addrgenmode none" % name,
         "bridge link set dev %s learning off" % name,
-        "bridge vlan add vid %d pvid untagged dev %s" % (VLAN[vni], name),
+        "bridge vlan add vid %d pvid untagged dev %s" % (vlan, name),
         "ip link set %s up" % name,
     )
 
@@ -287,6 +288,9 @@ def row_text(row):
         where += " group"
     elif "dst" in row:
         where += " " + row["dst"]
+    # one that is not the device's
+    if "port" in row:
+        where += " port %s" % row["port"]
     return " ".join([where] + sorted(marks))
 
 
