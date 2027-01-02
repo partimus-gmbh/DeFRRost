@@ -44,6 +44,12 @@ struct zebra_vtep {
 	 * tunnel type advertised by the remote VTEP
 	 */
 	int flood_control;
+	/*
+	 * bgpd's type-3 route chose flood_control. Written by
+	 * zebra_vxlan_remote_vtep_add() alone: neither a MAC route that names the
+	 * VTEP nor a row of the kernel is a choice.
+	 */
+	bool flood_chosen;
 
 	/* Links. */
 	struct zebra_vtep *next;
