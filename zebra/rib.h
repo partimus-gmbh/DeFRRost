@@ -514,7 +514,8 @@ extern void zebra_rib_queue_evpn_client_gone(const struct zserv *client);
 extern void meta_queue_free(struct meta_queue *mq, struct zebra_vrf *zvrf);
 extern int zebra_rib_labeled_unicast(struct route_entry *re);
 extern void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_t safi,
-					       vrf_id_t vrf_id, uint32_t table, int route_type);
+					       vrf_id_t vrf_id, uint32_t table, int route_type,
+					       ifindex_t ifindex);
 extern struct route_table *rib_table_ipv6;
 
 extern uint32_t zebra_rib_meta_queue_size(void);
@@ -698,11 +699,10 @@ static inline uint32_t rib_session_in_place_of(uint32_t session, uint32_t replac
 
 extern void zebra_gr_process_client(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
 				    int64_t stale_up_to, time_t update_pending_time,
-				    bool stale_client_cleanup);
+				    uint64_t stale_over);
 
 extern int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-			  int64_t stale_up_to, time_t update_pending_time,
-			  bool stale_client_cleanup);
+			  int64_t stale_up_to, time_t update_pending_time, uint64_t stale_over);
 extern void rib_add_finished_startup(void);
 
 extern void zebra_vty_init(void);

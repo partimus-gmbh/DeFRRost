@@ -1695,18 +1695,23 @@ static void zebra_rib_fixup_system(struct route_node *rn)
 	}
 }
 
+static bool rib_route_is_kernels(const struct route_entry *re);
+
 /* Route comparison logic, with various special cases. */
 static bool rib_compare_routes(const struct route_entry *re1, const struct route_entry *re2,
 			       bool replace)
 {
-	if (re1->type != re2->type)
+	bool kernels = rib_route_is_kernels(re1) && rib_route_is_kernels(re2);
+
+	/* the kernel replaces its own route also where zebra takes one for a connected one */
+	if (re1->type != re2->type && !(kernels && replace))
 		return false;
 
 	if (re1->instance != re2->instance)
 		return false;
 
-	if ((re1->type == ZEBRA_ROUTE_KERNEL || re1->type == ZEBRA_ROUTE_STATIC) &&
-	    re1->metric != re2->metric)
+	/* The kernel has a route of its own for each metric. */
+	if ((kernels || re1->type == ZEBRA_ROUTE_STATIC) && re1->metric != re2->metric)
 		return false;
 
 	if (re1->type == ZEBRA_ROUTE_KERNEL && !replace)
@@ -1716,10 +1721,8 @@ static bool rib_compare_routes(const struct route_entry *re1, const struct route
 	    re1->distance != re2->distance)
 		return false;
 
-	/* The kernel has a connected route of its own for each metric. */
-	if (CHECK_FLAG(re1->status, ROUTE_ENTRY_KERNEL_CONNECTED) &&
-	    CHECK_FLAG(re2->status, ROUTE_ENTRY_KERNEL_CONNECTED) && re1->metric != re2->metric)
-		return false;
+	if (kernels && replace)
+		return true;
 
 	/* We support multiple connected routes: this supports multiple
 	 * v6 link-locals, and we also support multiple addresses in the same
@@ -2756,6 +2759,8 @@ struct zebra_early_route {
 	bool deletion;
 	bool fromkernel;
 	bool replace;
+	/* the kernel dropped it meanwhile, its delete waits behind it */
+	bool dropped;
 };
 
 static void early_route_memory_free(struct zebra_early_route *ere)
@@ -3226,7 +3231,8 @@ struct meta_q_gr_run {
 	uint16_t instance;
 	int64_t stale_up_to;
 	time_t update_pending_time;
-	bool stale_client_cleanup;
+	/* the stale time that is over (client_gr_info), 0: a sweep of routes */
+	uint64_t stale_over;
 };
 
 static void process_subq_gr_run(struct listnode *lnode)
@@ -3235,7 +3241,7 @@ static void process_subq_gr_run(struct listnode *lnode)
 
 	zebra_gr_process_client(gr_run->afi, gr_run->vrf_id, gr_run->proto, gr_run->instance,
 				gr_run->stale_up_to, gr_run->update_pending_time,
-				gr_run->stale_client_cleanup);
+				gr_run->stale_over);
 
 	XFREE(MTYPE_WQ_WRAPPER, gr_run);
 }
@@ -3318,6 +3324,8 @@ static void meta_queue_resume(void)
 	/* not one that is plugged */
 	if (!work_queue_is_scheduled(zrouter.ribq))
 		return;
+	/* once: its turn must not move behind each further result */
+	meta_queue_blocked = false;
 	event_cancel(&zrouter.ribq->event);
 	event_add_event(zrouter.master, work_queue_run, zrouter.ribq, 0, &zrouter.ribq->event);
 }
@@ -4147,7 +4155,7 @@ static void rib_meta_queue_gr_run_free(struct meta_queue *mq, struct list *l,
 
 	for (ALL_LIST_ELEMENTS(l, node, nnode, gr_run)) {
 		/* what is left of a client goes also when the VRF is gone by then */
-		if (zvrf && (gr_run->stale_client_cleanup || zvrf->vrf->vrf_id != gr_run->vrf_id))
+		if (zvrf && (gr_run->stale_over || zvrf->vrf->vrf_id != gr_run->vrf_id))
 			continue;
 
 		XFREE(MTYPE_WQ_WRAPPER, gr_run);
@@ -4571,8 +4579,10 @@ static int rib_meta_queue_early_route_add(struct meta_queue *mq, void *data)
 	return 0;
 }
 
+/* The routes of route_type for p that are on link of ifindex leave the queue. */
 void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_t safi,
-					vrf_id_t vrf_id, uint32_t table, int route_type)
+					vrf_id_t vrf_id, uint32_t table, int route_type,
+					ifindex_t ifindex)
 {
 	struct listnode *node, *nnode;
 	struct zebra_early_route *ere;
@@ -4581,7 +4591,8 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 	for (ALL_LIST_ELEMENTS(zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], node, nnode, ere)) {
 		/* Check if this entry matches the prefix and route type */
 		if (prefix_same(&ere->p, p) && ere->re->type == route_type && ere->afi == afi &&
-		    ere->safi == safi && ere->re->vrf_id == vrf_id && ere->re->table == table) {
+		    ere->safi == safi && ere->re->vrf_id == vrf_id && ere->re->table == table &&
+		    ere->re_nhe && connected_route_ifindex(ere->re_nhe->nhg.nexthop) == ifindex) {
 			/* Remove from the list */
 			list_delete_node(zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], node);
 
@@ -4608,7 +4619,7 @@ void rib_meta_queue_early_route_cleanup(const struct prefix *p, afi_t afi, safi_
 }
 
 int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
-		   int64_t stale_up_to, time_t update_pending_time, bool stale_client_cleanup)
+		   int64_t stale_up_to, time_t update_pending_time, uint64_t stale_over)
 {
 	struct meta_q_gr_run *gr_run;
 
@@ -4620,7 +4631,7 @@ int rib_add_gr_run(afi_t afi, vrf_id_t vrf_id, uint8_t proto, uint16_t instance,
 	gr_run->instance = instance;
 	gr_run->stale_up_to = stale_up_to;
 	gr_run->update_pending_time = update_pending_time;
-	gr_run->stale_client_cleanup = stale_client_cleanup;
+	gr_run->stale_over = stale_over;
 
 	return mq_add_handler(gr_run, rib_meta_queue_gr_run_add);
 }
@@ -5070,8 +5081,59 @@ static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_upd
 		rib_update_table_types(zrt->table, event, types);
 }
 
+/* Whether the kernel can still have a route of its own for p with the nexthops nhg. */
+static bool rib_kernel_has_way_out(const struct prefix *p, const struct nexthop_group *nhg)
+{
+	const struct nexthop *nh;
+	struct interface *ifp;
+
+	for (ALL_NEXTHOPS_PTR(nhg, nh)) {
+		if (!nh->ifindex || nh->type == NEXTHOP_TYPE_BLACKHOLE)
+			return true;
+		ifp = if_lookup_by_index(nh->ifindex, nh->vrf_id);
+		/* no IPv4 route stays when the last IPv4 address goes */
+		if (ifp && if_is_up(ifp) &&
+		    (p->family != AF_INET || if_has_connected_with_family(ifp, AF_INET)))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * The kernel drops its own routes with a device, and with the last IPv4 address
+ * of one, and says nothing. The walk over the tables finds those that are in
+ * one. For a route that still waits in the queue the delete the kernel did not
+ * send is queued behind it, so what comes later is not touched.
+ */
+static void rib_early_routes_dropped(enum rib_update_event event)
+{
+	struct zebra_early_route *ere;
+	const struct nhg_hash_entry *nhe;
+	struct listnode *node;
+
+	if ((event != RIB_UPDATE_INTERFACE_DOWN &&
+	     event != RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED) ||
+	    zebra_router_in_shutdown())
+		return;
+
+	for (ALL_LIST_ELEMENTS_RO(zrouter.mq->subq[META_QUEUE_EARLY_ROUTE], node, ere)) {
+		const struct route_entry *re = ere->re;
+
+		if (ere->deletion || ere->dropped || !rib_route_is_kernels(re))
+			continue;
+		nhe = re->nhe_id ? zebra_nhg_lookup_id(re->nhe_id) : ere->re_nhe;
+		if (!nhe || rib_kernel_has_way_out(&ere->p, &nhe->nhg))
+			continue;
+		ere->dropped = true;
+		rib_delete(ere->afi, ere->safi, re->vrf_id, re->type, re->instance, re->flags,
+			   &ere->p, ere->src_p_provided ? &ere->src_p : NULL, nhe->nhg.nexthop, 0,
+			   re->table, re->metric, re->distance, true);
+	}
+}
+
 void rib_update_handle_vrf_all(enum rib_update_event event, int rtype)
 {
+	rib_early_routes_dropped(event);
 	rib_update_handle_vrf_all_types(event, rib_update_types_of(rtype));
 }
 
@@ -5086,6 +5148,7 @@ static void rib_update_handler(struct event *thread)
 {
 	enum rib_update_event event = EVENT_VAL(thread);
 
+	rib_early_routes_dropped(event);
 	rib_update_handle_vrf_all_types(event, rib_update_run(&rib_update_pending[event]));
 }
 

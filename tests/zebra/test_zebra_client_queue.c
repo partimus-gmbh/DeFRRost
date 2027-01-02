@@ -20,16 +20,19 @@
 #include "lib/frrevent.h"
 #include "lib/hash.h"
 #include "lib/libfrr.h"
+#include "lib/northbound.h"
 #include "lib/printfrr.h"
 #include "lib/privs.h"
 #include "lib/stream.h"
 #include "lib/workqueue.h"
+#include "lib/yang.h"
 #include "lib/zclient.h"
 
 #include "zebra/rib.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_nb.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
@@ -241,13 +244,9 @@ static void close_peer(struct peer *p)
 	run_reader(p);
 }
 
-/* the limit is higher than at the last item done or flush, nobody was told */
-static bool limit_raised;
-
 /* The meta queue has room for one more: its first item is done. */
 static void item_done(void)
 {
-	limit_raised = false;
 	if (zebra_rib_meta_queue_size())
 		zrouter.ribq->spec.workfunc(zrouter.ribq, zrouter.mq);
 }
@@ -260,14 +259,24 @@ static void items_done(unsigned int n)
 
 static void flush(void)
 {
-	limit_raised = false;
 	meta_queue_free(zrouter.mq, &zvrf_default);
+}
+
+/* the limit of a commit, for the callback of zebra's configuration */
+static uint32_t limit_configured;
+
+__typeof__(yang_dnode_get_uint32) __wrap_yang_dnode_get_uint32;
+uint32_t __wrap_yang_dnode_get_uint32(const struct lyd_node *dnode, const char *xpath_fmt, ...)
+{
+	return limit_configured;
 }
 
 static void set_limit(uint32_t limit)
 {
-	limit_raised = limit > zrouter.packets_to_process;
-	atomic_store_explicit(&zrouter.packets_to_process, limit, memory_order_relaxed);
+	struct nb_cb_modify_args args = { .event = NB_EV_APPLY };
+
+	limit_configured = limit;
+	assert(zebra_zapi_packets_modify(&args) == NB_OK);
 }
 
 static char sockpath[64];
@@ -281,7 +290,6 @@ static void start(unsigned int n, uint32_t limit)
 
 	assert(!zserv_client_list_count(&zrouter.client_list));
 	set_limit(limit);
-	limit_raised = false;
 	disorder = false;
 	memset(order, 0, sizeof(order));
 	memset(peers, 0, sizeof(peers));
@@ -483,13 +491,20 @@ static void messages_without_work(void)
 
 static void limit_is_raised(void)
 {
-	start(1, 2);
+	start(2, 2);
 	send_messages(&peers[0], 6, 1);
 	run_until_idle();
-	set_limit(10);
-	item_done();
+	send_messages(&peers[1], 3, 1);
 	run_until_idle();
-	check("a higher limit counts from the next item done", peers[0].handled == 6 && !disorder);
+	set_limit(4);
+	run_until_idle();
+	check("a higher limit lets the first client go on at once",
+	      !strcmp(order, "AAAA") && !disorder);
+	set_limit(1);
+	set_limit(20);
+	run_until_idle();
+	check("a limit above all that waits lets every client go on",
+	      peers[0].handled == 6 && peers[1].handled == 3 && !disorder);
 	stop();
 }
 
@@ -502,6 +517,23 @@ static void run_queue_once(void)
 		ran = !strcmp(ev.xref->funcname, "work_queue_run");
 		event_call(&ev);
 	}
+}
+
+/* Whether the queue runs though a result comes while zebra looks at the one before. */
+static bool queue_runs_between_results(struct dplane_ctx_list_head *done)
+{
+	struct event ev;
+
+	for (unsigned int i = 0; i < ROUNDS && event_fetch(zrouter.master, &ev); i++) {
+		if (!strcmp(ev.xref->funcname, "work_queue_run")) {
+			event_call(&ev);
+			return true;
+		}
+		if (!strcmp(ev.xref->funcname, "rib_process_dplane_results"))
+			hand_back(done);
+		event_call(&ev);
+	}
+	return false;
 }
 
 /*
@@ -534,6 +566,20 @@ static void dataplane_makes_room(void)
 		run_zebra();
 	check("the queue goes on when the dataplane hands back work",
 	      zebra_rib_meta_queue_size() == 0 && peers[0].handled == 10 && !disorder);
+
+	/* the dataplane's next result is there each time zebra looks at one */
+	send_messages(&peers[0], 4, 1);
+	dplane_queue_len = UINT32_MAX;
+	run_zebra();
+	work_queue_plug(zrouter.ribq);
+	work_queue_unplug(zrouter.ribq);
+	run_queue_once();
+	dplane_queue_len = 0;
+	hand_back(&done);
+	check("the queue gets its turn between one result of the dataplane and the next",
+	      queue_runs_between_results(&done));
+	for (unsigned int i = 0; i < ROUNDS; i++)
+		run_zebra();
 
 	/* a queue that is stopped by hand stays so */
 	send_messages(&peers[0], 4, 1);
@@ -630,7 +676,7 @@ static const char *settles(void)
 			return "a message changed its place";
 		if (all_handled())
 			return NULL;
-		if (!limit_raised && zebra_rib_meta_queue_size() < zrouter.packets_to_process)
+		if (zebra_rib_meta_queue_size() < zrouter.packets_to_process)
 			return "a client waits while there is room";
 		if (!zebra_rib_meta_queue_size())
 			return "a client waits in front of an empty queue";
