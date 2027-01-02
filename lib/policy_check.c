@@ -1,0 +1,594 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What a place that names a policy cannot apply.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "policy_check.h"
+#include "printfrr.h"
+
+static const char *const place_names[POLICY_PLACE_END] = {
+	[POLICY_PLACE_IMPORT] = "import-policy",
+	[POLICY_PLACE_EXPORT] = "export-policy",
+	[POLICY_PLACE_UNSUPPRESS] = "unsuppress-policy",
+	[POLICY_PLACE_ALLOW_OWN_AS] = "allow-own-as-policy",
+	[POLICY_PLACE_ADVERTISE] = "advertise-policy",
+	[POLICY_PLACE_CONDITION] = "condition-policy",
+	[POLICY_PLACE_DEFAULT_ORIGINATE] = "default-originate",
+	[POLICY_PLACE_RIB] = "rib-policy",
+	[POLICY_PLACE_NETWORK] = "network",
+	[POLICY_PLACE_VPN_STATIC] = "static-route",
+	[POLICY_PLACE_AGGREGATE] = "aggregate",
+	[POLICY_PLACE_SUPPRESS] = "suppress-policy",
+	[POLICY_PLACE_REDISTRIBUTE] = "redistribute",
+	[POLICY_PLACE_LEAK_IMPORT] = "vpn-leaking-import",
+	[POLICY_PLACE_LEAK_EXPORT] = "vpn-leaking-export",
+	[POLICY_PLACE_SRV6_SID] = "srv6-sid-export",
+	[POLICY_PLACE_TENANT_EXPORT] = "ip-prefix-routes",
+	[POLICY_PLACE_INSTALL_FILTER] = "install-filter",
+	[POLICY_PLACE_NEXT_HOP_FILTER] = "next-hop-filter",
+	[POLICY_PLACE_KERNEL_IMPORT] = "kernel-table-import",
+};
+
+static const char *const family_names[POLICY_FAMILY_END] = {
+	[POLICY_FAMILY_IPV4_UNICAST] = "ipv4-unicast",
+	[POLICY_FAMILY_IPV6_UNICAST] = "ipv6-unicast",
+	[POLICY_FAMILY_IPV4_MULTICAST] = "ipv4-multicast",
+	[POLICY_FAMILY_IPV6_MULTICAST] = "ipv6-multicast",
+	[POLICY_FAMILY_IPV4_LABELED] = "ipv4-labeled-unicast",
+	[POLICY_FAMILY_IPV6_LABELED] = "ipv6-labeled-unicast",
+	[POLICY_FAMILY_IPV4_VPN] = "ipv4-vpn",
+	[POLICY_FAMILY_IPV6_VPN] = "ipv6-vpn",
+	[POLICY_FAMILY_EVPN] = "l2vpn-evpn",
+};
+
+/* the policies that may ask each other below one of a chain */
+#define POLICY_CHECK_DEPTH 10
+
+#define P(place)  (1U << POLICY_PLACE_##place)
+#define F(family) (1U << POLICY_FAMILY_##family)
+
+#define EVERY_PLACE ((1U << POLICY_PLACE_END) - 1)
+#define ANY	    ((1U << POLICY_FAMILY_END) - 1)
+
+/* the places in zebra: the route is one of the routing table */
+#define ZEBRA (P(INSTALL_FILTER) | P(NEXT_HOP_FILTER) | P(KERNEL_IMPORT))
+#define BGP   (EVERY_PLACE & ~ZEBRA)
+/* the route goes to a neighbor, the route came from one */
+#define SENT	 (P(EXPORT) | P(UNSUPPRESS) | P(ADVERTISE))
+#define RECEIVED (P(IMPORT) | P(ALLOW_OWN_AS))
+#define NEIGHBOR (SENT | P(IMPORT))
+/* this router makes the route */
+#define MADE (P(NETWORK) | P(VPN_STATIC) | P(AGGREGATE) | P(REDISTRIBUTE))
+/* the verdict alone counts */
+#define ONLY_DECIDES                                                                              \
+	(P(ALLOW_OWN_AS) | P(CONDITION) | P(SUPPRESS) | P(SRV6_SID) | P(NEXT_HOP_FILTER) |        \
+	 P(KERNEL_IMPORT))
+
+#define UNICAST	 (F(IPV4_UNICAST) | F(IPV6_UNICAST))
+#define PLAIN	 (UNICAST | F(IPV4_MULTICAST) | F(IPV6_MULTICAST))
+#define LABELED	 (F(IPV4_LABELED) | F(IPV6_LABELED))
+#define VPN	 (F(IPV4_VPN) | F(IPV6_VPN))
+#define NOT_EVPN (ANY & ~F(EVPN))
+#define IPV4	 (F(IPV4_UNICAST) | F(IPV4_MULTICAST) | F(IPV4_LABELED) | F(IPV4_VPN))
+#define IPV6	 (F(IPV6_UNICAST) | F(IPV6_MULTICAST) | F(IPV6_LABELED) | F(IPV6_VPN))
+
+/* The families that a place has routes of. */
+static const uint16_t place_families[POLICY_PLACE_END] = {
+	[POLICY_PLACE_IMPORT] = ANY,
+	[POLICY_PLACE_EXPORT] = ANY,
+	[POLICY_PLACE_UNSUPPRESS] = ANY,
+	[POLICY_PLACE_ALLOW_OWN_AS] = ANY,
+	[POLICY_PLACE_ADVERTISE] = ANY,
+	[POLICY_PLACE_CONDITION] = ANY,
+	[POLICY_PLACE_DEFAULT_ORIGINATE] = UNICAST,
+	[POLICY_PLACE_RIB] = UNICAST,
+	[POLICY_PLACE_NETWORK] = UNICAST,
+	[POLICY_PLACE_VPN_STATIC] = VPN,
+	[POLICY_PLACE_AGGREGATE] = UNICAST,
+	[POLICY_PLACE_SUPPRESS] = UNICAST,
+	[POLICY_PLACE_REDISTRIBUTE] = UNICAST,
+	[POLICY_PLACE_LEAK_IMPORT] = UNICAST,
+	[POLICY_PLACE_LEAK_EXPORT] = UNICAST,
+	[POLICY_PLACE_SRV6_SID] = UNICAST,
+	[POLICY_PLACE_TENANT_EXPORT] = UNICAST,
+	[POLICY_PLACE_INSTALL_FILTER] = UNICAST,
+	[POLICY_PLACE_NEXT_HOP_FILTER] = UNICAST,
+	[POLICY_PLACE_KERNEL_IMPORT] = UNICAST,
+};
+
+struct rule {
+	uint32_t places;
+	uint16_t families;
+	/*
+	 * The nodes that are refused, each with all below it, one space between
+	 * two. Behind "but " the nodes that are not: every other one below the
+	 * first is refused, a leaf that the schema gets later too.
+	 */
+	const char *nodes;
+	const char *reason;
+	/* towards a neighbor of another AS alone */
+	bool external;
+};
+
+#define EVPN_CONDITIONS "from/mac-list from/evpn"
+#define EVPN_LABELS                                                                               \
+	"action/evpn/l2vni action/evpn/l3vni action/evpn/rt2-mpls-label1 "                        \
+	"action/evpn/rt2-mpls-label2 action/evpn/rt5-mpls-label"
+#define ROUTER_LOCAL                                                                              \
+	"action/weight action/distance action/table action/tag action/color "                     \
+	"action/l3vpn-encapsulation"
+#define NEXT_HOP_ADDRESS                                                                          \
+	"action/next-hop/ipv4-address action/next-hop/ipv6-global action/next-hop/ipv6-link-local"
+
+/* clang-format off */
+
+/* The first rule that refuses a leaf gives the reason. */
+static const struct rule rules[] = {
+	/* conditions */
+	{ P(TENANT_EXPORT), ANY, EVPN_CONDITIONS,
+	  "The policy is asked before the route is an EVPN route. The type is always ip-prefix." },
+	{ EVERY_PLACE, NOT_EVPN, EVPN_CONDITIONS,
+	  "The routes of this family are no EVPN routes. Bind the entry to l2vpn-evpn or give it from family." },
+	{ EVERY_PLACE, IPV4, "from/ipv6-prefix-length",
+	  "The routes of this binding are IPv4 routes, ipv6-prefix-length is never true." },
+	{ EVERY_PLACE, IPV6, "from/ipv4-prefix-length",
+	  "The routes of this binding are IPv6 routes, ipv4-prefix-length is never true." },
+	{ ZEBRA, ANY,
+	  "from but from/family from/prefix-list from/ipv4-prefix-length from/ipv6-prefix-length from/protocol from/protocol-instance from/next-hop from/tag from/policy",
+	  "The place sees a route of the routing table, not of BGP." },
+	{ BGP, ANY, "from/protocol-instance from/multicast", "BGP has no such condition." },
+	{ RECEIVED, ANY, "from/sent-to",
+	  "The route is not sent to anyone yet. Use received-from." },
+	{ RECEIVED, ANY, "from/protocol", "Every received route is from BGP." },
+	{ RECEIVED, ANY, "from/source-vrf", "A received route is not leaked yet." },
+	{ RECEIVED, ANY, "from/next-hop/type", "A received route is no blackhole." },
+	{ RECEIVED | SENT, ANY, "from/next-hop/interface",
+	  "BGP knows the interface of a link-local next hop alone. Use received-from interface." },
+	{ SENT, ANY & ~UNICAST, "from/source-vrf", "No route of this family is leaked from a VRF." },
+	{ MADE, ANY, "from/received-from from/sent-to",
+	  "This router makes the route: no neighbor sent it, and it is not sent yet." },
+	{ P(NETWORK) | P(VPN_STATIC), ANY, "from/rpki from/aspa",
+	  "A route that this router makes is not validated." },
+	{ BGP & ~SENT, ANY, "from/sent-to", "No neighbor is asked about here." },
+	{ BGP, F(EVPN), "from/rpki", "EVPN routes have no RPKI state." },
+
+	/* actions */
+	{ ONLY_DECIDES, ANY, "action but action/type",
+	  "This policy only decides. It changes no route." },
+	{ P(INSTALL_FILTER), ANY, "action but action/type action/source-address",
+	  "The install filter applies source-address and no other action." },
+	{ P(RIB), ANY,
+	  "action but action/type action/metric/set action/metric/add action/metric/subtract action/tag " NEXT_HOP_ADDRESS " action/next-hop/ipv6-prefer-global",
+	  "rib-policy changes the metric, the tag and the next hop (an address or ipv6-prefer-global) of the route in the routing table and nothing else." },
+	{ BGP, ANY,
+	  "action/source-address action/forwarding-address action/metric-type action/metric/minimum action/metric/maximum",
+	  "BGP does not apply this action." },
+	{ P(LEAK_IMPORT), ANY, "action/next-hop action/vpn-export-next-hop",
+	  "A next hop set here does not steer packets. Set what a neighbor is told in its export-policy." },
+	{ P(LEAK_EXPORT), ANY, "action/next-hop",
+	  "Packets go where the exported route goes. For the next hop that neighbors are told use vpn-export-next-hop." },
+	{ P(TENANT_EXPORT), ANY, "action/next-hop action/vpn-export-next-hop",
+	  "The next hop of a tenant's prefix route is this VTEP. Use evpn gateway-ip for the gateway of the route." },
+	{ P(TENANT_EXPORT), ANY, "action/evpn/router-mac " EVPN_LABELS,
+	  "The router MAC and the VNI of a tenant's prefix route are those of this VTEP." },
+	{ P(TENANT_EXPORT), ANY,
+	  "action/distance action/table action/label-index action/color action/l3vpn-encapsulation",
+	  "This action has no effect on an exported prefix route." },
+	{ P(DEFAULT_ORIGINATE), ANY, "action/next-hop action/vpn-export-next-hop",
+	  "The next hop of the default route is this router." },
+	{ P(DEFAULT_ORIGINATE), ANY, ROUTER_LOCAL,
+	  "This value stays in this router, the default route is only sent." },
+	{ P(DEFAULT_ORIGINATE), ANY, "action/evpn action/label-index",
+	  "The default route has no such field." },
+	{ BGP & ~P(LEAK_EXPORT), ANY, "action/vpn-export-next-hop",
+	  "vpn-export-next-hop belongs to vpn-leaking export-policy." },
+	{ P(NETWORK) | P(VPN_STATIC) | P(REDISTRIBUTE), ANY, "action/distance action/table",
+	  "distance and table have no effect on a route that is already in the routing table." },
+	{ P(LEAK_EXPORT), ANY, "action/distance action/table",
+	  "distance and table have no effect on an exported route." },
+	{ MADE, ANY,
+	  "action/next-hop/self action/next-hop/unchanged action/next-hop/peer-address action/next-hop/ipv6-prefer-global",
+	  "There is no neighbor here. Set an address, or nothing: the next hop is this router then." },
+	{ P(IMPORT), ANY, "action/next-hop/self",
+	  "self on an import policy: this router would send the packets to itself." },
+	{ P(IMPORT), ANY, "action/next-hop/unchanged",
+	  "unchanged on an import policy: the next hop stays as it is when none is set." },
+	{ SENT, ANY, "action/next-hop/peer-address",
+	  "peer-address on an export policy. This router is self." },
+	{ SENT, ANY, "action/next-hop/ipv6-prefer-global",
+	  "ipv6-prefer-global on an export policy: it chooses between two received addresses." },
+	{ SENT, VPN, "action/next-hop/self",
+	  "The label of a VPN route belongs to another router, and the label swap that self needs is not built." },
+	{ NEIGHBOR | MADE, PLAIN, "action/next-hop/override-keep-label",
+	  "The routes of this family have no label. Use an address leaf of next-hop." },
+	{ SENT, VPN, NEXT_HOP_ADDRESS,
+	  "This route keeps its label and gets a next hop that may not know it. Use unchanged. To do it anyway: next-hop override-keep-label." },
+	{ SENT, LABELED | F(EVPN), NEXT_HOP_ADDRESS,
+	  "This route keeps its label and gets a next hop that may not know it. Use self or unchanged. To do it anyway: next-hop override-keep-label." },
+	{ P(IMPORT), LABELED | VPN | F(EVPN), NEXT_HOP_ADDRESS " action/next-hop/peer-address",
+	  "This route keeps its label and gets a next hop that may not know it. To do it anyway: next-hop override-keep-label." },
+	{ SENT, ANY, ROUTER_LOCAL,
+	  "This value stays in this router. An export policy has no use for it." },
+	{ BGP & ~P(TENANT_EXPORT), NOT_EVPN, "action/evpn",
+	  "The routes of this family are no EVPN routes." },
+	{ NEIGHBOR, ANY & ~LABELED, "action/label-index", "label-index belongs to labeled unicast." },
+	{ NEIGHBOR, ANY & ~VPN, "action/l3vpn-encapsulation",
+	  "l3vpn-encapsulation belongs to VPN routes." },
+	{ SENT, ANY, "action/local-preference",
+	  "The local preference is not sent to a neighbor of another AS.", .external = true },
+};
+
+/* clang-format on */
+
+const char *policy_place_name(enum policy_place place)
+{
+	return place < POLICY_PLACE_END ? place_names[place] : NULL;
+}
+
+const char *policy_family_name(enum policy_family family)
+{
+	return family < POLICY_FAMILY_END ? family_names[family] : NULL;
+}
+
+bool policy_place_has_family(enum policy_place place, enum policy_family family)
+{
+	return place < POLICY_PLACE_END && family < POLICY_FAMILY_END &&
+	       CHECK_FLAG(place_families[place], 1U << family);
+}
+
+/* Whether path is one of nodes or below one of them. */
+static bool path_below(const char *nodes, const char *path)
+{
+	size_t len;
+
+	for (; *nodes; nodes += len + strspn(nodes + len, " ")) {
+		len = strcspn(nodes, " ");
+		if (!strncmp(nodes, path, len) && (path[len] == '\0' || path[len] == '/'))
+			return true;
+	}
+	return false;
+}
+
+static bool rule_names(const struct rule *rule, const char *path)
+{
+	static const char but[] = " but ";
+	const char *rest = strstr(rule->nodes, but);
+	size_t len;
+
+	if (!rest)
+		return path_below(rule->nodes, path);
+	len = rest - rule->nodes;
+	return !strncmp(rule->nodes, path, len) && path[len] == '/' &&
+	       !path_below(rest + strlen(but), path);
+}
+
+const char *policy_check_leaf(const struct policy_binding *binding, const char *path)
+{
+	const struct rule *rule;
+
+	for (rule = rules; rule < rules + array_size(rules); rule++)
+		if (CHECK_FLAG(rule->places, 1U << binding->place) &&
+		    CHECK_FLAG(rule->families, 1U << binding->family) &&
+		    (!rule->external || binding->external) && rule_names(rule, path))
+			return rule->reason;
+	return NULL;
+}
+
+/* A check of one chain: the statements that asked for the present one. */
+struct check {
+	const struct lyd_node *policy;
+	const struct policy_binding *binding;
+	/* the binding, then a statement and an entry for each that is asked */
+	char where[1024];
+	const char *asked[POLICY_CHECK_DEPTH + 1];
+	unsigned int depth;
+	char *errmsg;
+	size_t errmsg_len;
+};
+
+static bool refuse(struct check *check, const char *entry, const char *reason)
+{
+	if (entry)
+		snprintfrr(check->errmsg, check->errmsg_len, "%s, entry \"%s\": %s", check->where,
+			   entry, reason);
+	else
+		snprintfrr(check->errmsg, check->errmsg_len, "%s: %s", check->where, reason);
+	return false;
+}
+
+static const struct lyd_node *node_at(const struct lyd_node *node, const char *path)
+{
+	struct lyd_node *found = NULL;
+
+	return lyd_find_path(node, path, 0, &found) == LY_SUCCESS ? found : NULL;
+}
+
+static const char *value_at(const struct lyd_node *node, const char *path)
+{
+	const struct lyd_node *found = node_at(node, path);
+
+	return found ? lyd_get_value(found) : NULL;
+}
+
+/* The first leaf below node that the binding refuses. path is that of node. */
+static const char *leaves_refused(const struct check *check, const struct lyd_node *node,
+				  const char *path)
+{
+	const struct lyd_node *child;
+	const char *reason;
+	char below[256];
+
+	LY_LIST_FOR (lyd_child_no_keys(node), child) {
+		if (CHECK_FLAG(child->flags, LYD_DEFAULT))
+			continue;
+		snprintfrr(below, sizeof(below), "%s/%s", path, LYD_NAME(child));
+		if (CHECK_FLAG(child->schema->nodetype, LYS_CONTAINER))
+			reason = leaves_refused(check, child, below);
+		else
+			reason = policy_check_leaf(check->binding, below);
+		if (reason)
+			return reason;
+	}
+	return NULL;
+}
+
+/* Whether the type is one that the entry takes routes of. */
+static bool takes_type(const struct lyd_node *entry, const char *type)
+{
+	char path[128];
+
+	snprintfrr(path, sizeof(path), "from/evpn/route-type[.=%pSX]", type);
+	return node_at(entry, path);
+}
+
+/* Whether the entry takes prefixes of one family alone, IPv6 or IPv4. */
+static bool takes_one_family(const struct check *check, const struct lyd_node *entry, bool ipv6)
+{
+	const char *family = value_at(entry, "from/evpn/ip-family");
+	const char *name = value_at(entry, "from/prefix-list");
+	const struct lyd_node *list, *prefix;
+	bool any = false;
+
+	if (family && strmatch(family, ipv6 ? "ipv6" : "ipv4"))
+		return true;
+	if (node_at(entry, ipv6 ? "from/ipv6-prefix-length" : "from/ipv4-prefix-length"))
+		return true;
+	if (!name)
+		return false;
+	list = yang_dnode_getf(check->policy, "/frr-policy:policy/prefix-list[name=%pSX]", name);
+	if (!list)
+		return false;
+	LY_LIST_FOR (lyd_child_no_keys(list), prefix) {
+		if (!strmatch(LYD_NAME(prefix), "prefix"))
+			continue;
+		if (!strchr(lyd_get_value(lyd_child(prefix)), ':') == ipv6)
+			return false;
+		any = true;
+	}
+	return any;
+}
+
+/* What an EVPN route needs that one leaf alone does not show. */
+static const char *evpn_refused(const struct check *check, const struct lyd_node *entry)
+{
+	const char *gateway = value_at(entry, "action/evpn/gateway-ip");
+	bool ipv6;
+
+	if ((gateway || node_at(entry, "action/evpn/rt5-mpls-label")) &&
+	    !takes_type(entry, "ip-prefix"))
+		return "The entry changes a field of ip-prefix routes. Say from evpn route-type ip-prefix.";
+	if ((node_at(entry, "action/evpn/l2vni") || node_at(entry, "action/evpn/rt2-mpls-label1") ||
+	     node_at(entry, "action/evpn/rt2-mpls-label2")) &&
+	    !takes_type(entry, "mac-ip"))
+		return "The entry changes a field of mac-ip routes. Say from evpn route-type mac-ip.";
+	if ((node_at(entry, "action/evpn/l3vni") || node_at(entry, "action/evpn/router-mac")) &&
+	    !takes_type(entry, "mac-ip") && !takes_type(entry, "ip-prefix"))
+		return "The entry changes a field of mac-ip and ip-prefix routes. Say from evpn route-type.";
+	if (!gateway)
+		return NULL;
+	ipv6 = strchr(gateway, ':');
+	if (takes_one_family(check, entry, ipv6))
+		return NULL;
+	if (ipv6)
+		return "The gateway IP is an IPv6 address and the entry can take prefixes of the other family. Add from evpn ip-family ipv6, ipv6-prefix-length or a prefix-list with IPv6 prefixes alone.";
+	return "The gateway IP is an IPv4 address and the entry can take prefixes of the other family. Add from evpn ip-family ipv4, ipv4-prefix-length or a prefix-list with IPv4 prefixes alone.";
+}
+
+/* An address in action that is not of the family of the binding's routes. */
+static const char *family_refused(const struct check *check, const struct lyd_node *action)
+{
+	const bool ipv6 = CHECK_FLAG(IPV6, 1U << check->binding->family);
+	const char *address;
+
+	if (check->binding->place == POLICY_PLACE_TENANT_EXPORT) {
+		address = value_at(action, "evpn/gateway-ip");
+		if (address && !strchr(address, ':') == ipv6)
+			return ipv6 ? "The gateway IP is of the other family than the IPv6 prefixes of this binding."
+				    : "The gateway IP is of the other family than the IPv4 prefixes of this binding.";
+	}
+	if (check->binding->place == POLICY_PLACE_INSTALL_FILTER) {
+		address = value_at(action, "source-address");
+		if (address && !strchr(address, ':') == ipv6)
+			return ipv6 ? "The source address is of the other family than the IPv6 routes of this binding."
+				    : "The source address is of the other family than the IPv4 routes of this binding.";
+	}
+	if (ipv6 && node_at(action, "next-hop/ipv4-address") &&
+	    !node_at(action, "next-hop/ipv6-global"))
+		return "An IPv6 route cannot have the next hop that is set here. Add ipv6-global.";
+	return NULL;
+}
+
+static bool statement_check(struct check *check, const char *name);
+
+/* The policy that an entry asks, with the way to it in the refusal. */
+static bool asked_check(struct check *check, const char *entry, const char *name)
+{
+	size_t len = strlen(check->where);
+	unsigned int i;
+	bool ok;
+
+	for (i = 0; i < check->depth; i++)
+		if (strmatch(check->asked[i], name))
+			return refuse(check, entry,
+				      "The policy that is asked here asks this one: a circle.");
+	if (check->depth > POLICY_CHECK_DEPTH)
+		return refuse(check, entry, "More than 10 policies ask each other.");
+	snprintfrr(check->where + len, sizeof(check->where) - len, ", entry \"%s\", policy \"%s\"",
+		   entry, name);
+	ok = statement_check(check, name);
+	check->where[len] = '\0';
+	return ok;
+}
+
+/* Whether the entry is for the family of the binding. */
+static bool entry_applies(const struct check *check, const struct lyd_node *entry)
+{
+	const struct lyd_node *from = node_at(entry, "from"), *child;
+	bool named = false;
+
+	if (!from)
+		return true;
+	LY_LIST_FOR (lyd_child(from), child) {
+		if (!strmatch(LYD_NAME(child), "family"))
+			continue;
+		if (strmatch(lyd_get_value(child), family_names[check->binding->family]))
+			return true;
+		named = true;
+	}
+	return !named;
+}
+
+static bool entry_check(struct check *check, const struct lyd_node *entry)
+{
+	const struct lyd_node *from = node_at(entry, "from"), *action = node_at(entry, "action");
+	const char *name = value_at(entry, "name"), *asked = value_at(entry, "from/policy");
+	const char *reason = NULL;
+
+	if (!entry_applies(check, entry))
+		return true;
+	if (from)
+		reason = leaves_refused(check, from, "from");
+	if (!reason && action)
+		reason = leaves_refused(check, action, "action");
+	if (!reason && check->binding->family == POLICY_FAMILY_EVPN)
+		reason = evpn_refused(check, entry);
+	if (!reason && action)
+		reason = family_refused(check, action);
+	if (reason)
+		return refuse(check, name, reason);
+	return !asked || asked_check(check, name, asked);
+}
+
+static bool default_check(struct check *check, const struct lyd_node *action)
+{
+	const char *reason = leaves_refused(check, action, "action");
+	const struct lyd_node *evpn = node_at(action, "evpn");
+
+	if (!reason && check->binding->family == POLICY_FAMILY_EVPN && evpn && lyd_child(evpn))
+		reason = "A default-action takes routes of every type. Change an EVPN field in an entry with from evpn route-type.";
+	if (!reason)
+		reason = family_refused(check, action);
+	return !reason || refuse(check, NULL, reason);
+}
+
+/* name is the last of check->where. */
+static bool statement_check(struct check *check, const char *name)
+{
+	const struct lyd_node *statement, *child;
+	bool ok = true;
+
+	statement = yang_dnode_getf(check->policy,
+				    "/frr-policy:policy/policy-statement[name=%pSX]", name);
+	if (!statement)
+		return refuse(check, NULL, "The policy does not exist.");
+	check->asked[check->depth++] = name;
+	LY_LIST_FOR (lyd_child_no_keys(statement), child) {
+		if (strmatch(LYD_NAME(child), "entry"))
+			ok = entry_check(check, child);
+		else if (strmatch(LYD_NAME(child), "default-action"))
+			ok = default_check(check, child);
+		if (!ok)
+			break;
+	}
+	check->depth--;
+	return ok;
+}
+
+/* Whether node, the container from or one below it, asks a route for anything but its family. */
+static bool has_condition(const struct lyd_node *node)
+{
+	const struct lyd_node *child;
+
+	LY_LIST_FOR (lyd_child(node), child) {
+		if (CHECK_FLAG(child->flags, LYD_DEFAULT) || strmatch(LYD_NAME(child), "family"))
+			continue;
+		if (!CHECK_FLAG(child->schema->nodetype, LYS_CONTAINER) || has_condition(child))
+			return true;
+	}
+	return false;
+}
+
+/* Whether an action of the type ends the chain for a route that comes to it. */
+static bool type_decides(const char *type)
+{
+	return type && (strmatch(type, "accept") || strmatch(type, "reject"));
+}
+
+/*
+ * Whether a route can leave the statement without a decision: an entry sends it
+ * to the next policy, or none decides it and default-action does not either.
+ */
+static bool statement_open(const struct check *check, const char *name)
+{
+	const struct lyd_node *statement, *child;
+	const char *type;
+
+	statement = yang_dnode_getf(check->policy,
+				    "/frr-policy:policy/policy-statement[name=%pSX]", name);
+	LY_LIST_FOR (lyd_child_no_keys(statement), child) {
+		if (!strmatch(LYD_NAME(child), "entry") || !entry_applies(check, child))
+			continue;
+		type = value_at(child, "action/type");
+		if (type_decides(type) && !has_condition(node_at(child, "from")))
+			return false;
+		if (type && strmatch(type, "next-policy"))
+			return true;
+	}
+	return !type_decides(value_at(statement, "default-action/type"));
+}
+
+/* The places where a reject takes routes out of the kernel. */
+static bool place_needs_end(enum policy_place place)
+{
+	return place == POLICY_PLACE_RIB || place == POLICY_PLACE_INSTALL_FILTER ||
+	       place == POLICY_PLACE_NEXT_HOP_FILTER;
+}
+
+bool policy_check_chain(const struct lyd_node *policy, const struct policy_binding *binding,
+			const char *const *chain, size_t count, char *errmsg, size_t errmsg_len)
+{
+	struct check check = {
+		.policy = policy,
+		.binding = binding,
+		.errmsg = errmsg,
+		.errmsg_len = errmsg_len,
+	};
+	size_t i;
+
+	for (i = 0; i < count; i++) {
+		snprintfrr(check.where, sizeof(check.where), "%s \"%s\"", binding->name, chain[i]);
+		if (!statement_check(&check, chain[i]))
+			return false;
+	}
+	if (!count || !place_needs_end(binding->place))
+		return true;
+	for (i = 0; i < count; i++)
+		if (!statement_open(&check, chain[i]))
+			return true;
+	return refuse(&check, NULL,
+		      "The chain has an open end: a route that nothing decides is rejected and leaves the kernel. Give the last policy a default-action that accepts or rejects.");
+}
