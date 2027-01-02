@@ -522,7 +522,8 @@ def test_bgpd_alone(end, graceful, name):
     if graceful:
         _restarter(tgen, leaf)
     stream = Stream(tgen, ES_LEAVES)
-    site = Stream(tgen, ES_LEAVES, via=other) if graceful else None
+    # close enough to see a port that is open for a few milliseconds
+    site = Stream(tgen, ES_LEAVES, via=other, gap=0.002)
     try:
         end(tgen, name, ["bgpd"])
         try:
@@ -530,9 +531,6 @@ def test_bgpd_alone(end, graceful, name):
                 holds(_stay(leaf, own), seconds=AWAY)
             else:
                 filters_are(leaf, OF_LONE_CLOSED)
-                # bgpd takes back the other node in front of its word on the DF: for
-                # some milliseconds the leaf forwards and knows of no other node
-                site = Stream(tgen, ES_LEAVES, via=other)
             peers = evpn_zebra_es(leaf, ESI)["bumFilter"]["splitHorizonVteps"]
             assert [peer["vtep"] for peer in peers] == (
                 [vtep(other)] if graceful else []
@@ -543,8 +541,7 @@ def test_bgpd_alone(end, graceful, name):
         settled(tgen)
         state_is(leaf, ENFORCED)
     finally:
-        if site:
-            site.stop()
+        site.stop()
         stream.stop()
         if graceful:
             _no_restarter(tgen, leaf)
@@ -568,6 +565,75 @@ def test_bgpd_alone(end, graceful, name):
         # leaf2 is asked at once. When leaf1 is back leaf2 yields to its route,
         # and leaf1 waits for those of others before it opens
         assert lost < DF_DELAY + 2
+
+
+# enough that bgpd of a leaf is at its end for a while
+MANY = 20000
+
+
+@pytest.fixture
+def many_routes():
+    "leaf1 has routes for IPv4 from the spine beside those of EVPN."
+    tgen = _whole()
+    leaf, spine = tgen.gears["leaf1"], tgen.gears["spine"]
+    routes = os.path.join(tgen.logdir, "many-routes")
+    with open(routes, "w", encoding="ascii") as batch:
+        for i in range(MANY):
+            batch.write("route add blackhole 100.64.%d.%d\n" % (i >> 8, i & 255))
+    spine.cmd_raises("ip -batch %s" % routes)
+    unicast = "address-family/ipv4-unicast"
+    sessions = [
+        (node, "%s/neighbor[address='%s']" % (DEFAULT_BGP, address))
+        for node, address in ((spine, "10.0.0.1"), (leaf, "10.0.0.254"))
+    ]
+    redistribute = "%s/%s/redistribute[protocol='kernel']" % (DEFAULT_BGP, unicast)
+
+    def _has(count):
+        topotest.expect_within(
+            lambda: int(leaf.cmd_raises("ip route show proto bgp | wc -l")),
+            count,
+            4 * START,
+            "leaf1: the routes of the spine",
+        )
+
+    edit_ok(
+        spine, "merge", redistribute, {"frr-bgp:redistribute": [{"protocol": "kernel"}]}
+    )
+    for node, neighbor in sessions:
+        path = "%s/%s/admin-state" % (neighbor, unicast)
+        edit_ok(node, "merge", path, {"frr-bgp:admin-state": "enable"})
+    _has(MANY)
+    settled(tgen)
+    yield functools.partial(_has, MANY)
+    for node, neighbor in sessions:
+        edit_ok(node, "remove", "%s/%s/admin-state" % (neighbor, unicast))
+    edit_ok(spine, "remove", redistribute)
+    spine.cmd_raises("ip route flush type blackhole")
+    _has(0)
+    settled(tgen)
+
+
+def test_a_long_end_of_bgpd(many_routes):
+    """bgpd of the DF ends without graceful restart and has a lot to take down. The
+    other node and the word on the DF go at once, however long that takes: what the
+    host sends through the other leaf never comes back."""
+    tgen = _whole()
+    leaf = tgen.gears["leaf1"]
+    many_routes()
+    site = Stream(tgen, ES_LEAVES, via="leaf2", gap=0.002)
+    try:
+        stop_router_daemons(tgen, "leaf1", ["bgpd"])
+        try:
+            filters_are(leaf, OF_LONE_CLOSED)
+        finally:
+            start_router_daemons(tgen, "leaf1", ["bgpd"])
+        settled(tgen)
+        state_is(leaf, ENFORCED)
+    finally:
+        site.stop()
+    assert not site.through("leaf1"), "what hm sent came back through leaf1: %s" % (
+        site.came("leaf1")
+    )
 
 
 # seconds, the time for a filter that a change needs: that of the routes, and two passes

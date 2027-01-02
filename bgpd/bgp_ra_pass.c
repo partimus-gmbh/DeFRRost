@@ -132,7 +132,7 @@ static void bgp_ra_pass_event(struct event *event)
 
 void bgp_ra_schedule(void)
 {
-	/* the end of the daemon runs no more events, see bgp_ra_finish() */
+	/* zebra ends what bgpd asked for with its session */
 	if (!bm->terminating)
 		event_add_event(bm->master, bgp_ra_pass_event, NULL, 0, &t_ra_pass);
 }
@@ -179,11 +179,4 @@ void bgp_ra_settle_wait(void)
 		return;
 	event_cancel(&t_ra_settle);
 	event_add_timer(bm->master, bgp_ra_settle_timer, NULL, BGP_RA_SETTLE_SECONDS, &t_ra_settle);
-}
-
-void bgp_ra_finish(void)
-{
-	event_cancel(&t_ra_pass);
-	event_cancel(&t_ra_settle);
-	bgp_ra_pass();
 }

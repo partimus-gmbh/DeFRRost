@@ -22,6 +22,7 @@ restart and has to change nothing here.
 
 import json
 import os
+import signal
 import sys
 
 import pytest
@@ -33,9 +34,11 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from clean_stop_lib import ENDS, Pings, stays
 from lib import topotest
+from lib.bgp_end_watch import Watch
 from lib.common_config import start_router_daemons, stop_router_daemons
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import edit_ok, edits_input_ok, vrf_edits, vrf_xpath
 from lib.topogen import Topogen, get_topogen
+from lib.topolog import logger
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
@@ -66,6 +69,7 @@ LEAKING = {
     }
 }
 H2 = ("10.2.0.2", "2001:db8:2::2")
+NEIGHBORS = {"192.168.12.2", "fd00:12::2", "192.168.13.3", "fd00:13::3"}
 
 
 def build_topo(tgen):
@@ -232,6 +236,110 @@ def test_gone_without_graceful_restart(tgen, end):
     finally:
         start_router_daemons(tgen, "r1", ["bgpd"])
         edit_ok(r1, "merge", MODE + "/mode", {"frr-bgp:mode": "restarter"})
+    _ready(tgen)
+
+
+def _sessions_up(router):
+    "Whether each neighbor is up: a change of the mode has reset the sessions."
+    out = router.vtysh_cmd("show bgp neighbors json", isjson=True)
+    return {
+        name for name, one in out.items() if one.get("bgpState") == "Established"
+    } == NEIGHBORS
+
+
+def _ends(router, how):
+    "bgpd of router ends by itself: by a signal, or since its mgmtd is gone."
+    bgpd = dict(router.net.listDaemons())["bgpd"]
+    if how == "mgmtd":
+        router.net.killRouterDaemons(["mgmtd"])
+    else:
+        assert bgpd.signal(getattr(signal, how)), "bgpd ended before"
+    assert bgpd.wait(START), "bgpd did not end within %d s" % START
+    router.net.daemonsEndedByTest(["bgpd"])
+
+
+@pytest.mark.parametrize(
+    "how, mode",
+    [("SIGTERM", mode) for mode in ("disable", "helper", None, "restarter")]
+    + [("SIGINT", None), ("mgmtd", None)],
+)
+def test_the_neighbors_hear_first(tgen, how, mode):
+    """Each neighbor hears of the end before the first route leaves the kernel, whatever
+    ends bgpd: until then it sends its traffic here. One with graceful restart gets no
+    NOTIFICATION, its connection ends. That is so in the helper mode too, the default,
+    where zebra keeps nothing."""
+    _ready(tgen)
+    r1 = tgen.gears["r1"]
+    path = MODE + "/mode"
+    if mode:
+        edit_ok(r1, "merge", path, {"frr-bgp:mode": mode})
+    else:
+        edit_ok(r1, "remove", path)
+    keeps = mode == "restarter"
+    try:
+        _ready(tgen)
+        topotest.expect_within(
+            lambda: _sessions_up(r1), True, START, "r1 has every session"
+        )
+        watch = Watch(r1)
+        _ends(r1, how)
+        if keeps:
+            assert stays(_r1, ALL, 2) == ALL
+        else:
+            topotest.expect_within(_r1, NOTHING, AWAY, "r1 without its bgpd")
+        told, gone = watch.stop()
+    finally:
+        # a new mgmtd has the mode of the file
+        start_router_daemons(
+            tgen, "r1", ["mgmtd", "bgpd"] if how == "mgmtd" else ["bgpd"]
+        )
+        if how != "mgmtd":
+            edit_ok(r1, "merge", path, {"frr-bgp:mode": "restarter"})
+    assert set(told) == NEIGHBORS and bool(gone) != keeps
+    if gone:
+        before = gone - max(told.values())
+        logger.info("the first route goes %.4f s behind the last neighbor", before)
+        assert before > 0, "told %s, the first route gone %s" % (told, gone)
+    _ready(tgen)
+
+
+# enough that bgpd takes its time to end their instances, in front of the default one
+TENANTS = 500
+
+
+def test_the_neighbors_hear_first_with_many_tenants(tgen):
+    """The instances of the tenants go before the default one, which has the neighbors.
+    zebra needs no time for them, it has no route there."""
+    _ready(tgen)
+    r1 = tgen.gears["r1"]
+    tenants = [
+        {
+            "name": "tenant%d" % i,
+            "type": "tenant",
+            "frr-bgp:bgp": {"autonomous-system": 65001},
+        }
+        for i in range(TENANTS)
+    ]
+    edit_ok(r1, "remove", MODE + "/mode")
+    edits_input_ok(r1, vrf_edits("merge", {"frr-vrf:vrf": tenants}))
+    try:
+        _ready(tgen)
+        topotest.expect_within(
+            lambda: _sessions_up(r1), True, START, "r1 has every session"
+        )
+        watch = Watch(r1)
+        _ends(r1, "SIGTERM")
+        topotest.expect_within(_r1, NOTHING, AWAY, "r1 without its bgpd")
+        told, gone = watch.stop()
+    finally:
+        start_router_daemons(tgen, "r1", ["bgpd"])
+        edits_input_ok(
+            r1, [("remove", vrf_xpath(one["name"]), None) for one in tenants]
+        )
+        edit_ok(r1, "merge", MODE + "/mode", {"frr-bgp:mode": "restarter"})
+    before = gone - max(told.values())
+    logger.info("the first route goes %.4f s behind the last neighbor", before)
+    assert set(told) == NEIGHBORS and before > 0, "told %s, gone %s" % (told, gone)
     _ready(tgen)
 
 

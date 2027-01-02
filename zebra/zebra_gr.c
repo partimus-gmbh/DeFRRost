@@ -31,6 +31,7 @@
 
 #include "zebra/zebra_router.h"
 #include "zebra/debug.h"
+#include "zebra/rtadv.h"
 #include "zebra/zapi_msg.h"
 #include "zebra/zebra_trace.h"
 #include "zebra/zebra_vxlan.h"
@@ -161,6 +162,7 @@ static void zebra_gr_stale_client_over(struct zserv *client)
 		return;
 
 	LOG_GR("%s: Stale client %s is being deleted", __func__, zebra_route_string(client->proto));
+	rtadv_client_over(client);
 	zserv_stale_client_list_del(&zrouter.stale_client_list, client);
 	zserv_client_delete(client);
 }
@@ -711,6 +713,11 @@ static bool zebra_gr_is_kept(struct zserv *client, enum zebra_gr_keeper keeper, 
 		       zebra_gr_client_info_find(client, zvrf_id(evpn));
 	}
 	return false;
+}
+
+bool zebra_gr_keeps_vrf_state(struct zserv *client, vrf_id_t vrf_id)
+{
+	return zebra_gr_is_kept(client, GR_KEPT_BY_ITS_VRF, vrf_id);
 }
 
 bool zebra_gr_keeps_evpn_state(struct zserv *client)

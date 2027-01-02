@@ -70,6 +70,8 @@ VRID = 5
 VIRTUAL_ADDRESS = "2001:db8:5::fe"
 # bgpd ends what an earlier bgpd left when it runs for 30 seconds
 SETTLED = 30
+# how long zebra waits for a bgpd with graceful restart, in seconds
+STALE = 20
 
 RELAY_SOCKET = "/var/run/frr/zapi-relay.sock"
 RELAY = {}
@@ -561,6 +563,70 @@ def restarted(r1):
         assert error == "", error
     expect(partial(first_configuration_sent, r1))
     expect(partial(starts_on, r1, ETH2), count=90)
+
+
+@pytest.mark.parametrize("away", [False, True])
+def test_interface_moves_to_a_vrf(r1, away):
+    """The interface of an unnumbered neighbor moves to a VRF, where bgpd has no
+    neighbor: its advertisements end there, also when that happens while bgpd is
+    away in a graceful restart. Back in its VRF they start again."""
+    if away:
+        restart_mode(r1, "restarter")
+    add_unnumbered(r1, ETH0)
+    add_unnumbered(r1, ETH1)
+    expect(partial(advertises_on, r1, ETH0, ETH1))
+    r1.cmd_raises("ip link add red type vrf table 1001")
+    r1.cmd_raises("ip link set red up")
+    if away:
+        r1.net.killRouterDaemons(["bgpd"])
+    try:
+        r1.cmd_raises("ip link set %s master red" % ETH0)
+        if away:
+            error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
+            assert error == "", error
+        expect(partial(advertises_on, r1, ETH1), count=90)
+    finally:
+        r1.cmd_raises("ip link set %s nomaster" % ETH0)
+        r1.cmd_raises("ip link del red")
+    expect(partial(advertises_on, r1, ETH0, ETH1), count=90)
+
+
+@pytest.mark.parametrize("end", ["killed", "stopped"])
+@pytest.mark.parametrize("restarter", [True, False])
+def test_bgpd_stays_away(r1, end, restarter):
+    """bgpd ends and none comes after it: nobody needs its advertisements. They end
+    with it, with graceful restart when the time is over in which zebra waits for
+    a new bgpd. Those of the operator go on."""
+    needed = {ETH0, ETH1, OPERATOR}
+    if restarter:
+        merge(r1, {"graceful-restart": {"mode": "restarter", "rib-stale-time": STALE}})
+    for interface in needed:
+        add_unnumbered(r1, interface)
+    expect(partial(advertises_on, r1, *needed))
+    if end == "killed":
+        r1.net.killRouterDaemons(["bgpd"])
+    else:
+        r1.net.stopRouterDaemons(["bgpd"])
+    try:
+        if restarter:
+            stays(partial(advertises_on, r1, *needed), STALE // 2)
+        topotest.expect_within(
+            partial(advertises_on, r1),
+            None,
+            STALE if restarter else 5,
+            "no advertisements for a bgpd that is gone",
+        )
+        for interface in (ETH0, ETH1):
+            assert ended(r1, interface) is None
+        assert goes_on(r1, OPERATOR) is None
+    finally:
+        error = r1.net.startRouterDaemons(["bgpd"], replay_config=False)
+        assert error == "", error
+        expect(partial(first_configuration_sent, r1))
+        if restarter:
+            edit_ok(r1, "remove", BGP + "/graceful-restart/rib-stale-time")
+    # the new one asks again
+    expect(partial(advertises_on, r1, *needed), count=90)
 
 
 def test_needed_over_a_restart_of_bgpd(r1):
