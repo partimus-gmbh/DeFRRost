@@ -140,6 +140,11 @@ vrrpd withdraws its own protodown request for it, and the router waits without
 a device. Once zebra lets the macvlan go, the classic router takes it and
 starts, unless a set took its VRID.
 
+Do not give a classic group the MAC of a set on the set's SVI. The
+combination is not supported: when the set moves, changes its MAC or its
+redundancy mode, the classic router can get a macvlan zebra still holds for
+the set.
+
 vrrpd starts a router, and asks zebra for protodown or router
 advertisements, only on devices the zebra of the current session has
 reported. After a reconnect of zebra a running classic router sends what its
