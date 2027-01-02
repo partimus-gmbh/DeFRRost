@@ -4536,6 +4536,7 @@ void bgp_process_packet(struct event *event)
 			rearm_reads = (bm->inq_limit && connection->ibuf->count >= bm->inq_limit);
 			connection->curr = stream_fifo_pop(connection->ibuf);
 		}
+		connection->packets_taken += !!connection->curr;
 
 		if (rearm_reads)
 			bgp_reads_on(connection);

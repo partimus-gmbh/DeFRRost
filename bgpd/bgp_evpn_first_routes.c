@@ -103,9 +103,11 @@ static struct bgp_evpn_session *sessions_get(uint64_t now)
 			peer->evpn_counted = peer_is_config_node(peer) ? now : 1;
 		*darr_append(sessions) = (struct bgp_evpn_session){
 			.up = up,
-			.end_of_rib = CHECK_FLAG(peer->af_sflags[AFI_L2VPN][SAFI_EVPN],
-						 PEER_STATUS_EOR_RECEIVED),
-			.graceful = CHECK_FLAG(peer->cap, PEER_CAP_RESTART_RCV),
+			.end_of_rib = peer->evpn_told,
+			/* one that gave it, and whose routes do not count yet, has the time too */
+			.graceful = CHECK_FLAG(peer->cap, PEER_CAP_RESTART_RCV) ||
+				    CHECK_FLAG(peer->af_sflags[AFI_L2VPN][SAFI_EVPN],
+					       PEER_STATUS_EOR_RECEIVED),
 			.since = (uint64_t)peer->uptime * 1000,
 			.counted = peer->evpn_counted,
 		};

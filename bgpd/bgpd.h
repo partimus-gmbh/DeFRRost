@@ -70,6 +70,7 @@ struct bgp_bp_install_node {
 #include "bgp_zebra_assoc.h"
 
 #include "lib/bfd.h"
+#include "lib/evpn_df_word.h"
 
 /* UPA prefix tracking structure for typesafe hash.
  * Wraps a prefix to allow storage in intrusive typesafe hash tables.
@@ -1785,6 +1786,7 @@ struct peer_connection {
 	/* Packet receive and send buffer. */
 	pthread_mutex_t io_mtx;	  // guards ibuf, obuf
 	struct stream_fifo *ibuf; // packets waiting to be processed
+	uint64_t packets_taken;	  // from ibuf, ever, by the main thread alone
 	struct stream_fifo *obuf; // packets waiting to be written
 
 	/*
@@ -1985,6 +1987,13 @@ struct peer {
 		struct timeval logged;
 		unsigned int unlogged;
 	} evpn_malformed;
+	/*
+	 * It gave its End-of-RIB for L2VPN EVPN in this session, and what came in front of it
+	 * counts (evpn_df_neighbor_told())
+	 */
+	bool evpn_told;
+	/* what it sent in this session, by the packets that its connection took from ibuf */
+	struct evpn_df_read evpn_read;
 	/* since when it counts for the first routes of EVPN, in ms (bgp_evpn_first_routes.c) */
 	uint64_t evpn_counted;
 	/* Address families whose routes from the peer are ignored, or NULL */

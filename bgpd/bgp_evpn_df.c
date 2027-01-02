@@ -25,6 +25,7 @@
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_gr_words.h"
 #include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_route.h"
 #include "bgpd/bgp_zebra.h"
 
@@ -907,6 +908,7 @@ struct df_look {
 	struct df_members *m;
 	struct evpn_df_tell_facts segment;
 	bool connected;
+	const struct evpn_df_received *received;
 	uint64_t now;
 	/* darr: what is said */
 	struct df_word *words;
@@ -933,7 +935,7 @@ static void df_evi_look(struct df_look *look, struct bgp_evpn_es_evi *es_evi)
 
 	df_evi_unmark(es_evi);
 	elected = df_elected(es_evi, look->m, &stands);
-	evpn_df_wait_look(&es_evi->df_wait, &look->es->df_first, stands, look->now);
+	evpn_df_wait_look(&es_evi->df_wait, &look->es->df_first, stands, look->received, look->now);
 	facts = df_evi_tell_facts(&look->segment, es_evi, look->m);
 	one.word = evpn_df_due(&es_evi->df, &facts, elected);
 	/*
@@ -1000,13 +1002,15 @@ static void df_look_at_marked(struct df_look *look)
  * before. Without a zebra nothing is said, but the waits go on. Returns whether zebra
  * held a word that is said now.
  */
-static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all, bool retry)
+static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all, bool retry,
+			  const struct evpn_df_received *received)
 {
 	struct df_look look = {
 		.es = es,
 		.m = m,
 		.segment = df_tell_facts(es),
 		.connected = bgp_zebra_evpn_connected(),
+		.received = received,
 		.now = df_now(),
 	};
 
@@ -1034,6 +1038,47 @@ static bool df_tell_zebra(struct bgp_evpn_es *es, struct df_members *m, bool all
 	return look.held;
 }
 
+static bool df_session_up(const struct peer *peer)
+{
+	return peer_established(peer->connection) && peer->afc_nego[AFI_L2VPN][SAFI_EVPN];
+}
+
+/* The routes by which the election knows another node */
+static bool df_path_counts(const struct bgp_path_info *path)
+{
+	const struct prefix_evpn *p = (const struct prefix_evpn *)bgp_dest_get_prefix(path->net);
+
+	return bgp_dest_table(path->net)->safi == SAFI_EVPN &&
+	       (p->prefix.route_type == BGP_EVPN_ES_ROUTE ||
+		p->prefix.route_type == BGP_EVPN_AD_ROUTE);
+}
+
+/* zebra owes the answer about the next hop of one of them. Behind it they count at once. */
+static bool df_answer_owed(struct bgp *bgp)
+{
+	return bgp_nht_question_open_for(bgp, df_path_counts);
+}
+
+/* What was read up to then is parsed, of each neighbor with EVPN. */
+static uint64_t df_parsed_until(const struct bgp *bgp)
+{
+	const uint64_t now = df_now();
+	const struct listnode *node;
+	uint64_t until = now, left;
+	struct peer *peer;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		if (!df_session_up(peer))
+			continue;
+		frr_with_mutex (&peer->connection->io_mtx) {
+			left = peer->connection->ibuf->count;
+		}
+		until = MIN(until, evpn_df_read_look(&peer->evpn_read,
+						     peer->connection->packets_taken, left, now));
+	}
+	return until;
+}
+
 /*
  * One look at each marked segment, however many of its routes changed in this turn.
  * Between two of them the loop gets its turn.
@@ -1043,7 +1088,9 @@ static void df_pass(struct event *event)
 	struct bgp_evpn_es *es;
 	struct listnode *node;
 	struct df_members m;
-	bool held = false, all, retry, words_first;
+	bool held = false, asked = false, all, retry, words_first;
+	struct evpn_df_received received = { .until = UINT64_MAX };
+	struct bgp *bgp = bgp_get_evpn();
 
 	for (ALL_LIST_ELEMENTS_RO(bgp_mh_info->local_es_list, node, es)) {
 		if (!es->df_marked && !es->df_retry && !bgp_evpn_df_marks_count(&es->df_marks))
@@ -1071,7 +1118,17 @@ static void df_pass(struct event *event)
 		es->df_sure = df_neighbors_told;
 		if (all)
 			df_log(es, &m);
-		held |= df_tell_zebra(es, &m, all, retry);
+		/*
+		 * An EVI waits for it in the beginning of its segment alone. One question in a
+		 * pass: nothing is parsed or answered while it runs, and an EVI whose 3 s end
+		 * behind the time of the question waits for the next one.
+		 */
+		if (!asked && bgp && es->df_first.wait == EVPN_DF_WAIT_RUNS) {
+			received.until = df_parsed_until(bgp);
+			received.open = df_answer_owed(bgp);
+			asked = true;
+		}
+		held |= df_tell_zebra(es, &m, all, retry, &received);
 		df_members_free(&m);
 		if (words_first)
 			df_own_look(es, false);
@@ -1120,6 +1177,28 @@ void bgp_evpn_df_mark_all(void)
 		bgp_evpn_df_mark(es);
 }
 
+/* Whether one of them gave its End-of-RIB, and what came in front of it does not count yet. */
+static bool df_neighbors_count(struct bgp *bgp)
+{
+	bool waits = false, open = false, asked = false, marker;
+	const struct listnode *node;
+	struct peer *peer;
+
+	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
+		marker = df_session_up(peer) && CHECK_FLAG(peer->af_sflags[AFI_L2VPN][SAFI_EVPN],
+							   PEER_STATUS_EOR_RECEIVED);
+		if (marker && !peer->evpn_told && !asked) {
+			open = df_answer_owed(bgp);
+			asked = true;
+		}
+		if (!df_session_up(peer))
+			peer->evpn_read = (struct evpn_df_read){};
+		peer->evpn_told = evpn_df_neighbor_told(peer->evpn_told, marker, open);
+		waits |= marker && !peer->evpn_told;
+	}
+	return waits;
+}
+
 /* A neighbor that gives no End-of-RIB leaves it open whether it knows another node. */
 static bool df_neighbors_have_told(const struct bgp *bgp)
 {
@@ -1128,32 +1207,39 @@ static bool df_neighbors_have_told(const struct bgp *bgp)
 	bool any = false;
 
 	for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer)) {
-		if (!peer_established(peer->connection) || !peer->afc_nego[AFI_L2VPN][SAFI_EVPN])
+		if (!df_session_up(peer))
 			continue;
-		if (!CHECK_FLAG(peer->af_sflags[AFI_L2VPN][SAFI_EVPN], PEER_STATUS_EOR_RECEIVED))
+		if (!peer->evpn_told)
 			return false;
 		any = true;
 	}
 	return any;
 }
 
+static struct event *t_df_neighbors;
+/* who ends the work that is open tells nobody */
+static struct event *t_df_neighbors_again;
+
+static void df_neighbors_changed(struct event *event)
+{
+	bgp_evpn_df_neighbors_look();
+}
+
 void bgp_evpn_df_neighbors_look(void)
 {
-	const struct bgp *bgp = bgp_get_evpn();
+	struct bgp *bgp = bgp_get_evpn();
+	const bool waits = bgp && df_neighbors_count(bgp);
 	const bool told = bgp && df_neighbors_have_told(bgp);
 
+	event_cancel(&t_df_neighbors_again);
+	if (waits && !bm->terminating)
+		event_add_timer_msec(bm->master, df_neighbors_changed, NULL, EVPN_DF_WORK_LOOK_MS,
+				     &t_df_neighbors_again);
 	bgp_evpn_first_routes_heed();
 	if (told == df_neighbors_told)
 		return;
 	df_neighbors_told = told;
 	bgp_evpn_df_mark_all();
-}
-
-static struct event *t_df_neighbors;
-
-static void df_neighbors_changed(struct event *event)
-{
-	bgp_evpn_df_neighbors_look();
 }
 
 void bgp_evpn_df_neighbors_ask(void)
@@ -1165,6 +1251,13 @@ void bgp_evpn_df_neighbors_ask(void)
 
 void bgp_evpn_df_instance_moved(void)
 {
+	const struct bgp *bgp = bgp_get_evpn();
+	const struct listnode *node;
+	struct peer *peer;
+
+	if (bgp)
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, node, peer))
+			peer->evpn_told = false;
 	bgp_evpn_first_routes_finish();
 	df_neighbors_told = false;
 	bgp_evpn_df_neighbors_look();
@@ -1269,6 +1362,7 @@ void bgp_evpn_df_finish(void)
 	event_cancel(&t_df_pass);
 	event_cancel(&t_df_buffer);
 	event_cancel(&t_df_neighbors);
+	event_cancel(&t_df_neighbors_again);
 	bgp_evpn_first_routes_finish();
 	df_neighbors_told = false;
 	df_confs_free(df_confs);
@@ -1408,6 +1502,8 @@ static const char *df_wait_text(enum evpn_df_wait wait)
 		return "not begun";
 	case EVPN_DF_WAIT_RUNS:
 		return "runs";
+	case EVPN_DF_WAIT_WORK:
+		return "for what is received and does not count yet";
 	case EVPN_DF_WAIT_OVER:
 		return "over";
 	}
@@ -1467,12 +1563,19 @@ static enum evpn_df_wait df_wait_of(const struct bgp_evpn_es *es, unsigned int *
 	const struct bgp_evpn_es_evi *es_evi;
 	const uint64_t now = df_now();
 	struct listnode *node;
+	bool work = false;
 
 	*rest = 0;
-	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
-		*rest = MAX(*rest, evpn_df_wait_rest(&es_evi->df_wait, now));
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
+		if (es_evi->df_wait.wait == EVPN_DF_WAIT_WORK)
+			work = true;
+		else
+			*rest = MAX(*rest, evpn_df_wait_rest(&es_evi->df_wait, now));
+	}
 	if (*rest)
 		return EVPN_DF_WAIT_RUNS;
+	if (work)
+		return EVPN_DF_WAIT_WORK;
 	return es->df_first.wait == EVPN_DF_WAIT_BEFORE ? EVPN_DF_WAIT_BEFORE : EVPN_DF_WAIT_OVER;
 }
 
