@@ -184,6 +184,7 @@ frr_northbound*
 /lib/test_vty_backup
 /lib/test_xref
 /lib/test_yang_enum
+/lib/test_vni_transport
 /lib/test_vrf_id_table
 /lib/test_vrf_info
 /lib/test_vrf_lib_nodes

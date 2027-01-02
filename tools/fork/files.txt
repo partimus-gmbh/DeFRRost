@@ -413,6 +413,7 @@ tests/lib/test_routemap_set_order.c
 tests/lib/test_system_model.c
 tests/lib/test_system_rules.c
 tests/lib/test_tmp_paths.c
+tests/lib/test_vni_transport.c
 tests/lib/test_vrf_id_table.c
 tests/lib/test_vrf_info.c
 tests/lib/test_vrf_lib_nodes.c

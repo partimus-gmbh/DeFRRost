@@ -1243,8 +1243,7 @@ module frr-services {
           description
             "EVPN parameters in this domain.";
           leaf vni {
-            when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
-               + "/frr-svc:transport/frr-svc:vxlan";
+            when "deref(../../frr-svc:name)/../frr-svc:transport/frr-svc:vxlan";
             type vni;
             mandatory true;
             description
@@ -2809,8 +2808,7 @@ module frr-services {
           description
             "EVPN of the tenant in this domain.";
           leaf l3vni {
-            when "/frr-svc:services/frr-svc:domain[frr-svc:name = current()/../../frr-svc:name]"
-               + "/frr-svc:transport/frr-svc:vxlan";
+            when "deref(../../frr-svc:name)/../frr-svc:transport/frr-svc:vxlan";
             type vni;
             description
               "L3VNI of the tenant (VXLAN domains). Unset: no symmetric
