@@ -2678,6 +2678,7 @@ static void loop_sent(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_eve
 	if (kept < darr_len(loop->sent))
 		darr_setlen(loop->sent, kept);
 	for (i = 0; i < darr_len(plan->writes); i++) {
+		struct zevpn_dp_sent *there = sent_find(loop, &plan->writes[i]);
 		struct zevpn_dp_sent sent = {
 			.write = plan->writes[i],
 			.tried_for = tried_for(event->facts, plan->writes[i].ifindex),
@@ -2685,7 +2686,10 @@ static void loop_sent(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_eve
 
 		/* the plan owns them */
 		sent.write.vlans = NULL;
-		if (!sent_find(loop, &sent.write))
+		/* the last answer stands until there is a new one */
+		if (there)
+			there->write = sent.write;
+		else
 			darr_push(loop->sent, sent);
 	}
 }
@@ -2741,13 +2745,10 @@ static void loop_written(struct zevpn_dp_loop *loop, const struct zevpn_dp_loop_
 		loop_withdrawn(loop, sent);
 	} else if (sent) {
 		/* one try of the time it was decided, for all writes of a device: they are side by side */
-		if (event->write->again && event->write->ifindex != loop->counted) {
-			loop_try(loop, &sent->tried_for, event->write->ifindex, loop->ended);
-			loop->counted = event->write->ifindex;
+		if (sent->write.again && sent->write.ifindex != loop->counted) {
+			loop_try(loop, &sent->tried_for, sent->write.ifindex, loop->ended);
+			loop->counted = sent->write.ifindex;
 		}
-		sent->write = *event->write;
-		/* the sets go with the plan */
-		sent->write.vlans = NULL;
 		sent->answered = true;
 		sent->error = event->error;
 	}

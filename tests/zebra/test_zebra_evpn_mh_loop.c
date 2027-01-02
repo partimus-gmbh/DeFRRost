@@ -3292,6 +3292,8 @@ static struct mdl_req req_of(const struct sys *s, unsigned int n)
 static void write_run(struct sys *s)
 {
 	struct zevpn_dp_loop_event written = { .kind = ZEVPN_DP_LOOP_WRITTEN };
+	const struct zevpn_dp_write *of_plan;
+	struct zevpn_dp_write answer;
 	struct mdl_req req = req_of(s, s->answered);
 	struct mdl_change changed;
 	enum becomes is;
@@ -3318,7 +3320,14 @@ static void write_run(struct sys *s)
 	}
 	s->now += s->slow;
 	mdl_book_answer(&s->book, &req, s->now, s->passes);
-	written.write = &s->writes[s->answered];
+	/* the kernel's answer has what was asked, and nothing that the plan knew beside it */
+	of_plan = &s->writes[s->answered];
+	answer = (struct zevpn_dp_write){
+		.ifindex = of_plan->ifindex,
+		.op = of_plan->op,
+		.own = of_plan->own,
+	};
+	written.write = &answer;
 	written.error = s->errors[s->answered];
 	written.withdrawn = s->withdrawn;
 	s->withdrawn = false;

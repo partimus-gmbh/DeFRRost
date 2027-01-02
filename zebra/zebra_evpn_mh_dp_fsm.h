@@ -529,7 +529,7 @@ struct zevpn_dp_loop_dev {
 	struct zevpn_dp_tried_for tried_for;
 };
 
-/* A write that was sent and what came of it, only told in a verdict. */
+/* A write as the last plan that had it, and what came of it. The answer does not change it. */
 struct zevpn_dp_sent {
 	struct zevpn_dp_write write;
 	struct zevpn_dp_tried_for tried_for;
@@ -653,8 +653,9 @@ struct zevpn_dp_loop_event {
 	/* LOOKED, WRITTEN: 0 or an errno */
 	int error;
 	/*
-	 * WRITTEN: one of the plan. withdrawn: nobody was asked, so it was no try. One
-	 * that could not be queued is one, or it would be tried without a pause
+	 * WRITTEN: one of the plan, by its device, op and filter. The answer knows no more
+	 * of it. withdrawn: nobody was asked, so it was no try. One that could not be
+	 * queued is one, or it would be tried without a pause
 	 */
 	const struct zevpn_dp_write *write;
 	bool withdrawn;
