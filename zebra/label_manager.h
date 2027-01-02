@@ -17,6 +17,7 @@
 #include "frrevent.h"
 #include "lib/hook.h"
 
+#include "zebra/zebra_client_kind.h"
 #include "zebra/zserv.h"
 
 #ifdef __cplusplus
@@ -27,19 +28,18 @@ extern "C" {
 
 /*
  * Label chunk struct
- * Client daemon which the chunk belongs to can be identified by a tuple of:
- * proto (daemon protocol) + instance + zapi session_id
+ * It belongs to the session that asked for it. The daemon names that by its
+ * protocol, instance and zapi session_id when it releases the chunk, in the same
+ * connection or in a later one.
  * If the client then passes a non-empty value to keep field when it requests
  * for chunks, the chunks won't be garbage collected and the client will be
  * responsible for releasing them.
  * Otherwise, if the keep field is not set (value 0) for the chunk, it will be
- * automatically released when the client disconnects or when it reconnects
- * (in case it died unexpectedly, we can know it's the same because it will have
- * the same proto+instance+session values)
+ * automatically released when the connection ends, or when the next one of the
+ * same protocol, instance and session_id comes to the label manager before that.
  */
 struct label_manager_chunk {
-	uint8_t proto;
-	unsigned short instance;
+	struct zebra_sayer by;
 	uint32_t session_id;
 	uint8_t keep;
 	uint8_t is_dynamic; /* Tell if chunk is dynamic or static */
@@ -54,7 +54,8 @@ struct label_manager_chunk {
 
 DECLARE_HOOK(lm_client_connect, (struct zserv *client, vrf_id_t vrf_id),
 	     (client, vrf_id));
-DECLARE_HOOK(lm_client_disconnect, (struct zserv *client), (client));
+DECLARE_HOOK(lm_client_disconnect,
+	     (struct zserv *client, const struct zebra_client_end *end), (client, end));
 DECLARE_HOOK(lm_get_chunk,
 	     (struct label_manager_chunk * *lmc, struct zserv *client,
 	      uint8_t keep, uint32_t size, uint32_t base, vrf_id_t vrf_id),
@@ -75,9 +76,9 @@ void lm_get_chunk_call(struct label_manager_chunk **lmc, struct zserv *client,
 void lm_release_chunk_call(struct zserv *client, uint32_t start, uint32_t end);
 
 /* convenience function to allocate an lmc to be consumed by the above API */
-struct label_manager_chunk *
-create_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
-		   uint8_t keep, uint32_t start, uint32_t end, bool is_dynamic);
+struct label_manager_chunk *create_label_chunk(const struct zebra_sayer *by, uint32_t session_id,
+					       uint8_t keep, uint32_t start, uint32_t end,
+					       bool is_dynamic);
 void delete_label_chunk(void *val);
 
 /* register/unregister callbacks for hooks */
@@ -98,15 +99,12 @@ void label_manager_init(void);
 void lm_dynamic_block_set(uint32_t start, uint32_t end);
 void label_manager_terminate(void);
 
-struct label_manager_chunk *
-assign_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
-		   uint8_t keep, uint32_t size, uint32_t base);
+struct label_manager_chunk *assign_label_chunk(const struct zebra_sayer *by, uint32_t session_id,
+					       uint8_t keep, uint32_t size, uint32_t base);
 int release_label_chunk(uint8_t proto, unsigned short instance,
 			uint32_t session_id, uint32_t start, uint32_t end);
 bool lm_free_range(const struct list *chunks, uint32_t lo, uint32_t hi, uint32_t size,
 		   uint32_t *start);
-int lm_client_disconnect_cb(struct zserv *client);
-int release_daemon_label_chunks(struct zserv *client);
 
 #ifdef __cplusplus
 }

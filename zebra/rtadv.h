@@ -766,8 +766,13 @@ void ipv6_nd_interval_set(struct interface *ifp, uint32_t interval);
 extern void zebra_interface_radv_disable(ZAPI_HANDLER_ARGS);
 extern void zebra_interface_radv_enable(ZAPI_HANDLER_ARGS);
 
-/* A client that zebra kept state for does not come back: its RAs end. */
-extern void rtadv_client_over(struct zserv *client);
+/*
+ * A restart of the client of proto and instance is over in the VRF: the RAs end that
+ * its sessions up to that one asked for and no later one.
+ */
+extern void rtadv_restart_over(uint8_t proto, uint16_t instance, int64_t stale_up_to,
+			       vrf_id_t vrf_id);
+
 /* On how many interfaces that are there bgpd asks for RAs. */
 extern uint32_t rtadv_get_interfaces_configured_from_bgp(void);
 extern bool rtadv_compiled_in(void);

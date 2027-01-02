@@ -107,6 +107,16 @@ enum tc_qdisc_kind tc_qdisc_str2kind(const char *type)
  * any root kind, and its clsact. A qdisc of zebra's table is one of the
  * two places of one device.
  */
+void zebra_tc_init(void)
+{
+	zrouter.qdisc_hash = hash_create_size(8, zebra_tc_qdisc_hash_key,
+					      zebra_tc_qdisc_hash_equal, "TC (qdisc) Hash");
+	zrouter.class_hash = hash_create_size(8, zebra_tc_class_hash_key,
+					      zebra_tc_class_hash_equal, "TC (classes) Hash");
+	zrouter.filter_hash = hash_create_size(8, zebra_tc_filter_hash_key,
+					       zebra_tc_filter_hash_equal, "TC (filter) Hash");
+}
+
 static bool tc_qdisc_in_clsact(const struct zebra_tc_qdisc *qdisc)
 {
 	return qdisc->qdisc.kind == TC_QDISC_CLSACT || qdisc->qdisc.kind == TC_QDISC_INGRESS;
@@ -218,6 +228,29 @@ static struct zebra_tc_qdisc *tc_qdisc_release(struct zebra_tc_qdisc *qdisc,
 	return tc_qdisc_free(lookup, free_data);
 }
 
+/* A client says that it wants the qdisc, as somebody may have said before. */
+static void tc_qdisc_wanted(struct zebra_tc_qdisc *qdisc)
+{
+	const struct zebra_tc_result result = {
+		.op = DPLANE_OP_TC_QDISC_INSTALL,
+		.session = qdisc->by.number,
+		.done = true,
+		.ifindex = qdisc->qdisc.ifindex,
+	};
+
+	switch (zebra_asked_again(&qdisc->asked)) {
+	case ZEBRA_ASK:
+		zebra_asked_by(&qdisc->asked, zebra_router_get_next_sequence());
+		(void)dplane_tc_qdisc_install(qdisc);
+		break;
+	case ZEBRA_ASK_WAITS:
+		break;
+	case ZEBRA_ASK_INSTALLED:
+		zsend_tc_notify_owner(&result);
+		break;
+	}
+}
+
 void zebra_tc_qdisc_install(struct zebra_tc_qdisc *qdisc)
 {
 	if (IS_ZEBRA_DEBUG_TC)
@@ -237,13 +270,16 @@ void zebra_tc_qdisc_install(struct zebra_tc_qdisc *qdisc)
 			(void)dplane_tc_qdisc_uninstall(old);
 			new = hash_get(zrouter.qdisc_hash, qdisc,
 				       tc_qdisc_alloc_intern);
-			(void)dplane_tc_qdisc_install(new);
+			tc_qdisc_wanted(new);
 			zebra_tc_qdisc_free(old);
+		} else {
+			found->by = qdisc->by;
+			tc_qdisc_wanted(found);
 		}
 	} else {
 		new = hash_get(zrouter.qdisc_hash, qdisc,
 			       tc_qdisc_alloc_intern);
-		(void)dplane_tc_qdisc_install(new);
+		tc_qdisc_wanted(new);
 	}
 }
 
@@ -346,6 +382,7 @@ void zebra_tc_class_add(struct zebra_tc_class *class)
 
 	struct zebra_tc_class *found;
 	struct zebra_tc_class *new;
+	struct zebra_asked asked;
 
 	/*
 	 * We find the class in the hash by (ifindex, handle) directly, and by
@@ -356,6 +393,11 @@ void zebra_tc_class_add(struct zebra_tc_class *class)
 	 */
 	found = hash_lookup(zrouter.class_hash, class);
 	new = hash_get(zrouter.class_hash, class, tc_class_alloc_intern);
+	/* who asks for it again has it, as it is asked for now */
+	asked = new->asked;
+	*new = *class;
+	new->asked = asked;
+	zebra_asked_by(&new->asked, zebra_router_get_next_sequence());
 
 	if (found)
 		(void)dplane_tc_class_update(new);
@@ -482,9 +524,14 @@ void zebra_tc_filter_add(struct zebra_tc_filter *filter)
 
 	struct zebra_tc_filter *found;
 	struct zebra_tc_filter *new;
+	struct zebra_asked asked;
 
 	found = hash_lookup(zrouter.filter_hash, filter);
 	new = hash_get(zrouter.filter_hash, filter, tc_filter_alloc_intern);
+	asked = new->asked;
+	*new = *filter;
+	new->asked = asked;
+	zebra_asked_by(&new->asked, zebra_router_get_next_sequence());
 
 	if (found)
 		(void)dplane_tc_filter_update(new);
@@ -621,35 +668,52 @@ void zebra_tc_filter_handle_notify(struct zebra_dplane_ctx *ctx)
 }
 
 /*
- * A ZAPI client's add the kernel refused left nothing in the kernel:
- * its entry leaves the client's table, so that the table holds what is
- * installed.
+ * The answer to a request of a ZAPI client to have an object. The last one is for who
+ * wants the object now, and what the kernel does not have leaves the client's table with
+ * it, so that the table holds what is installed. Any other is for who asked.
  */
-static void tc_result_release(const struct zebra_tc_result *result)
+static void tc_result_settle(struct zebra_tc_result *result, uint64_t request)
 {
 	switch (result->op) {
 	case DPLANE_OP_TC_QDISC_INSTALL: {
-		struct zebra_tc_qdisc qdisc = {
+		const struct zebra_tc_qdisc key = {
 			.qdisc.ifindex = result->ifindex,
 			.qdisc.kind = result->qdisc_kind,
 		};
+		struct zebra_tc_qdisc *qdisc = hash_lookup(zrouter.qdisc_hash, &key);
 
-		tc_qdisc_release(&qdisc, true);
+		if (!qdisc || !zebra_asked_answered(&qdisc->asked, request, result->done))
+			return;
+		result->session = qdisc->by.number;
+		if (!qdisc->asked.installed)
+			tc_qdisc_free(qdisc, true);
 		break;
 	}
-	case DPLANE_OP_TC_CLASS_ADD: {
-		struct zebra_tc_class class = {
+	case DPLANE_OP_TC_CLASS_ADD:
+	case DPLANE_OP_TC_CLASS_UPDATE: {
+		const struct zebra_tc_class key = {
 			.class.ifindex = result->ifindex,
 			.class.handle = result->class_handle,
 		};
+		struct zebra_tc_class *class = hash_lookup(zrouter.class_hash, &key);
 
-		tc_class_release(&class, true);
+		if (!class || !zebra_asked_answered(&class->asked, request, result->done))
+			return;
+		result->session = class->by.number;
+		if (!class->asked.installed)
+			tc_class_free(class, true);
 		break;
 	}
-	case DPLANE_OP_TC_FILTER_ADD: {
-		struct zebra_tc_filter filter = { .filter = *result->filter };
+	case DPLANE_OP_TC_FILTER_ADD:
+	case DPLANE_OP_TC_FILTER_UPDATE: {
+		const struct zebra_tc_filter key = { .filter = *result->filter };
+		struct zebra_tc_filter *filter = hash_lookup(zrouter.filter_hash, &key);
 
-		tc_filter_release(&filter, true);
+		if (!filter || !zebra_asked_answered(&filter->asked, request, result->done))
+			return;
+		result->session = filter->by.number;
+		if (!filter->asked.installed)
+			tc_filter_free(filter, true);
 		break;
 	}
 	default:
@@ -662,7 +726,7 @@ void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx)
 	struct tc_filter filter;
 	struct zebra_tc_result result = {
 		.op = dplane_ctx_get_op(ctx),
-		.sock = dplane_ctx_tc_get_sock(ctx),
+		.session = dplane_ctx_tc_get_session(ctx),
 		.req_id = dplane_ctx_get_req_id(ctx),
 		.done = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS,
 		.ifindex = dplane_ctx_get_ifindex(ctx),
@@ -692,17 +756,88 @@ void zebra_tc_dplane_result(struct zebra_dplane_ctx *ctx)
 	}
 
 	if (IS_ZEBRA_DEBUG_TC)
-		zlog_debug("%s: tc result: %s ifindex %d sock %d: %s", __func__,
-			   dplane_op2str(result.op), result.ifindex, result.sock,
+		zlog_debug("%s: tc result: %s ifindex %d session %u: %s", __func__,
+			   dplane_op2str(result.op), result.ifindex, result.session,
 			   result.done ? "done" : safe_strerror(result.error));
 
-	if (result.sock != ZEBRA_TC_OWNER_ZEBRA) {
-		if (!result.done)
-			tc_result_release(&result);
+	if (result.session) {
+		tc_result_settle(&result, dplane_ctx_get_seq(ctx));
 		zsend_tc_notify_owner(&result);
 	}
 
 	hook_call(zebra_tc_result, &result);
+}
+
+/* the end of a session, for one kind, and how many of it went */
+struct zebra_tc_end {
+	const struct zebra_client_end *end;
+	unsigned long n;
+};
+
+static void zebra_tc_filter_end(struct hash_bucket *b, void *data)
+{
+	struct zebra_tc_filter *filter = b->data;
+	struct zebra_tc_end *end = data;
+
+	if (!zebra_client_end_takes(end->end, &filter->by))
+		return;
+	(void)dplane_tc_filter_delete(filter);
+	tc_filter_free(filter, true);
+	end->n++;
+}
+
+static void zebra_tc_class_end(struct hash_bucket *b, void *data)
+{
+	struct zebra_tc_class *class = b->data;
+	struct zebra_tc_end *end = data;
+
+	if (!zebra_client_end_takes(end->end, &class->by))
+		return;
+	(void)dplane_tc_class_delete(class);
+	tc_class_free(class, true);
+	end->n++;
+}
+
+/*
+ * A qdisc for the ingress filters stays in the kernel: zebra has filters of its own
+ * there, and the operator can have some, which would all go with it.
+ */
+static void zebra_tc_qdisc_end(struct hash_bucket *b, void *data)
+{
+	struct zebra_tc_qdisc *qdisc = b->data;
+	struct zebra_tc_end *end = data;
+
+	if (!zebra_client_end_takes(end->end, &qdisc->by))
+		return;
+	if (!tc_qdisc_in_clsact(qdisc))
+		(void)dplane_tc_qdisc_uninstall(qdisc);
+	tc_qdisc_free(qdisc, true);
+	end->n++;
+}
+
+static unsigned long zebra_tc_end(struct hash *of_kind,
+				  void (*one)(struct hash_bucket *b, void *data),
+				  const struct zebra_client_end *end)
+{
+	struct zebra_tc_end tc_end = { .end = end };
+
+	hash_iterate(of_kind, one, &tc_end);
+	return tc_end.n;
+}
+
+unsigned long zebra_client_end_tc_filters(struct zserv *client, const struct zebra_client_end *end)
+{
+	return zebra_tc_end(zrouter.filter_hash, zebra_tc_filter_end, end);
+}
+
+unsigned long zebra_client_end_tc_classes(struct zserv *client, const struct zebra_client_end *end)
+{
+	return zebra_tc_end(zrouter.class_hash, zebra_tc_class_end, end);
+}
+
+unsigned long zebra_client_end_tc_qdiscs(struct zserv *client, const struct zebra_client_end *end)
+{
+	return zebra_tc_end(zrouter.qdisc_hash, zebra_tc_qdisc_end, end);
 }
 
 bool zebra_tc_filters_known(void)

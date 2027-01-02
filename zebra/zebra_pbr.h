@@ -16,6 +16,8 @@
 #include "rt.h"
 #include "pbr.h"
 
+#include "zebra/zebra_client_kind.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -43,7 +45,8 @@ struct zebra_pbr_action {
 };
 
 struct zebra_pbr_rule {
-	int sock;
+	/* who asked for it last, and is answered. Its daemon is a part of what the rule is */
+	struct zebra_sayer by;
 
 	struct pbr_rule rule;
 
@@ -82,11 +85,9 @@ struct zebra_pbr_ipset_info {
 };
 
 struct zebra_pbr_ipset {
-	/*
-	 * Originating zclient sock fd, so we can know who to send
-	 * back to.
-	 */
-	int sock;
+	/* who asked for it last, and is answered */
+	struct zebra_sayer by;
+	struct zebra_asked asked;
 
 	vrf_id_t vrf_id;
 
@@ -109,11 +110,9 @@ struct zebra_pbr_ipset {
  * This is a filter mapped on ipset entries
  */
 struct zebra_pbr_ipset_entry {
-	/*
-	 * Originating zclient sock fd, so we can know who to send
-	 * back to.
-	 */
-	int sock;
+	/* who asked for it last, and is answered */
+	struct zebra_sayer by;
+	struct zebra_asked asked;
 
 	uint32_t unique;
 
@@ -140,11 +139,9 @@ struct zebra_pbr_ipset_entry {
  * This is a filter mapped on ipset entries
  */
 struct zebra_pbr_iptable {
-	/*
-	 * Originating zclient sock fd, so we can know who to send
-	 * back to.
-	 */
-	int sock;
+	/* who asked for it last, and is answered */
+	struct zebra_sayer by;
+	struct zebra_asked asked;
 
 	vrf_id_t vrf_id;
 
@@ -177,9 +174,6 @@ struct zebra_pbr_iptable {
 
 	struct list *interface_name_list;
 
-#define IPTABLE_INSTALL_QUEUED 1 << 1
-#define IPTABLE_UNINSTALL_QUEUED 1 << 2
-	uint8_t internal_flags;
 	char ipset_name[ZEBRA_IPSET_NAME_SIZE];
 };
 
@@ -235,6 +229,9 @@ extern void kernel_pbr_ipset_entry_add_del_status(
  */
 extern int kernel_pbr_rule_del(struct zebra_pbr_rule *rule);
 
+/* the tables of rules, sets and iptable rules. zebra_router_terminate() frees them. */
+extern void zebra_pbr_init(void);
+
 extern void zebra_pbr_rules_free(void *arg);
 extern uint32_t zebra_pbr_rules_hash_key(const void *arg);
 extern bool zebra_pbr_rules_hash_equal(const void *arg1, const void *arg2);
@@ -259,7 +256,6 @@ extern bool zebra_pbr_iptable_hash_equal(const void *arg1, const void *arg2);
 
 extern void zebra_pbr_expand_action_update(bool enable);
 extern bool zebra_pbr_expand_action_enabled(void);
-extern void zebra_pbr_init(void);
 extern void zebra_pbr_show_ipset_list(struct vty *vty, char *ipsetname);
 extern void zebra_pbr_show_iptable(struct vty *vty, char *iptable);
 extern void zebra_pbr_iptable_update_interfacelist(struct stream *s,

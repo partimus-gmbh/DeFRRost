@@ -17,7 +17,6 @@
 extern struct label_manager lbl_mgr;
 
 /* what the label manager needs of zebra, and nothing of it is used here */
-DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
 unsigned long zebra_debug_packet;
 
 struct zserv *zserv_find_client_session(uint8_t proto, unsigned short instance, uint32_t session_id)
@@ -40,6 +39,7 @@ int zsend_assign_label_chunk_response(struct zserv *client, vrf_id_t vrf_id,
 /* the client of every chunk */
 #define PROTO	 10
 #define INSTANCE 1
+static const struct zebra_sayer by = { .number = 1, .proto = PROTO, .instance = INSTANCE };
 
 static int failed;
 
@@ -100,7 +100,7 @@ static bool specific(uint32_t base, uint32_t size)
 {
 	struct label_manager_chunk *lmc;
 
-	lmc = assign_label_chunk(PROTO, INSTANCE, 0, 1, size, base);
+	lmc = assign_label_chunk(&by, 0, 1, size, base);
 	after_step();
 	return lmc && lmc->start == base && lmc->end == base + size - 1;
 }
@@ -113,7 +113,7 @@ static bool dynamic_chunk(uint32_t size, uint32_t start)
 {
 	struct label_manager_chunk *lmc;
 
-	lmc = assign_label_chunk(PROTO, INSTANCE, 0, 1, size, MPLS_LABEL_BASE_ANY);
+	lmc = assign_label_chunk(&by, 0, 1, size, MPLS_LABEL_BASE_ANY);
 	after_step();
 	if (!start) {
 		if (lmc)
@@ -198,8 +198,7 @@ static bool free_range_every_layout(void)
 		for (i = 0; i < SPACE; i++, c /= 3) {
 			layout[i] = c % 3;
 			if (layout[i] == 1) {
-				lmc = create_label_chunk(PROTO, INSTANCE, 0, 1, FIRST + i,
-							 FIRST + i, true);
+				lmc = create_label_chunk(&by, 0, 1, FIRST + i, FIRST + i, true);
 				listnode_add(chunks, lmc);
 			} else if (layout[i] == 2) {
 				if (!i || !layout[i - 1]) {
@@ -328,6 +327,5 @@ int main(int argc, char **argv)
 	      free_range_every_layout());
 
 	label_manager_terminate();
-	hook_call(zserv_client_close, NULL);
 	return failed;
 }

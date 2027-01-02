@@ -466,7 +466,6 @@ static void answer(const struct request *r)
 		struct tc_filter f = { .ifindex = r->ifindex, .handle = r->handle };
 		struct zebra_tc_result res = {
 			.op = r->op,
-			.sock = ZEBRA_TC_OWNER_ZEBRA,
 			.req_id = r->id,
 			.done = true,
 			.ifindex = r->ifindex,

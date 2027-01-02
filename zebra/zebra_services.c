@@ -709,7 +709,6 @@ static void zsvc_vpls_free(struct zsvc_vpls *vpls)
 
 
 static int zsvc_bgp_client_change(struct zserv *client);
-static int zsvc_vrrp_client_close(struct zserv *client);
 static int zsvc_vrrp_word(const struct zvown_word *w);
 static int zsvc_tc_filter_event(const struct zebra_tc_filter_event *ev);
 static int zsvc_tc_ingress_deleted(ifindex_t ifindex);
@@ -725,7 +724,6 @@ void zebra_services_init(void)
 	hook_register(zebra_tc_result, zsvc_tc_result);
 	hook_register(zebra_tc_reads_done, zsvc_tc_reads_done);
 	hook_register(zebra_tc_read_ended, zsvc_tc_reads_done);
-	hook_register(zserv_client_close, zsvc_vrrp_client_close);
 	hook_register(zserv_client_hello, zsvc_bgp_client_change);
 	hook_register(zserv_client_close, zsvc_bgp_client_change);
 	hook_register(nb_transaction_applied, zsvc_transaction_applied);
@@ -754,7 +752,6 @@ void zebra_services_terminate(void)
 	hook_unregister(zebra_tc_filter_event, zsvc_tc_filter_event);
 	hook_unregister(zebra_tc_ingress_deleted, zsvc_tc_ingress_deleted);
 	hook_unregister(zebra_tc_result, zsvc_tc_result);
-	hook_unregister(zserv_client_close, zsvc_vrrp_client_close);
 	hook_unregister(zserv_client_hello, zsvc_bgp_client_change);
 	hook_unregister(zserv_client_close, zsvc_bgp_client_change);
 	hook_unregister(nb_transaction_applied, zsvc_transaction_applied);
@@ -1996,7 +1993,7 @@ static int zsvc_bgp_client_change(struct zserv *client)
 }
 
 /* vrrpd went, in its session or before: what it ran is closed, and every set stands by */
-static int zsvc_vrrp_client_close(struct zserv *client)
+unsigned long zebra_client_end_vrrp_sets(struct zserv *client, const struct zebra_client_end *end)
 {
 	if (client != zsvc_vrrp_client && client != zsvc_vrrp_early)
 		return 0;
@@ -4116,7 +4113,6 @@ static void zsvc_tc_filter_init(struct zebra_tc_filter *f, ifindex_t svi, uint32
 				struct zreq_track *track)
 {
 	memset(f, 0, sizeof(*f));
-	f->sock = ZEBRA_TC_OWNER_ZEBRA;
 	f->req_id = req_id;
 	f->track = track;
 	f->filter.ifindex = svi;
@@ -4141,7 +4137,6 @@ void zsvc_tc_filter_in(ifindex_t svi, uint32_t handle, const struct ethaddr *mac
 		       struct zreq_track *track)
 {
 	struct zebra_tc_qdisc q = {
-		.sock = ZEBRA_TC_OWNER_ZEBRA,
 		.qdisc = { .ifindex = svi, .kind = TC_QDISC_CLSACT },
 	};
 	struct zebra_tc_filter f;
@@ -5265,8 +5260,7 @@ static int zsvc_tc_result(const struct zebra_tc_result *r)
 	struct zsvc_kobj *o;
 	int error;
 
-	if (r->sock != ZEBRA_TC_OWNER_ZEBRA ||
-	    (r->op != DPLANE_OP_TC_FILTER_ADD && r->op != DPLANE_OP_TC_FILTER_DELETE))
+	if (r->session || (r->op != DPLANE_OP_TC_FILTER_ADD && r->op != DPLANE_OP_TC_FILTER_DELETE))
 		return 0;
 	o = zsvc_kobj_answered(&(struct zsvc_kobj){ .ifindex = r->ifindex,
 						    .handle = r->filter->handle },

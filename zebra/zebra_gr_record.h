@@ -20,6 +20,9 @@ enum zebra_gr_family {
 	ZEBRA_GR_NFAMILIES,
 };
 
+/* in a sweep: what belongs to no single family and is over with the restart as a whole */
+#define ZEBRA_GR_WHOLE ZEBRA_GR_NFAMILIES
+
 /*
  * The record of a client with graceful restart in one VRF. It guards what the
  * client's ended sessions said there: IPv4 and IPv6 routes, and in the record
@@ -65,7 +68,7 @@ enum zebra_gr_event {
 
 /* what zebra has to do, in the order of the fields */
 struct zebra_gr_todo {
-	/* a bit for each family to sweep, behind all that waits in the queue */
+	/* a bit for each family to sweep, and for the whole, behind all that waits in the queue */
 	uint8_t sweep;
 	/* all of the stale time from now on */
 	bool timer_starts;

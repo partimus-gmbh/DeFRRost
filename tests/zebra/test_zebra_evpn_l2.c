@@ -74,6 +74,8 @@
 #include "zebra/zebra_vxlan_if.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn_vxlan.h"
+#include "zebra/zebra_pbr.h"
+#include "zebra/zebra_tc.h"
 #include "zebra/zserv.h"
 
 #include "tests/zebra/test_evpn_fdb_answer.h"
@@ -6140,11 +6142,12 @@ int main(int argc, char **argv)
 	dplane_ctx_q_init(&asked);
 	zrouter.ra_wheel = wheel_init(zrouter.master, 1000, 1, ra_key, ra_run, NULL);
 	zebra_rib_init();
+	zebra_pbr_init();
+	zebra_tc_init();
 	/* the connected routes of a VRF that comes */
 	zrouter.nhgs = hash_create_size(8, zebra_nhg_hash_key, zebra_nhg_hash_equal, "groups");
 	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
 					   "groups by id");
-	zebra_evpn_init();
 	zebra_vxlan_init();
 	zebra_vty_init();
 	zebra_neigh_init();

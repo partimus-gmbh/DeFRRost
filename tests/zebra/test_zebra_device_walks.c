@@ -36,6 +36,7 @@
 #include "zebra/zebra_evpn_mh_dp.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_neigh.h"
+#include "zebra/zebra_pbr.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_tc.h"
 #include "zebra/zebra_vrf.h"
@@ -747,7 +748,8 @@ int main(int argc, char **argv)
 	zrouter.nhgs_id = hash_create_size(8, zebra_nhg_id_key, zebra_nhg_hash_id_equal,
 					   "groups by id");
 	zebra_rib_init();
-	zebra_evpn_init();
+	zebra_pbr_init();
+	zebra_tc_init();
 	zebra_evpn_mh_dp_init();
 	zebra_vxlan_init();
 	zebra_neigh_init();

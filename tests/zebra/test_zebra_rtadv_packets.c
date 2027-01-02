@@ -390,7 +390,6 @@ int main(int argc, char **argv)
 	zebra_if_init();
 	zebra_dplane_init(no_results);
 	zebra_rib_init();
-	zebra_evpn_init();
 	zebra_vxlan_init();
 	zvrf = zebra_vrf_alloc(vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME));
 	zvrf->rtadv.sock = SOCK;

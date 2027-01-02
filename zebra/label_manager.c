@@ -44,7 +44,8 @@ DEFINE_MTYPE_STATIC(LBL_MGR, LM_CHUNK, "Label Manager Chunk");
 
 DEFINE_HOOK(lm_client_connect, (struct zserv *client, vrf_id_t vrf_id),
 	    (client, vrf_id));
-DEFINE_HOOK(lm_client_disconnect, (struct zserv *client), (client));
+DEFINE_HOOK(lm_client_disconnect,
+	    (struct zserv *client, const struct zebra_client_end *end), (client, end));
 DEFINE_HOOK(lm_get_chunk,
 	     (struct label_manager_chunk * *lmc, struct zserv *client,
 	      uint8_t keep, uint32_t size, uint32_t base, vrf_id_t vrf_id),
@@ -75,7 +76,7 @@ void lm_release_chunk_call(struct zserv *client, uint32_t start, uint32_t end)
 
 /* forward declarations of the static functions to be used for some hooks */
 static int label_manager_connect(struct zserv *client, vrf_id_t vrf_id);
-static int label_manager_disconnect(struct zserv *client);
+static int label_manager_disconnect(struct zserv *client, const struct zebra_client_end *end);
 static int label_manager_get_chunk(struct label_manager_chunk **lmc,
 				   struct zserv *client, uint8_t keep,
 				   uint32_t size, uint32_t base,
@@ -87,50 +88,36 @@ void delete_label_chunk(void *val)
 	XFREE(MTYPE_LM_CHUNK, val);
 }
 
-/**
- * Release label chunks from a client.
- *
- * Called on client disconnection or reconnection. It only releases chunks
- * with empty keep value.
- *
- * @param proto Daemon protocol of client, to identify the owner
- * @param instance Instance, to identify the owner
- * @return Number of chunks released
+/*
+ * Release the chunks that the end takes, of the session id alone or NULL for
+ * every one, but for those with a keep value. Returns how many.
  */
-int release_daemon_label_chunks(struct zserv *client)
+static int label_manager_end(const struct zebra_client_end *end, const uint32_t *session_id)
 {
 	struct listnode *node, *nnode;
 	struct label_manager_chunk *lmc;
 	int count = 0;
-	int ret;
-
-	if (IS_ZEBRA_DEBUG_PACKET)
-		zlog_debug("%s: Releasing chunks for client proto %s, instance %d, session %u",
-			   __func__, zebra_route_string(client->proto),
-			   client->instance, client->session_id);
 
 	for (ALL_LIST_ELEMENTS(lbl_mgr.lc_list, node, nnode, lmc)) {
-		if (lmc->proto == client->proto &&
-		    lmc->instance == client->instance &&
-		    lmc->session_id == client->session_id && lmc->keep == 0) {
-			ret = release_label_chunk(lmc->proto, lmc->instance,
-						  lmc->session_id,
-						  lmc->start, lmc->end);
-			if (ret == 0)
-				count++;
-		}
+		if (lmc->keep || !zebra_client_end_takes(end, &lmc->by) ||
+		    (session_id && lmc->session_id != *session_id))
+			continue;
+		list_delete_node(lbl_mgr.lc_list, node);
+		delete_label_chunk(lmc);
+		count++;
 	}
 
 	if (IS_ZEBRA_DEBUG_PACKET)
-		zlog_debug("%s: Released %d label chunks", __func__, count);
+		zlog_debug("%s: Released %d label chunks of client proto %s, instance %d",
+			   __func__, count, zebra_route_string(end->proto), end->instance);
 
 	return count;
 }
 
-int lm_client_disconnect_cb(struct zserv *client)
+unsigned long zebra_client_end_label_ranges(struct zserv *client,
+					    const struct zebra_client_end *end)
 {
-	hook_call(lm_client_disconnect, client);
-	return 0;
+	return hook_call(lm_client_disconnect, client, end);
 }
 
 void lm_hooks_register(void)
@@ -152,8 +139,8 @@ static json_object *lmc_json(struct label_manager_chunk *lmc)
 {
 	json_object *json = json_object_new_object();
 
-	json_object_string_add(json, "protocol", zebra_route_string(lmc->proto));
-	json_object_int_add(json, "instance", lmc->instance);
+	json_object_string_add(json, "protocol", zebra_route_string(lmc->by.proto));
+	json_object_int_add(json, "instance", lmc->by.instance);
 	json_object_int_add(json, "sessionId", lmc->session_id);
 	json_object_int_add(json, "start", lmc->start);
 	json_object_int_add(json, "end", lmc->end);
@@ -190,8 +177,8 @@ DEFPY(show_label_table, show_label_table_cmd, "show debugging label-table [json$
 			json_object_array_add(json_array, lmc_json(lmc));
 			continue;
 		}
-		vty_out(vty, "Proto %s: [%u/%u]\n",
-			zebra_route_string(lmc->proto), lmc->start, lmc->end);
+		vty_out(vty, "Proto %s: [%u/%u]\n", zebra_route_string(lmc->by.proto), lmc->start,
+			lmc->end);
 	}
 	if (uj) {
 		json_object_object_add(json_global, "chunks", json_array);
@@ -218,14 +205,16 @@ void lm_dynamic_block_set(uint32_t start, uint32_t end)
 		return;
 
 	for (ALL_LIST_ELEMENTS_RO(lbl_mgr.lc_list, node, lmc)) {
-		if (lmc->proto == NO_PROTO)
+		if (lmc->by.proto == NO_PROTO)
 			continue;
 		if (!lmc->is_dynamic && lmc->start >= start && lmc->end <= end)
 			zlog_warn("label chunk [%u-%u] of %s is inside the dynamic label block [%u-%u]",
-				  lmc->start, lmc->end, zebra_route_string(lmc->proto), start, end);
+				  lmc->start, lmc->end, zebra_route_string(lmc->by.proto), start,
+				  end);
 		else if (lmc->is_dynamic && (lmc->end > end || lmc->start < start))
 			zlog_warn("dynamic label chunk [%u-%u] of %s is outside the dynamic label block [%u-%u] until the client releases it",
-				  lmc->start, lmc->end, zebra_route_string(lmc->proto), start, end);
+				  lmc->start, lmc->end, zebra_route_string(lmc->by.proto), start,
+				  end);
 	}
 }
 
@@ -238,7 +227,6 @@ void label_manager_init(void)
 	lbl_mgr.lc_list->del = delete_label_chunk;
 	lbl_mgr.dynamic_block_start = MPLS_LABEL_UNRESERVED_MIN;
 	lbl_mgr.dynamic_block_end = MPLS_LABEL_MAX;
-	hook_register(zserv_client_close, lm_client_disconnect_cb);
 
 	/* register default hooks for the label manager actions */
 	lm_hooks_register();
@@ -255,9 +243,9 @@ void label_manager_terminate(void)
 }
 
 /* alloc and fill a label chunk */
-struct label_manager_chunk *
-create_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
-		   uint8_t keep, uint32_t start, uint32_t end, bool is_dynamic)
+struct label_manager_chunk *create_label_chunk(const struct zebra_sayer *by, uint32_t session_id,
+					       uint8_t keep, uint32_t start, uint32_t end,
+					       bool is_dynamic)
 {
 	/* alloc chunk, fill it and return it */
 	struct label_manager_chunk *lmc =
@@ -265,8 +253,7 @@ create_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
 
 	lmc->start = start;
 	lmc->end = end;
-	lmc->proto = proto;
-	lmc->instance = instance;
+	lmc->by = *by;
 	lmc->session_id = session_id;
 	lmc->keep = keep;
 	lmc->is_dynamic = is_dynamic;
@@ -328,10 +315,9 @@ static void lm_chunk_insert(struct label_manager_chunk *lmc)
  * a client (a released chunk goes from the list): the chunk is given when
  * none of them intersects it.
  */
-static struct label_manager_chunk *
-assign_specific_label_chunk(uint8_t proto, unsigned short instance,
-			    uint32_t session_id, uint8_t keep, uint32_t size,
-			    uint32_t base)
+static struct label_manager_chunk *assign_specific_label_chunk(const struct zebra_sayer *by,
+							       uint32_t session_id, uint8_t keep,
+							       uint32_t size, uint32_t base)
 {
 	struct label_manager_chunk *lmc;
 	uint32_t start;
@@ -351,14 +337,14 @@ assign_specific_label_chunk(uint8_t proto, unsigned short instance,
 	    base >= lbl_mgr.dynamic_block_start &&
 	    end <= lbl_mgr.dynamic_block_end) {
 		zlog_warn("Invalid LM request arguments: base: %u, size: %u for %s in conflict with the dynamic label block",
-			  base, size, zebra_route_string(proto));
+			  base, size, zebra_route_string(by->proto));
 		return NULL;
 	}
 
 	if (!lm_free_range(lbl_mgr.lc_list, base, end, size, &start))
 		return NULL;
 
-	lmc = create_label_chunk(proto, instance, session_id, keep, base, end, false);
+	lmc = create_label_chunk(by, session_id, keep, base, end, false);
 	lm_chunk_insert(lmc);
 	return lmc;
 }
@@ -368,16 +354,15 @@ assign_specific_label_chunk(uint8_t proto, unsigned short instance,
  *
  * A dynamic chunk is the first free range of the dynamic block.
  *
- * @param proto Daemon protocol of client, to identify the owner
- * @param instance Instance, to identify the owner
+ * @param by The session that asks
+ * @param session_id Its zclient session ID
  * @param keep If set, avoid garbage collection
  * @param size Size of the label chunk
  * @param base Desired starting label of the chunk; if MPLS_LABEL_BASE_ANY it does not apply
  * @return Pointer to the assigned label chunk, or NULL if the request could not be satisfied
  */
-struct label_manager_chunk *
-assign_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
-		   uint8_t keep, uint32_t size, uint32_t base)
+struct label_manager_chunk *assign_label_chunk(const struct zebra_sayer *by, uint32_t session_id,
+					       uint8_t keep, uint32_t size, uint32_t base)
 {
 	struct label_manager_chunk *lmc;
 	uint32_t start;
@@ -387,8 +372,7 @@ assign_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
 	 * - segment routing label requests
 	 */
 	if (base != MPLS_LABEL_BASE_ANY)
-		return assign_specific_label_chunk(proto, instance, session_id,
-						   keep, size, base);
+		return assign_specific_label_chunk(by, session_id, keep, size, base);
 
 	/* appease scan-build, who gets confused by the use of macros */
 	assert(lbl_mgr.lc_list);
@@ -400,16 +384,13 @@ assign_label_chunk(uint8_t proto, unsigned short instance, uint32_t session_id,
 		return NULL;
 	}
 
-	lmc = create_label_chunk(proto, instance, session_id, keep, start, start + size - 1, true);
+	lmc = create_label_chunk(by, session_id, keep, start, start + size - 1, true);
 	lm_chunk_insert(lmc);
 	return lmc;
 }
 
 /**
- * Release label chunks from a client.
- *
- * Called on client disconnection or reconnection. It only releases chunks
- * with empty keep value.
+ * Release a label chunk of a client.
  *
  * @param client Client zapi session
  * @param start First label of the chunk
@@ -449,7 +430,7 @@ int release_label_chunk(uint8_t proto, unsigned short instance,
 			continue;
 		if (lmc->end != end)
 			continue;
-		if (lmc->proto != proto || lmc->instance != instance ||
+		if (lmc->by.proto != proto || lmc->by.instance != instance ||
 		    lmc->session_id != session_id) {
 			flog_err(EC_ZEBRA_LM_DAEMON_MISMATCH,
 				 "%s: Daemon mismatch!!", __func__);
@@ -474,24 +455,32 @@ int release_label_chunk(uint8_t proto, unsigned short instance,
 static int label_manager_connect(struct zserv *client, vrf_id_t vrf_id)
 {
 	/*
-	 * Release previous labels of same protocol and instance.
-	 * This is done in case it restarted from an unexpected shutdown.
+	 * Release what this session and the ones before it with its protocol,
+	 * instance and session id have: it can be here before zebra saw the
+	 * end of the last one, and asks for the same labels.
 	 */
-	release_daemon_label_chunks(client);
+	const struct zebra_client_end end = {
+		.proto = client->proto,
+		.instance = client->instance,
+		.said.last = zserv_client_number(client),
+		.kind = ZEBRA_KIND_label_ranges,
+	};
+
+	label_manager_end(&end, &client->session_id);
 	return zsend_label_manager_connect_response(client, vrf_id, 0);
 }
-static int label_manager_disconnect(struct zserv *client)
+static int label_manager_disconnect(struct zserv *client, const struct zebra_client_end *end)
 {
-	release_daemon_label_chunks(client);
-	return 0;
+	return label_manager_end(end, NULL);
 }
 static int label_manager_get_chunk(struct label_manager_chunk **lmc,
 				   struct zserv *client, uint8_t keep,
 				   uint32_t size, uint32_t base,
 				   vrf_id_t vrf_id)
 {
-	*lmc = assign_label_chunk(client->proto, client->instance,
-				  client->session_id, keep, size, base);
+	const struct zebra_sayer by = zserv_sayer(client, label_ranges);
+
+	*lmc = assign_label_chunk(&by, client->session_id, keep, size, base);
 	/* Respond to a get_chunk request */
 	if (!*lmc) {
 		if (base == MPLS_LABEL_BASE_ANY)

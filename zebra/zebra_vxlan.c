@@ -5719,7 +5719,7 @@ static int zebra_evpn_bgp_cfg_clean_up(struct zserv *client)
 	return 0;
 }
 
-static int zebra_evpn_cfg_clean_up(struct zserv *client)
+unsigned long zebra_client_end_evpn_state(struct zserv *client, const struct zebra_client_end *end)
 {
 	if (client->proto == ZEBRA_ROUTE_BGP) {
 		bool kept = zebra_gr_keeps_evpn_state(client);
@@ -5794,12 +5794,6 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 	}
 
 	return 0;
-}
-
-/* Cleanup BGP EVPN configuration upon client disconnect */
-extern void zebra_evpn_init(void)
-{
-	hook_register(zserv_client_close, zebra_evpn_cfg_clean_up);
 }
 
 /*

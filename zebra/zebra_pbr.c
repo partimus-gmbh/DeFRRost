@@ -184,7 +184,7 @@ uint32_t zebra_pbr_rules_hash_key(const void *arg)
 			   rule->rule.filter.dst_port,
 			   prefix_hash_key(&rule->rule.filter.dst_ip), key);
 
-	key = jhash_2words(rule->rule.unique, rule->sock, key);
+	key = jhash_3words(rule->rule.unique, rule->by.proto, rule->by.instance, key);
 
 	return key;
 }
@@ -202,7 +202,8 @@ bool zebra_pbr_rules_hash_equal(const void *arg1, const void *arg2)
 	if (r1->rule.priority != r2->rule.priority)
 		return false;
 
-	if (r1->sock != r2->sock)
+	/* each daemon has its own numbers of rules, in whatever life of it */
+	if (r1->by.proto != r2->by.proto || r1->by.instance != r2->by.instance)
 		return false;
 
 	if (r1->rule.unique != r2->rule.unique)
@@ -240,7 +241,8 @@ bool zebra_pbr_rules_hash_equal(const void *arg1, const void *arg2)
 
 struct pbr_rule_unique_lookup {
 	struct zebra_pbr_rule *rule;
-	int sock;
+	/* what the daemon says, the rule may be from an earlier session of it */
+	const struct zebra_sayer *by;
 	uint32_t unique;
 	char ifname[IFNAMSIZ + 1];
 	vrf_id_t vrf_id;
@@ -251,9 +253,8 @@ static int pbr_rule_lookup_unique_walker(struct hash_bucket *b, void *data)
 	struct pbr_rule_unique_lookup *pul = data;
 	struct zebra_pbr_rule *rule = b->data;
 
-	if (pul->sock == rule->sock && pul->unique == rule->rule.unique &&
-	    strmatch(pul->ifname, rule->rule.ifname) &&
-	    pul->vrf_id == rule->vrf_id) {
+	if (zebra_sayer_same_daemon(pul->by, &rule->by) && pul->unique == rule->rule.unique &&
+	    strmatch(pul->ifname, rule->rule.ifname) && pul->vrf_id == rule->vrf_id) {
 		pul->rule = rule;
 		return HASHWALK_ABORT;
 	}
@@ -270,7 +271,7 @@ pbr_rule_lookup_unique(struct zebra_pbr_rule *zrule)
 	strlcpy(pul.ifname, zrule->rule.ifname, IFNAMSIZ);
 	pul.rule = NULL;
 	pul.vrf_id = zrule->vrf_id;
-	pul.sock = zrule->sock;
+	pul.by = &zrule->by;
 	hash_walk(zrouter.rules_hash, &pbr_rule_lookup_unique_walker, &pul);
 
 	return pul.rule;
@@ -380,28 +381,14 @@ bool zebra_pbr_ipset_entry_hash_equal(const void *arg1, const void *arg2)
 	return true;
 }
 
-/* this function gives option to flush plugin memory contexts
- * with all parameter. set it to true to flush all
- * set it to false to flush only passed arg argument
- */
-static void _zebra_pbr_iptable_free_all(void *arg, bool all)
+void zebra_pbr_iptable_free(void *arg)
 {
-	struct zebra_pbr_iptable *iptable;
-
-	iptable = (struct zebra_pbr_iptable *)arg;
-
-	if (all)
-		hook_call(zebra_pbr_iptable_update, 0, iptable);
+	struct zebra_pbr_iptable *iptable = arg;
 
 	if (iptable->interface_name_list)
 		list_delete(&iptable->interface_name_list);
 
 	XFREE(MTYPE_PBR_IPTABLE, iptable);
-}
-
-void zebra_pbr_iptable_free(void *arg)
-{
-	_zebra_pbr_iptable_free_all(arg, false);
 }
 
 uint32_t zebra_pbr_iptable_hash_key(const void *arg)
@@ -826,73 +813,126 @@ void zebra_pbr_process_ipset_entry(struct zebra_dplane_ctx *ctx)
 		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_FAILURE);
 }
 
-static void zebra_pbr_cleanup_rules(struct hash_bucket *b, void *data)
+/* the end of a session, for one kind, and how many of it went */
+struct zebra_pbr_end {
+	const struct zebra_client_end *end;
+	unsigned long n;
+};
+
+static void zebra_pbr_rule_end(struct hash_bucket *b, void *data)
 {
 	struct zebra_pbr_rule *rule = b->data;
-	int *sock = data;
+	struct zebra_pbr_end *end = data;
 
-	if (rule->sock == *sock) {
-		(void)dplane_pbr_rule_delete(rule);
-		pbr_rule_free(rule, true);
-	}
+	if (!zebra_client_end_takes(end->end, &rule->by))
+		return;
+	(void)dplane_pbr_rule_delete(rule);
+	pbr_rule_free(rule, true);
+	end->n++;
 }
 
-static void zebra_pbr_cleanup_ipset(struct hash_bucket *b, void *data)
+static void pbr_ipset_entry_goes_with(struct hash_bucket *b, void *set)
+{
+	struct zebra_pbr_ipset_entry *entry = b->data;
+
+	if (entry->backpointer != set)
+		return;
+	hash_release(zrouter.ipset_entry_hash, entry);
+	XFREE(MTYPE_PBR_IPSET_ENTRY, entry);
+}
+
+/* The set is taken from the kernel, and the entries that are left in it go with it. */
+static void pbr_ipset_gone(struct zebra_pbr_ipset *ipset)
+{
+	hash_iterate(zrouter.ipset_entry_hash, pbr_ipset_entry_goes_with, ipset);
+	hash_release(zrouter.ipset_hash, ipset);
+	XFREE(MTYPE_PBR_IPSET, ipset);
+}
+
+static void zebra_pbr_ipset_end(struct hash_bucket *b, void *data)
 {
 	struct zebra_pbr_ipset *ipset = b->data;
-	int *sock = data;
+	struct zebra_pbr_end *end = data;
 
-	if (ipset->sock == *sock) {
-		if (hash_release(zrouter.ipset_hash, ipset))
-			zebra_pbr_ipset_free(ipset);
-		else
-			hook_call(zebra_pbr_ipset_update, 0, ipset);
-	}
+	if (!zebra_client_end_takes(end->end, &ipset->by))
+		return;
+	(void)dplane_pbr_ipset_delete(ipset);
+	pbr_ipset_gone(ipset);
+	end->n++;
 }
 
-static void zebra_pbr_cleanup_ipset_entry(struct hash_bucket *b, void *data)
+static void zebra_pbr_ipset_entry_end(struct hash_bucket *b, void *data)
 {
-	struct zebra_pbr_ipset_entry *ipset = b->data;
-	int *sock = data;
+	struct zebra_pbr_ipset_entry *entry = b->data;
+	struct zebra_pbr_end *end = data;
 
-	if (ipset->sock == *sock) {
-		if (hash_release(zrouter.ipset_entry_hash, ipset))
-			zebra_pbr_ipset_entry_free(ipset);
-		else
-			hook_call(zebra_pbr_ipset_entry_update, 0, ipset);
-	}
+	if (!zebra_client_end_takes(end->end, &entry->by))
+		return;
+	(void)dplane_pbr_ipset_entry_delete(entry);
+	hash_release(zrouter.ipset_entry_hash, entry);
+	XFREE(MTYPE_PBR_IPSET_ENTRY, entry);
+	end->n++;
 }
 
-static void zebra_pbr_cleanup_iptable(struct hash_bucket *b, void *data)
+static void zebra_pbr_iptable_end(struct hash_bucket *b, void *data)
 {
 	struct zebra_pbr_iptable *iptable = b->data;
-	int *sock = data;
+	struct zebra_pbr_end *end = data;
 
-	if (iptable->sock == *sock) {
-		if (hash_release(zrouter.iptable_hash, iptable))
-			_zebra_pbr_iptable_free_all(iptable, true);
-		else
-			hook_call(zebra_pbr_iptable_update, 0, iptable);
-	}
+	if (!zebra_client_end_takes(end->end, &iptable->by))
+		return;
+	(void)dplane_pbr_iptable_delete(iptable);
+	hash_release(zrouter.iptable_hash, iptable);
+	zebra_pbr_iptable_free(iptable);
+	end->n++;
 }
 
-static int zebra_pbr_client_close_cleanup(struct zserv *client)
+static unsigned long zebra_pbr_end(struct hash *of_kind,
+				   void (*one)(struct hash_bucket *b, void *data),
+				   const struct zebra_client_end *end)
 {
-	int sock = client->sock;
+	struct zebra_pbr_end pbr_end = { .end = end };
 
-	if (!sock)
-		return 0;
-	hash_iterate(zrouter.rules_hash, zebra_pbr_cleanup_rules, &sock);
-	hash_iterate(zrouter.iptable_hash, zebra_pbr_cleanup_iptable, &sock);
-	hash_iterate(zrouter.ipset_entry_hash, zebra_pbr_cleanup_ipset_entry,
-		     &sock);
-	hash_iterate(zrouter.ipset_hash, zebra_pbr_cleanup_ipset, &sock);
-	return 1;
+	hash_iterate(of_kind, one, &pbr_end);
+	return pbr_end.n;
+}
+
+unsigned long zebra_client_end_pbr_rules(struct zserv *client, const struct zebra_client_end *end)
+{
+	return zebra_pbr_end(zrouter.rules_hash, zebra_pbr_rule_end, end);
+}
+
+unsigned long zebra_client_end_pbr_iptables(struct zserv *client,
+					    const struct zebra_client_end *end)
+{
+	return zebra_pbr_end(zrouter.iptable_hash, zebra_pbr_iptable_end, end);
+}
+
+unsigned long zebra_client_end_pbr_set_entries(struct zserv *client,
+					       const struct zebra_client_end *end)
+{
+	return zebra_pbr_end(zrouter.ipset_entry_hash, zebra_pbr_ipset_entry_end, end);
+}
+
+unsigned long zebra_client_end_pbr_sets(struct zserv *client, const struct zebra_client_end *end)
+{
+	return zebra_pbr_end(zrouter.ipset_hash, zebra_pbr_ipset_end, end);
 }
 
 void zebra_pbr_init(void)
 {
-	hook_register(zserv_client_close, zebra_pbr_client_close_cleanup);
+	zrouter.rules_hash = hash_create_size(8, zebra_pbr_rules_hash_key,
+					      zebra_pbr_rules_hash_equal, "Rules Hash");
+
+	zrouter.ipset_hash = hash_create_size(8, zebra_pbr_ipset_hash_key,
+					      zebra_pbr_ipset_hash_equal, "IPset Hash");
+
+	zrouter.ipset_entry_hash = hash_create_size(8, zebra_pbr_ipset_entry_hash_key,
+						    zebra_pbr_ipset_entry_hash_equal,
+						    "IPset Hash Entry");
+
+	zrouter.iptable_hash = hash_create_size(8, zebra_pbr_iptable_hash_key,
+						zebra_pbr_iptable_hash_equal, "IPtable Hash Entry");
 }
 
 static void *pbr_ipset_alloc_intern(void *arg)
@@ -911,8 +951,21 @@ static void *pbr_ipset_alloc_intern(void *arg)
 
 void zebra_pbr_create_ipset(struct zebra_pbr_ipset *ipset)
 {
-	(void)hash_get(zrouter.ipset_hash, ipset, pbr_ipset_alloc_intern);
-	(void)dplane_pbr_ipset_add(ipset);
+	struct zebra_pbr_ipset *set = hash_get(zrouter.ipset_hash, ipset, pbr_ipset_alloc_intern);
+
+	/* also one that an earlier session of the daemon said */
+	set->by = ipset->by;
+	switch (zebra_asked_again(&set->asked)) {
+	case ZEBRA_ASK:
+		zebra_asked_by(&set->asked, zebra_router_get_next_sequence());
+		(void)dplane_pbr_ipset_add(set);
+		break;
+	case ZEBRA_ASK_WAITS:
+		break;
+	case ZEBRA_ASK_INSTALLED:
+		zsend_ipset_notify_owner(set, ZAPI_IPSET_INSTALLED);
+		break;
+	}
 }
 
 void zebra_pbr_destroy_ipset(struct zebra_pbr_ipset *ipset)
@@ -921,10 +974,9 @@ void zebra_pbr_destroy_ipset(struct zebra_pbr_ipset *ipset)
 
 	lookup = hash_lookup(zrouter.ipset_hash, ipset);
 	(void)dplane_pbr_ipset_delete(ipset);
-	if (lookup) {
-		hash_release(zrouter.ipset_hash, lookup);
-		XFREE(MTYPE_PBR_IPSET, lookup);
-	} else
+	if (lookup)
+		pbr_ipset_gone(lookup);
+	else
 		zlog_debug(
 			"%s: IPSet Entry being deleted we know nothing about",
 			__func__);
@@ -985,9 +1037,23 @@ static void *pbr_ipset_entry_alloc_intern(void *arg)
 
 void zebra_pbr_add_ipset_entry(struct zebra_pbr_ipset_entry *ipset)
 {
-	(void)hash_get(zrouter.ipset_entry_hash, ipset,
-		       pbr_ipset_entry_alloc_intern);
-	(void)dplane_pbr_ipset_entry_add(ipset);
+	struct zebra_pbr_ipset_entry *entry = hash_get(zrouter.ipset_entry_hash, ipset,
+						       pbr_ipset_entry_alloc_intern);
+
+	entry->by = ipset->by;
+	entry->backpointer = ipset->backpointer;
+	switch (zebra_asked_again(&entry->asked)) {
+	case ZEBRA_ASK:
+		zebra_asked_by(&entry->asked, zebra_router_get_next_sequence());
+		(void)dplane_pbr_ipset_entry_add(entry);
+		break;
+	case ZEBRA_ASK_WAITS:
+		break;
+	case ZEBRA_ASK_INSTALLED:
+		zsend_ipset_entry_notify_owner(entry, entry->backpointer->ipset_name,
+					       ZAPI_IPSET_ENTRY_INSTALLED);
+		break;
+	}
 }
 
 void zebra_pbr_del_ipset_entry(struct zebra_pbr_ipset_entry *ipset)
@@ -1042,7 +1108,18 @@ void zebra_pbr_add_iptable(struct zebra_pbr_iptable *iptable)
 
 	ipt_hash = hash_get(zrouter.iptable_hash, iptable,
 			    pbr_iptable_alloc_intern);
-	(void)dplane_pbr_iptable_add(ipt_hash);
+	ipt_hash->by = iptable->by;
+	switch (zebra_asked_again(&ipt_hash->asked)) {
+	case ZEBRA_ASK:
+		zebra_asked_by(&ipt_hash->asked, zebra_router_get_next_sequence());
+		(void)dplane_pbr_iptable_add(ipt_hash);
+		break;
+	case ZEBRA_ASK_WAITS:
+		break;
+	case ZEBRA_ASK_INSTALLED:
+		zsend_iptable_notify_owner(ipt_hash, ZAPI_IPTABLE_INSTALLED);
+		break;
+	}
 }
 
 void zebra_pbr_del_iptable(struct zebra_pbr_iptable *iptable)
@@ -1061,53 +1138,80 @@ void zebra_pbr_del_iptable(struct zebra_pbr_iptable *iptable)
 }
 
 /*
- * Handle success or failure of rule (un)install in the kernel.
+ * The answers to the requests for an iptable rule, a set and an entry. The one to the
+ * last request to have it is for who wants it now, any other for who asked.
+ */
+static void pbr_iptable_answered(const struct zebra_dplane_ctx *ctx, bool add, bool done)
+{
+	struct zebra_pbr_iptable iptable, *wanted;
+
+	dplane_ctx_get_pbr_iptable(ctx, &iptable);
+	wanted = hash_lookup(zrouter.iptable_hash, &iptable);
+	if (add && wanted && zebra_asked_answered(&wanted->asked, iptable.asked.request, done))
+		iptable.by = wanted->by;
+	if (add)
+		zsend_iptable_notify_owner(&iptable, done ? ZAPI_IPTABLE_INSTALLED
+							  : ZAPI_IPTABLE_FAIL_INSTALL);
+	else
+		zsend_iptable_notify_owner(&iptable,
+					   done ? ZAPI_IPTABLE_REMOVED : ZAPI_IPTABLE_FAIL_REMOVE);
+}
+
+static void pbr_ipset_answered(const struct zebra_dplane_ctx *ctx, bool add, bool done)
+{
+	struct zebra_pbr_ipset ipset, *wanted;
+
+	dplane_ctx_get_pbr_ipset(ctx, &ipset);
+	wanted = hash_lookup(zrouter.ipset_hash, &ipset);
+	if (add && wanted && zebra_asked_answered(&wanted->asked, ipset.asked.request, done))
+		ipset.by = wanted->by;
+	if (add)
+		zsend_ipset_notify_owner(&ipset,
+					 done ? ZAPI_IPSET_INSTALLED : ZAPI_IPSET_FAIL_INSTALL);
+	else
+		zsend_ipset_notify_owner(&ipset,
+					 done ? ZAPI_IPSET_REMOVED : ZAPI_IPSET_FAIL_REMOVE);
+}
+
+static void pbr_ipset_entry_answered(const struct zebra_dplane_ctx *ctx, bool add, bool done)
+{
+	struct zebra_pbr_ipset_entry entry, *wanted;
+	struct zebra_pbr_ipset ipset;
+
+	dplane_ctx_get_pbr_ipset_entry(ctx, &entry);
+	dplane_ctx_get_pbr_ipset(ctx, &ipset);
+	wanted = hash_lookup(zrouter.ipset_entry_hash, &entry);
+	if (add && wanted && zebra_asked_answered(&wanted->asked, entry.asked.request, done))
+		entry.by = wanted->by;
+	if (add)
+		zsend_ipset_entry_notify_owner(&entry, ipset.ipset_name,
+					       done ? ZAPI_IPSET_ENTRY_INSTALLED
+						    : ZAPI_IPSET_ENTRY_FAIL_INSTALL);
+	else
+		zsend_ipset_entry_notify_owner(&entry, ipset.ipset_name,
+					       done ? ZAPI_IPSET_ENTRY_REMOVED
+						    : ZAPI_IPSET_ENTRY_FAIL_REMOVE);
+}
+
+/*
+ * Handle success or failure of rule (un)install in the kernel. Who says a rule again
+ * asks the kernel again, so each answer about one is for who asked.
  */
 void zebra_pbr_dplane_result(struct zebra_dplane_ctx *ctx)
 {
-	enum zebra_dplane_result res;
-	enum dplane_op_e op;
+	const bool done = dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_SUCCESS;
+	const enum dplane_op_e op = dplane_ctx_get_op(ctx);
 
-	res = dplane_ctx_get_status(ctx);
-	op = dplane_ctx_get_op(ctx);
 	if (op == DPLANE_OP_RULE_ADD || op == DPLANE_OP_RULE_UPDATE)
-		zsend_rule_notify_owner(ctx, res == ZEBRA_DPLANE_REQUEST_SUCCESS
-						     ? ZAPI_RULE_INSTALLED
-						     : ZAPI_RULE_FAIL_INSTALL);
+		zsend_rule_notify_owner(ctx, done ? ZAPI_RULE_INSTALLED : ZAPI_RULE_FAIL_INSTALL);
 	else if (op == DPLANE_OP_RULE_DELETE)
-		zsend_rule_notify_owner(ctx, res == ZEBRA_DPLANE_REQUEST_SUCCESS
-						     ? ZAPI_RULE_REMOVED
-						     : ZAPI_RULE_FAIL_REMOVE);
-	else if (op == DPLANE_OP_IPTABLE_ADD)
-		zsend_iptable_notify_owner(ctx,
-					   res == ZEBRA_DPLANE_REQUEST_SUCCESS
-						? ZAPI_IPTABLE_INSTALLED
-						: ZAPI_IPTABLE_FAIL_INSTALL);
-	else if (op == DPLANE_OP_IPTABLE_DELETE)
-		zsend_iptable_notify_owner(ctx,
-					   res == ZEBRA_DPLANE_REQUEST_SUCCESS
-						? ZAPI_IPTABLE_REMOVED
-						: ZAPI_IPTABLE_FAIL_REMOVE);
-	else if (op == DPLANE_OP_IPSET_ADD)
-		zsend_ipset_notify_owner(ctx,
-					 res == ZEBRA_DPLANE_REQUEST_SUCCESS
-						 ? ZAPI_IPSET_INSTALLED
-						 : ZAPI_IPSET_FAIL_INSTALL);
-	else if (op == DPLANE_OP_IPSET_DELETE)
-		zsend_ipset_notify_owner(ctx,
-					 res == ZEBRA_DPLANE_REQUEST_SUCCESS
-						 ? ZAPI_IPSET_REMOVED
-						 : ZAPI_IPSET_FAIL_REMOVE);
-	else if (op == DPLANE_OP_IPSET_ENTRY_ADD)
-		zsend_ipset_entry_notify_owner(
-			ctx, res == ZEBRA_DPLANE_REQUEST_SUCCESS
-				     ? ZAPI_IPSET_ENTRY_INSTALLED
-				     : ZAPI_IPSET_ENTRY_FAIL_INSTALL);
-	else if (op == DPLANE_OP_IPSET_ENTRY_DELETE)
-		zsend_ipset_entry_notify_owner(
-			ctx, res == ZEBRA_DPLANE_REQUEST_SUCCESS
-				     ? ZAPI_IPSET_ENTRY_REMOVED
-				     : ZAPI_IPSET_ENTRY_FAIL_REMOVE);
+		zsend_rule_notify_owner(ctx, done ? ZAPI_RULE_REMOVED : ZAPI_RULE_FAIL_REMOVE);
+	else if (op == DPLANE_OP_IPTABLE_ADD || op == DPLANE_OP_IPTABLE_DELETE)
+		pbr_iptable_answered(ctx, op == DPLANE_OP_IPTABLE_ADD, done);
+	else if (op == DPLANE_OP_IPSET_ADD || op == DPLANE_OP_IPSET_DELETE)
+		pbr_ipset_answered(ctx, op == DPLANE_OP_IPSET_ADD, done);
+	else if (op == DPLANE_OP_IPSET_ENTRY_ADD || op == DPLANE_OP_IPSET_ENTRY_DELETE)
+		pbr_ipset_entry_answered(ctx, op == DPLANE_OP_IPSET_ENTRY_ADD, done);
 	else
 		flog_err(
 			EC_ZEBRA_PBR_RULE_UPDATE,

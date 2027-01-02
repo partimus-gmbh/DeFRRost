@@ -11,6 +11,7 @@
 
 #include <zebra/zebra_ns.h>
 #include <zebra/zebra_pw.h>
+#include <zebra/zebra_client_kind.h>
 #include <zebra/zebra_fec_label.h>
 #include <zebra/rtadv.h>
 #include <lib/vxlan.h>
@@ -75,6 +76,14 @@ enum zebra_rnh_default_route {
 	ZEBRA_RNH_DEFAULT_ROUTE_ON,
 };
 
+/* The label of a VRF for a family: who said it, and what its entry is of. */
+struct zebra_vrf_label_said {
+	struct zebra_sayer by;
+	enum lsp_types_t type;
+	/* the device of the VRF */
+	ifindex_t ifindex;
+};
+
 /* Routing table instance.  */
 struct zebra_vrf {
 	/* Back pointer */
@@ -126,7 +135,7 @@ struct zebra_vrf {
 
 	/* MPLS Label to handle L3VPN <-> vrf popping */
 	mpls_label_t label[AFI_MAX];
-	uint8_t label_proto[AFI_MAX];
+	struct zebra_vrf_label_said label_said[AFI_MAX];
 
 	/* MPLS static LSP config table */
 	struct hash *slsp_table;

@@ -54,6 +54,7 @@ zebra_zebra_SOURCES = \
 	zebra/zebra_admin.c \
 	zebra/zebra_admin_if.c \
 	zebra/zebra_affinitymap.c \
+	zebra/zebra_client_kind.c \
 	zebra/zebra_dplane.c \
 	zebra/zebra_errors.c \
 	zebra/zebra_gr.c \
@@ -287,6 +288,7 @@ nobase_pkginclude_HEADERS += \
 	zebra/zebra_pw_name.h \
 	zebra/zebra_backend.h \
 	zebra/zebra_bd_tenant.h \
+	zebra/zebra_client_kind.h \
 	zebra/zebra_evpn_inst.h \
 	zebra/zebra_evpn_domain.h \
 	zebra/zebra_evpn_l2.h \

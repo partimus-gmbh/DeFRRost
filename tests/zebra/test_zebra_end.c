@@ -131,12 +131,12 @@ void __wrap_rib_sweep_client_queued(const struct rib_sweep *sweep)
 
 static bool stay(const struct vrf *of)
 {
-	const struct zebra_gr_sessions said = {};
+	const struct zebra_client_end end = { .proto = ZEBRA_ROUTE_SHARP };
 	struct zserv client = { .proto = ZEBRA_ROUTE_SHARP };
 
 	asked = of->vrf_id;
 	swept = false;
-	(void)zebra_gr_client_routes_end(&client, &said);
+	(void)zebra_client_end_unicast_routes(&client, &end);
 	return !swept;
 }
 

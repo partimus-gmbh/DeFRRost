@@ -206,8 +206,8 @@ void lua_pushzebra_dplane_ctx(lua_State *L, const struct zebra_dplane_ctx *ctx)
 		/* rule */
 		lua_newtable(L);
 		{
-			lua_pushinteger(L, dplane_ctx_rule_get_sock(ctx));
-			lua_setfield(L, -2, "sock");
+			lua_pushinteger(L, dplane_ctx_rule_get_session(ctx));
+			lua_setfield(L, -2, "session");
 			lua_pushinteger(L, dplane_ctx_rule_get_unique(ctx));
 			lua_setfield(L, -2, "unique");
 			lua_pushinteger(L, dplane_ctx_rule_get_seq(ctx));
@@ -261,8 +261,8 @@ void lua_pushzebra_dplane_ctx(lua_State *L, const struct zebra_dplane_ctx *ctx)
 		/* iptable  */
 		lua_newtable(L);
 		{
-			lua_pushinteger(L, iptable.sock);
-			lua_setfield(L, -2, "sock");
+			lua_pushinteger(L, iptable.by.number);
+			lua_setfield(L, -2, "session");
 			lua_pushinteger(L, iptable.vrf_id);
 			lua_setfield(L, -2, "vrf_id");
 			lua_pushinteger(L, iptable.unique);
@@ -309,8 +309,8 @@ void lua_pushzebra_dplane_ctx(lua_State *L, const struct zebra_dplane_ctx *ctx)
 		/* ipset */
 		lua_newtable(L);
 		{
-			lua_pushinteger(L, ipset.sock);
-			lua_setfield(L, -2, "sock");
+			lua_pushinteger(L, ipset.by.number);
+			lua_setfield(L, -2, "session");
 			lua_pushinteger(L, ipset.vrf_id);
 			lua_setfield(L, -2, "vrf_id");
 			lua_pushinteger(L, ipset.unique);

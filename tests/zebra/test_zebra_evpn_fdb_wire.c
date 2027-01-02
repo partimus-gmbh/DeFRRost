@@ -4531,7 +4531,6 @@ int main(int argc, char **argv)
 	zebra_dplane_init(no_results);
 	zebra_rib_init();
 	dplane_set_in_queue_limit(UINT32_MAX, true);
-	zebra_evpn_init();
 	zebra_vxlan_init();
 	zebra_neigh_init();
 	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);

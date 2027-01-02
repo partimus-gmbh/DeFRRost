@@ -30,7 +30,7 @@ struct history {
 	bool waits;
 	/* the families the session that is there said complete, since it said pending */
 	uint8_t said;
-	/* the families with something stale that no sweep was asked for */
+	/* the families, and the whole, with something stale that no sweep was asked for */
 	uint8_t stale;
 };
 
@@ -39,8 +39,9 @@ struct state {
 	struct history h;
 };
 
-#define EVERY	 ((1 << ZEBRA_GR_NFAMILIES) - 1)
-#define NSTATES	 (1 << 17)
+#define WHOLE	 (1 << ZEBRA_GR_WHOLE)
+#define EVERY	 (((1 << ZEBRA_GR_NFAMILIES) - 1) | WHOLE)
+#define NSTATES	 (1 << 18)
 #define NCHOICES (ZEBRA_GR_NEVENTS * ZEBRA_GR_NFAMILIES)
 
 static const char *const event_names[] = {
@@ -55,8 +56,8 @@ static unsigned int state_number(const struct state *s)
 			 s->h.stale << 9;
 
 	for (unsigned int f = 0; f < ZEBRA_GR_NFAMILIES; f++)
-		n |= s->record.complete[f] << (12 + f);
-	return n | s->record.asked << 15 | s->h.asked << 16;
+		n |= s->record.complete[f] << (13 + f);
+	return n | s->record.asked << 16 | s->h.asked << 17;
 }
 
 static bool can_happen(const struct history *h, enum zebra_gr_event event)
@@ -124,12 +125,15 @@ static const char *wrong(const struct zebra_gr_record *record, struct history *h
 			 enum zebra_gr_event event, const struct zebra_gr_todo *todo,
 			 uint8_t guarded)
 {
-	bool every_one_said = !h->away && !(guarded & ~h->said);
+	bool every_one_said = !h->away && !(guarded & ~h->said & ~WHOLE);
 
 	if ((todo->timer_starts && h->timer) || (todo->timer_stops && !h->timer))
 		return "the timer starts twice, or stops and did not run";
-	if (event == OLDER_ENDS && todo->sweep & ~h->said)
+	if (event == OLDER_ENDS && todo->sweep & ~h->said & ~WHOLE)
 		return "a family is swept that the session is not complete in";
+	if ((event == OLDER_ENDS || event == ZEBRA_GR_COMPLETE) && todo->sweep & WHOLE &&
+	    !every_one_said)
+		return "the restart is over for one family alone";
 	if (event != OLDER_ENDS && todo->timer_taken)
 		return "a stale time is taken from nobody";
 	h->stale &= ~todo->sweep;

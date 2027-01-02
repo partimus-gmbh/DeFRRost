@@ -206,11 +206,26 @@ void zebra_pw_static_unset(const char *ifname)
 		zebra_pw_del(zvrf, pw);
 }
 
+/* Whether earlier is a session of an earlier life of the daemon of client. */
+static bool pw_client_was(const struct zserv *earlier, const struct zserv *client)
+{
+	return earlier->proto == client->proto && earlier->instance == client->instance &&
+	       earlier->session_id == client->session_id &&
+	       zserv_client_number(earlier) < zserv_client_number(client);
+}
+
 struct zebra_pw *zebra_pw_client_add(struct zebra_vrf *zvrf, const char *ifname, uint8_t protocol,
 				     struct zserv *client)
 {
-	struct zebra_pw *pw;
+	struct zebra_pw *pw = zebra_pw_find(zvrf, ifname);
 	bool configured = zvrf_id(zvrf) == VRF_DEFAULT && static_conf_find(ifname);
+
+	/*
+	 * The daemon is there again and zebra did not see the end of its last session yet:
+	 * the one of that session ends here, and nothing of it is left for that end.
+	 */
+	if (pw && pw->client && pw_client_was(pw->client, client))
+		zebra_pw_client_del(zvrf, pw);
 
 	if (pw_name_next(zebra_pw_holder(zvrf, ifname, &pw), configured, PW_NAME_CLIENT_ADD,
 			 zebra_router_in_shutdown()) != PW_NAME_CLIENT_TAKE)
@@ -445,27 +460,26 @@ static int zebra_pw_check_reachability(const struct zebra_pw *pw)
 	return -1;
 }
 
-static int zebra_pw_client_close(struct zserv *client)
+unsigned long zebra_client_end_pseudowires(struct zserv *client, const struct zebra_client_end *end)
 {
 	struct vrf *vrf;
 	struct zebra_vrf *zvrf;
 	struct zebra_pw *pw, *tmp;
+	unsigned long n = 0;
 
 	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
 		zvrf = vrf->info;
+		if (!zvrf)
+			continue;
 		RB_FOREACH_SAFE (pw, zebra_pw_head, &zvrf->pseudowires, tmp) {
 			if (pw->client != client)
 				continue;
 			zebra_pw_client_del(zvrf, pw);
+			n++;
 		}
 	}
 
-	return 0;
-}
-
-static void zebra_pw_init(void)
-{
-	hook_register(zserv_client_close, zebra_pw_client_close);
+	return n;
 }
 
 void zebra_pw_init_vrf(struct zebra_vrf *zvrf)
@@ -487,7 +501,6 @@ void zebra_pw_exit_vrf(struct zebra_vrf *zvrf)
 void zebra_pw_terminate(void)
 {
 	darr_free(static_confs);
-	hook_unregister(zserv_client_close, zebra_pw_client_close);
 }
 
 DEFUN (show_pseudowires,
@@ -688,6 +701,4 @@ void zebra_pw_vty_init(void)
 {
 	install_element(VIEW_NODE, &show_pseudowires_cmd);
 	install_element(VIEW_NODE, &show_pseudowires_detail_cmd);
-
-	zebra_pw_init();
 }

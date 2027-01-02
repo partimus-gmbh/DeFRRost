@@ -652,8 +652,8 @@ const struct ipaddr *dplane_ctx_get_route_gw(const struct zebra_dplane_ctx *ctx)
 void dplane_ctx_set_route_gw(struct zebra_dplane_ctx *ctx, const struct ipaddr *gw);
 
 /* Accessors for traffic control context */
-/* the ZAPI client that asked for a tc operation, ZEBRA_TC_OWNER_ZEBRA: zebra */
-int dplane_ctx_tc_get_sock(const struct zebra_dplane_ctx *ctx);
+/* the number of the ZAPI session that asked for a tc operation, 0: zebra did */
+uint32_t dplane_ctx_tc_get_session(const struct zebra_dplane_ctx *ctx);
 /* the filter of a tc filter operation */
 void dplane_ctx_tc_filter_get_filter(const struct zebra_dplane_ctx *ctx, struct tc_filter *filter);
 int dplane_ctx_tc_qdisc_get_kind(const struct zebra_dplane_ctx *ctx);
@@ -994,7 +994,7 @@ void dplane_ctx_set_rule_proto(struct zebra_dplane_ctx *ctx, uint8_t proto);
 uint8_t dplane_ctx_get_rule_proto(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_set_rule_from_pbr(struct zebra_dplane_ctx *ctx,
 				  const struct zebra_pbr_rule *rule);
-int dplane_ctx_rule_get_sock(const struct zebra_dplane_ctx *ctx);
+uint32_t dplane_ctx_rule_get_session(const struct zebra_dplane_ctx *ctx);
 int dplane_ctx_rule_get_unique(const struct zebra_dplane_ctx *ctx);
 int dplane_ctx_rule_get_seq(const struct zebra_dplane_ctx *ctx);
 const char *dplane_ctx_rule_get_ifname(const struct zebra_dplane_ctx *ctx);

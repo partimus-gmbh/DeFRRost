@@ -698,47 +698,31 @@ DEFINE_KOOH(zserv_client_close, (struct zserv *client), (client));
  * next-hop groups go by the number of the session.
  *
  * - Deregister related internal resources (the client close hook)
- * - The VRF labels of the client's protocol go with its MPLS entries,
- *   graceful restart or not: graceful restart keeps routes stale, no
- *   MPLS entry (zebra_mpls_cleanup_zclient_labels() removes them all)
- * - Gracefully close socket, the routes removed that no graceful restart of
- *   the client keeps (zebra_gr_kinds[]), and its holds on NHGs, graceful
- *   restart or not: a route that is kept holds the NHG it is on
+ * - Each kind of state that has a row goes by the number of the session, but for
+ *   what a graceful restart of the client keeps (ZEBRA_CLIENT_KINDS())
+ * - Gracefully close socket
  * - A client with graceful restart goes onto the stale client list, where
  *   its successor finds it
  */
 static void zserv_client_end(struct zserv *client)
 {
 	bool restarts = !DYNAMIC_CLIENT_GR_DISABLED(client);
+	unsigned long removed[ZEBRA_NKINDS];
 
-	/* the hooks take what is applied */
-	mpls_zapi_labels_client_gone(client);
 	hook_call(zserv_client_close, client);
 
-	if (!client->synchronous)
-		zebra_mpls_client_cleanup_vrf_label(client->proto);
+	zebra_client_state_ends(client, removed);
 
 	/* Close file descriptor. */
 	if (client->sock) {
-		unsigned long nroutes = 0;
-		unsigned long nnhgs = 0;
-
 		close(client->sock);
-
-		if (!(restarts && zebra_router_in_shutdown())) {
-			struct zebra_gr_sessions said =
-				zebra_gr_session_ends(client->synchronous, client->session_id,
-						      zserv_client_number(client));
-
-			nroutes = zebra_gr_client_routes_end(client, &said);
-			nnhgs = zebra_nhg_session_ended(client->proto, client->instance,
-							said.first, said.last);
-		}
 		zlog_notice("client %d disconnected %lu %s routes removed from the rib",
-			    client->sock, nroutes, zebra_route_string(client->proto));
+			    client->sock,
+			    removed[ZEBRA_KIND_unicast_routes] + removed[ZEBRA_KIND_other_routes],
+			    zebra_route_string(client->proto));
 
-		zlog_notice("client %d disconnected %lu %s nhgs removed from the rib",
-			    client->sock, nnhgs, zebra_route_string(client->proto));
+		zlog_notice("client %d disconnected %lu %s nhgs removed from the rib", client->sock,
+			    removed[ZEBRA_KIND_nexthop_groups], zebra_route_string(client->proto));
 		client->sock = -1;
 	}
 
@@ -939,7 +923,7 @@ void zserv_client_identified(struct zserv *client)
 {
 	/* the last name given, 0 is none */
 	static uint32_t last;
-	struct zserv *other;
+	struct zserv *other, *older;
 	uint32_t before = 0, behind = 0;
 
 	if (client->generation)
@@ -952,10 +936,9 @@ void zserv_client_identified(struct zserv *client)
 				continue;
 			/* whichever of the two HELLOs is handled last */
 			if (other->session_id == client->session_id) {
-				if (other->number < client->number)
-					other->followed = true;
-				else
-					client->followed = true;
+				older = other->number < client->number ? other : client;
+				older->followed = true;
+				zserv_client_older_check(older);
 			}
 			if (other->number < client->number)
 				before = other->generation;
@@ -1123,6 +1106,21 @@ struct zserv *zserv_acquire_client(uint8_t proto, unsigned short instance,
 	}
 
 	return client;
+}
+
+struct zserv *zserv_acquire_client_of_number(uint32_t number)
+{
+	struct zserv *client, *found = NULL;
+
+	frr_with_mutex (&client_mutex) {
+		frr_each (zserv_client_list, &zrouter.client_list, client)
+			if (zserv_client_number(client) == number && !client->is_closed)
+				found = client;
+		if (found)
+			found->busy_count++;
+	}
+
+	return found;
 }
 
 /*
@@ -1892,22 +1890,41 @@ struct zserv *zserv_find_client_session(uint8_t proto, unsigned short instance,
 
 }
 
-bool zserv_session_is_open(uint32_t number)
+struct zserv *zserv_client_of_number(uint32_t number)
 {
-	struct zserv *client;
-	bool open = false;
+	struct zserv *client, *found = NULL;
 
 	frr_with_mutex (&client_mutex) {
 		frr_each (zserv_client_list, &zrouter.client_list, client)
 			if (zserv_client_number(client) == number)
-				open = true;
+				found = client;
 	}
-	return open;
+	return found;
+}
+
+bool zserv_session_is_open(uint32_t number)
+{
+	return zserv_client_of_number(number);
 }
 
 bool zserv_client_is_newest(const struct zserv *client)
 {
 	return !client->followed && !zebra_gr_is_older_than_stale(client);
+}
+
+void zserv_client_older_check(struct zserv *client)
+{
+	struct pollfd peer = { .fd = client->sock, .events = POLLRDHUP };
+
+	if (client->older_warned || client->sock < 0 || zserv_client_is_newest(client))
+		return;
+	/* a daemon that ended is there until what it said is read */
+	if (poll(&peer, 1, 0) < 0 || CHECK_FLAG(peer.revents, POLLRDHUP | POLLHUP | POLLERR))
+		return;
+
+	client->older_warned = true;
+	zlog_warn("Two %s daemons of instance %u are connected. The one that connected first, session %u, is not heard any more: stop it.",
+		  zebra_route_string(client->proto), client->instance, zserv_client_number(client));
 }
 
 /* This command is for debugging purpose. */
