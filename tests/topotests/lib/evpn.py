@@ -4531,13 +4531,13 @@ def evpn_zebra_replay_barrier(router, vrf=None, vni=None, count=30, wait=1):
     assert (vrf is None) != (vni is None), "one of vrf and vni"
     ident = next(_BARRIER_IDS)
     if vrf is not None:
-        what, scope, want_vni = "vrf %s" % vrf, "ip-vrf", 0
+        what, scope = "vrf %s" % vrf, "ip-vrf"
     else:
-        what, scope, want_vni = "vni %d" % vni, "l2vni", vni
+        what, scope = "vni %d" % vni, "l2vni"
     log = "%s/zebra.log" % router.gearlogdir
     at = len(router.run("cat %s" % log))
     evpn_zebra_replay_ask(router, "%s id %d" % (what, ident))
-    head = "Send EVPN_REPLAY_DONE scope %s VNI %d" % (scope, want_vni)
+    head = "Send EVPN_REPLAY_DONE scope %s " % scope
     tail = " id %d to " % ident
 
     def done():

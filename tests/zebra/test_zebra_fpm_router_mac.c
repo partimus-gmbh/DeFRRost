@@ -411,7 +411,7 @@ int main(int argc, char **argv)
 	in_bridge(true);
 	has_vlan(true);
 	lives(vx);
-	zl3vni = zl3vni_add(300);
+	zl3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, 300);
 	zevpn_set_vxlan(zl3vni->binding, vx);
 
 	listener_init(&live);

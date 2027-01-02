@@ -1681,7 +1681,7 @@ static void kinds_instances(vni_t vni, vni_t l3vni)
 	vxlan_info.zif_type = ZEBRA_IF_VXLAN;
 	vxlan_info.l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	kinds_evpn = zebra_evpn_add(vni);
-	kinds_l3vni = zl3vni_add(l3vni);
+	kinds_l3vni = zl3vni_add(&(struct zevpn_inst_key){ .kind = ZEVPN_INST_L3 }, l3vni);
 	bound = *kinds_l3vni->binding;
 	bound.vxlan_if = &kinds_vxlan;
 	kinds_l3vni->binding = &bound;
@@ -1923,16 +1923,18 @@ static void queues_kind(struct zserv *client, enum kind kind, unsigned int item)
 
 	switch (kind) {
 	case HOST:
-		zebra_rib_queue_evpn_rem_macip_add(kinds_evpn->vni, &mac, &no_ip, 0, 0, 0, &vtep,
-						   zero_esi, &vtep, client);
+		zebra_rib_queue_evpn_rem_macip_add(kinds_evpn->vni, kinds_evpn->incarnation, &mac,
+						   &no_ip, 0, 0, 0, &vtep, zero_esi, &vtep, client);
 		break;
 	case FLOOD_ADDRESS:
-		zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, kinds_evpn->vni, &vtep,
+		zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, kinds_evpn->vni,
+						  kinds_evpn->incarnation, &vtep,
 						  VXLAN_FLOOD_DISABLED, client);
 		break;
 	case NEXT_HOP:
 	case ROUTER_MAC:
-		zebra_rib_queue_evpn_route_add(RED_ID, &mac, &vtep, &p, client);
+		zebra_rib_queue_evpn_route_add(kinds_l3vni->vni, kinds_l3vni->incarnation, &mac,
+					       &vtep, &p, client);
 		break;
 	case PEER:
 		zebra_rib_queue_evpn_rem_es_add(&kinds_segment, &vtep,

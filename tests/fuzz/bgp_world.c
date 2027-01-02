@@ -16,6 +16,7 @@
 #include "stream.h"
 #include "vrf.h"
 #include "workqueue.h"
+#include "zapi_evpn.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_debug.h"
@@ -108,8 +109,8 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
 }
 
@@ -224,6 +225,7 @@ void bgp_world_start(void)
 	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
 	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
 	struct in_addr mcast = {};
+	struct zapi_evpn_name name;
 	struct ipaddr vtep;
 	struct bgp *bgp;
 
@@ -236,8 +238,10 @@ void bgp_world_start(void)
 	given("the instances", bgp && bgp_lookup_by_vrf_id(TENANT_ID));
 
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(bgp, L2VNI, &vtep, TENANT_ID, mcast, 1100);
-	bgp_model_evpn_l3vni_add(L3VNI, TENANT_ID, &svi, &vrr, &vtep, 1000, false);
+	zapi_evpn_name_l2(&name, "dc", "bd100", "RED", L2VNI);
+	bgp_model_evpn_vni_add(bgp, &name, &vtep, TENANT_ID, mcast, 1100);
+	zapi_evpn_name_l3(&name, "dc", "RED", L3VNI);
+	bgp_model_evpn_l3vni_add(&name, TENANT_ID, &svi, &vrr, &vtep, 1000, false);
 
 	peers[0] = peer_of("192.0.2.2");
 	peers[1] = peer_of("192.0.2.3");

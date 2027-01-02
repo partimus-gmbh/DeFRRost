@@ -1588,13 +1588,15 @@ static struct l2_world l2_world_of(const struct l2_space *space, int i)
 	return w;
 }
 
+/* the tenants of the keys' values */
+static const char *const l2_tenants[] = { "", "T", "U" };
+
 /* The entries of inventory i with the incarnations given, in the order that is not the keys'. */
 static unsigned int l2_entries_of(const struct l2_space *space, int i,
 				  const uint64_t incarnations[2],
 				  struct zevpn_inst_entry entries[2])
 {
 	static const char *const domains[] = { "dc", "dc2" }, *const bds[] = { "bd1", "bd2" };
-	static const char *const names[] = { "", "T", "U" };
 	const struct l2_inv *inv = &space->invs[i];
 	struct zevpn_inst_key key = { .kind = ZEVPN_INST_L2 };
 	unsigned int n = 0;
@@ -1605,7 +1607,7 @@ static unsigned int l2_entries_of(const struct l2_space *space, int i,
 		if (!inv->keys[k].vni)
 			continue;
 		strlcpy(key.entry, bds[k], sizeof(key.entry));
-		entries[n++] = entry_of(key, inv->keys[k].vni, names[inv->keys[k].tenant],
+		entries[n++] = entry_of(key, inv->keys[k].vni, l2_tenants[inv->keys[k].tenant],
 					inv->keys[k].linux_vrf, incarnations ? incarnations[k] : 0);
 	}
 	return n;
@@ -1711,8 +1713,8 @@ struct l2_state {
 static bool l2_elem_eq(const struct zevpn_l2_elem *a, const struct zevpn_l2_elem *b)
 {
 	return !zevpn_inst_key_cmp(&a->key, &b->key) && a->vni == b->vni &&
-	       a->incarnation == b->incarnation && a->selection == b->selection &&
-	       a->device == b->device;
+	       !strcmp(a->tenant, b->tenant) && a->incarnation == b->incarnation &&
+	       a->selection == b->selection && a->device == b->device;
 }
 
 static bool l2_elems_eq(const struct zevpn_l2_elem *a, unsigned int na,
@@ -1830,6 +1832,7 @@ static bool l2_elem_in(const struct l2_space *space, const struct l2_world *w, i
 		return false;
 	elem->key = keys[space->invs[w->inv].domain][k];
 	elem->vni = l2_vnis[v];
+	strlcpy(elem->tenant, l2_tenants[space->invs[w->inv].keys[k].tenant], sizeof(elem->tenant));
 	elem->incarnation = incarnations[k];
 	elem->selection = selection;
 	elem->device = device;
@@ -2398,6 +2401,45 @@ static void vlan_ref_cases(void)
 	      !broken);
 }
 
+/* The parts of an instance's name, one bit each: every pair of an entry and a name of a message */
+static void msg_entry_cases(void)
+{
+	static const char *const domain[] = { "dc", "dc2" }, *const entry[] = { "a", "b" },
+				 *const tenant[] = { "", "RED", "BLUE" };
+	unsigned long long n = 0, same = 0;
+	bool ok = true;
+
+	for (unsigned int i = 0; i < 48; i++) {
+		struct zevpn_inst_entry e = { .vni = 100 + (i >> 3 & 1), .incarnation = 7 + i };
+
+		e.key.kind = i & 1 ? ZEVPN_INST_L3 : ZEVPN_INST_L2;
+		if (i & 1 && i >> 4)
+			continue;
+		strlcpy(e.key.domain, domain[i >> 1 & 1], sizeof(e.key.domain));
+		strlcpy(e.key.entry, entry[i >> 2 & 1], sizeof(e.key.entry));
+		strlcpy(e.tenant, tenant[i >> 4], sizeof(e.tenant));
+		for (unsigned int j = 0; j < 48; j++) {
+			struct zapi_evpn_name name;
+
+			if (j & 1 && j >> 4)
+				continue;
+			if (j & 1)
+				zapi_evpn_name_l3(&name, domain[j >> 1 & 1], entry[j >> 2 & 1],
+						  100 + (j >> 3 & 1));
+			else
+				zapi_evpn_name_l2(&name, domain[j >> 1 & 1], entry[j >> 2 & 1],
+						  tenant[j >> 4], 100 + (j >> 3 & 1));
+			if (zevpn_msg_entry(&e, &name) != (i == j ? e.incarnation : 0) ||
+			    zevpn_msg_entry(NULL, &name))
+				ok = false;
+			n++;
+			same += i == j;
+		}
+	}
+	check("message: a name is of the entry that has all its parts, and of no other",
+	      ok && n == 32 * 32 && same == 32);
+}
+
 int main(int argc, char **argv)
 {
 	struct kind_values l2, l3;
@@ -2430,6 +2472,7 @@ int main(int argc, char **argv)
 	l2_shared_vni();
 	vlan_blocked_cases();
 	vlan_ref_cases();
+	msg_entry_cases();
 
 	printf("end.\n");
 	return failed;

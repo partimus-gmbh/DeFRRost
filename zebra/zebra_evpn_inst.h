@@ -27,6 +27,7 @@
 
 /* vni_t */
 #include "vxlan.h"
+#include "zapi_evpn.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -281,6 +282,7 @@ struct zevpn_l3_action {
 	enum zevpn_l3_action_kind kind;
 	struct zevpn_inst_key key;
 	vni_t vni;
+	uint64_t incarnation;
 	/* the binding a loss ends and a gain starts, none for the others */
 	struct zevpn_vrf_ref vrf;
 	struct zevpn_vrf_ref selection;
@@ -345,6 +347,8 @@ extern const struct zevpn_l2_carrier *zevpn_l2_carrier_find(const struct zevpn_l
 struct zevpn_l2_elem {
 	struct zevpn_inst_key key;
 	vni_t vni;
+	/* of its entry, "" for none */
+	char tenant[ZEVPN_INST_NAMSIZ];
 	/* of its entry when it started */
 	uint64_t incarnation;
 	/* the number of the selection it started under */
@@ -458,6 +462,15 @@ struct zevpn_vlan_ref_answer {
  */
 extern struct zevpn_vlan_ref_answer
 zevpn_vlan_ref_step(bool given_back, enum zevpn_vlan_ref_event event, bool other_holds);
+
+/*
+ * The life of an instance that a message of bgpd is for: the incarnation of
+ * entry, the inventory's of the VNI in name, if name is the name of entry. 0
+ * if it is not in one part, or entry is NULL: the message is for an instance
+ * that ended, or for one of a commit that zebra has not applied yet.
+ */
+extern uint64_t zevpn_msg_entry(const struct zevpn_inst_entry *entry,
+				const struct zapi_evpn_name *name);
 
 #ifdef __cplusplus
 }

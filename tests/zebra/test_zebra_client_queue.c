@@ -98,7 +98,10 @@ int __wrap_frr_pthread_stop(struct frr_pthread *fpt, void **result)
 	return 0;
 }
 
-/* A message puts as many items into the meta queue as it says. */
+/*
+ * A message puts as many items into the meta queue as it says. A's are of an
+ * EVPN instance and go with A's session, those of the others go with the VRF.
+ */
 __typeof__(zserv_handle_commands) __wrap_zserv_handle_commands;
 void __wrap_zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo)
 {
@@ -119,8 +122,13 @@ void __wrap_zserv_handle_commands(struct zserv *client, struct stream_fifo *fifo
 		len = strlen(order);
 		if (len < sizeof(order) - 1)
 			order[len] = 'A' + (p - peers);
-		for (uint8_t n = stream_getc_from(msg, ZEBRA_HEADER_SIZE + 4); n; n--)
-			zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 1, &vtep, 0, client);
+		for (uint8_t n = stream_getc_from(msg, ZEBRA_HEADER_SIZE + 4); n; n--) {
+			if (p == &peers[0])
+				zebra_rib_queue_evpn_rem_vtep_add(VRF_DEFAULT, 1, 1, &vtep, 0,
+								  client);
+			else
+				zebra_rib_queue_evpn_leaf_look(VRF_DEFAULT, &vtep);
+		}
 		stream_free(msg);
 	}
 }
@@ -259,6 +267,13 @@ static void items_done(unsigned int n)
 		item_done();
 }
 
+static void all_done(void)
+{
+	while (zebra_rib_meta_queue_size())
+		item_done();
+}
+
+/* The VRF goes. */
 static void flush(void)
 {
 	meta_queue_free(zrouter.mq, &zvrf_default);
@@ -320,10 +335,9 @@ static void stop(void)
 	for (unsigned int i = 0; zserv_client_list_count(&zrouter.client_list); i++) {
 		assert(i < ROUNDS);
 		run_zebra();
-		flush();
+		all_done();
 	}
-	flush();
-	assert(!zebra_rib_meta_queue_size());
+	all_done();
 }
 
 /* The queue is full and stays full: A has messages zebra cannot take. */
@@ -417,13 +431,13 @@ static void later_client_waits_behind(void)
 static void flush_wakes(void)
 {
 	start(2, 4);
-	send_messages(&peers[0], 6, 1);
+	send_messages(&peers[1], 6, 1);
 	run_until_idle();
-	send_messages(&peers[1], 2, 1);
+	send_messages(&peers[0], 2, 1);
 	run_until_idle();
 	flush();
 	check("a flush of the queue lets the waiting clients go on",
-	      run_until_idle() != UINT_MAX && peers[0].handled == 6 && peers[1].handled == 2 &&
+	      run_until_idle() != UINT_MAX && peers[1].handled == 6 && peers[0].handled == 2 &&
 		      !disorder);
 	stop();
 }
@@ -784,6 +798,7 @@ int main(int argc, char **argv)
 	def = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
 	zvrf_default.vrf = def;
 	def->info = &zvrf_default;
+	zebra_vxlan_init();
 
 	/* the test says when an item is done */
 	work_queue_plug(zrouter.ribq);

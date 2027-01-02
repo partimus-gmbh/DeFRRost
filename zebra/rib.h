@@ -528,10 +528,10 @@ extern void rib_queued_nhgs(void (*cb)(uint32_t id, void *arg), void *arg);
  * bgpd's own hold on an EVPN next hop, for a segment. The routes of the RIB
  * are no callers: their next hops follow the entries of the RIB by themselves.
  */
-int zebra_rib_queue_evpn_route_add(vrf_id_t vrf_id, const struct ethaddr *rmac,
+int zebra_rib_queue_evpn_route_add(vni_t l3vni, uint64_t incarnation, const struct ethaddr *rmac,
 				   const struct ipaddr *vtep_ip, const struct prefix *host_prefix,
 				   const struct zserv *client);
-int zebra_rib_queue_evpn_route_del(vrf_id_t vrf_id, const struct ipaddr *vtep_ip,
+int zebra_rib_queue_evpn_route_del(vni_t l3vni, uint64_t incarnation, const struct ipaddr *vtep_ip,
 				   const struct prefix *host_prefix, const struct zserv *client);
 
 /*
@@ -559,6 +559,8 @@ extern void rib_evpn_next_hops_moved(const struct route_node *rn, const struct r
  * the adds still queued what it asks of the state they make (zebra_gr_keeps_evpn_state()).
  * Kept, they are applied in their turn. Not kept, they are dropped and the deletes are done
  * (zebra_rib_queue_evpn_client_gone()).
+ * What names an instance has its incarnation of when it was read
+ * (zevpn_msg_applied()), and is applied to that life of it or to none.
  */
 /* No such message waits in zebra's queue. */
 bool zebra_rib_queue_evpn_empty(void);
@@ -568,20 +570,23 @@ int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_
 int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_ip,
 				    const struct zserv *client);
 /* Enqueue EVPN remote macip update for processing */
-int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, const struct ethaddr *macaddr,
-				       const struct ipaddr *ip, struct ipaddr *vtep_ip,
-				       const struct zserv *client);
-int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, const struct ethaddr *macaddr,
-				       const struct ipaddr *ipaddr, uint8_t flags, uint8_t arp_nd,
-				       uint32_t seq, struct ipaddr *vtep_ip, const esi_t *esi,
+int zebra_rib_queue_evpn_rem_macip_del(vni_t vni, uint64_t incarnation,
+				       const struct ethaddr *macaddr, const struct ipaddr *ip,
+				       struct ipaddr *vtep_ip, const struct zserv *client);
+int zebra_rib_queue_evpn_rem_macip_add(vni_t vni, uint64_t incarnation,
+				       const struct ethaddr *macaddr, const struct ipaddr *ipaddr,
+				       uint8_t flags, uint8_t arp_nd, uint32_t seq,
+				       struct ipaddr *vtep_ip, const esi_t *esi,
 				       const struct ipaddr *peer_vtep, const struct zserv *client);
 /* Enqueue VXLAN remote vtep update for processing */
-int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
-				      int flood_control, const struct zserv *client);
-int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, struct ipaddr *vtep_ip,
+int zebra_rib_queue_evpn_rem_vtep_add(vrf_id_t vrf_id, vni_t vni, uint64_t incarnation,
+				      struct ipaddr *vtep_ip, int flood_control,
 				      const struct zserv *client);
+int zebra_rib_queue_evpn_rem_vtep_del(vrf_id_t vrf_id, vni_t vni, uint64_t incarnation,
+				      struct ipaddr *vtep_ip, const struct zserv *client);
 /* bgpd's end of what it told of a VNI, behind what waits (zebra_evpn_remote_end_vni()) */
-extern int zebra_rib_queue_evpn_remote_end(vni_t vni, const struct zserv *client);
+extern int zebra_rib_queue_evpn_remote_end(vni_t vni, uint64_t incarnation,
+					   const struct zserv *client);
 /*
  * The session client ended and no graceful restart keeps its EVPN state: the
  * remote EVPN adds it queued are not applied.

@@ -61,6 +61,8 @@ static struct bgp evpn, red, blue;
 /* the EVPN instance's own peer: its local routes carry it */
 static struct peer evpn_self;
 static struct bgp_evpn_info red_info;
+/* the subnet the bridge domains of red have, NULL for none */
+static const struct prefix *red_subnet;
 static struct evpn_bd vni100;
 /* a bridge domain of VNI 100 made after vni100 ended */
 static struct evpn_bd vni100_again;
@@ -262,6 +264,11 @@ struct evpn_bd *__wrap_evpn_bd_lookup(struct bgp *bgp, vni_t vni)
 	return vni == 100 ? vni100_answer : NULL;
 }
 
+bool __wrap_bgp_model_evpn_ipvrf_has_subnet(const struct bgp *bgp_vrf, const struct prefix *p)
+{
+	return bgp_vrf == &red && red_subnet && prefix_same(red_subnet, p);
+}
+
 void __wrap_bgp_evpn_export_type5_route(struct bgp *bgp, struct bgp_dest *dest,
 					struct bgp_path_info *pi, afi_t afi, safi_t safi)
 {
@@ -342,7 +349,6 @@ static void fixture_free(void)
 	bgp_table_finish(&evpn.rib[AFI_L2VPN][SAFI_EVPN]);
 	hash_clean_and_free(&evpn.evpn_bd_hash, NULL);
 	bgp_table_finish(&red.rib[AFI_IP][SAFI_UNICAST]);
-	darr_free(red_info.zebra_prefixes);
 	list_delete(&master.bgp);
 	event_master_free(master.master);
 	bm = NULL;
@@ -492,7 +498,7 @@ static void advertisement_case(void)
 	struct prefix p;
 
 	prefix_of(&p, "10.1.1.0/24");
-	*darr_append(red_info.zebra_prefixes) = p;
+	red_subnet = &p;
 	case_start();
 	bgp_commit_hold_take();
 	bgp_evpn_advertise_type5_route(&red, NULL, &p, NULL, AFI_IP, SAFI_UNICAST, 0);
@@ -502,7 +508,7 @@ static void advertisement_case(void)
 	log_due("after the release",
 		LINES("session hold", "leak hold", "advertise 10.1.1.0/24 unsourced",
 		      "leak release", "session release"));
-	darr_reset(red_info.zebra_prefixes);
+	red_subnet = NULL;
 	case_end("an advertisement is recorded, published once at the release");
 }
 

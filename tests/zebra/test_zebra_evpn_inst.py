@@ -59,6 +59,7 @@ CASES = [
     "VLAN: every sequence of six messages, the last that says it counts",
     "VLAN reference: every event on every state",
     "VLAN reference: every sequence of eight events counts the device once at most",
+    "message: a name is of the entry that has all its parts, and of no other",
 ]
 
 for case in CASES:

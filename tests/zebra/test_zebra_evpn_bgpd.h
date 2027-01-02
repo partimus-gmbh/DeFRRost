@@ -23,6 +23,7 @@
 
 #include "lib/vrf.h"
 #include "lib/vxlan.h"
+#include "lib/zapi_evpn.h"
 
 #include "zebra/interface.h"
 #include "zebra/zebra_dplane.h"
@@ -123,6 +124,8 @@ struct sent {
 	vrf_id_t vrf_id;
 	/* of the messages about a VNI */
 	vni_t vni;
+	/* its length is the one its header says */
+	bool whole;
 	/* the command, the VRF of the header and the body */
 	char text[256];
 	/* a host, "2:0:0:0:0:1[ 10.1.0.5][ sticky][ proxy]", of the messages about one */
@@ -155,10 +158,25 @@ extern void bgpd_instance_set(const char *vrf, bool there);
 /* l3vni 0: not declared */
 extern void bgpd_ipvrf_set(const char *vrf, vni_t l3vni);
 
-/* bgpd's requests, given to zebra's handlers. bgpd_sync(): of the full replay it took last. */
+/*
+ * bgpd's requests, given to zebra's handlers. bgpd_ask_l2(): of the bridge
+ * domain that zebra's inventory has with the VNI, bgpd_ask_ipvrf(): of the
+ * vrf entry with the L3VNI vni, both daemons have one configuration.
+ * bgpd_ask_name(): of any name. bgpd_sync(): of the full replay it took last.
+ */
 extern void bgpd_ask_all(void);
 extern void bgpd_ask_ipvrf(const char *vrf, vni_t vni);
 extern void bgpd_ask_l2vni(vni_t vni);
+extern void bgpd_ask_l2(vni_t vni);
+extern void bgpd_ask_name(const struct zapi_evpn_name *name);
+/*
+ * The name of the instance of kind that zebra's inventory has with the VNI, "none" where it has
+ * no such one. bgpd_name_put(): at the end of s, as each message of bgpd about an instance has it.
+ */
+extern struct zapi_evpn_name bgpd_name(enum zapi_evpn_kind kind, vni_t vni);
+extern void bgpd_name_put(struct stream *s, enum zapi_evpn_kind kind, vni_t vni);
+/* The incarnation of the bridge domain that zebra's inventory has with the VNI, 0 for none. */
+extern uint64_t bgpd_life(vni_t vni);
 extern void bgpd_sync(void);
 
 /*

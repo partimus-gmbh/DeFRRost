@@ -299,6 +299,33 @@ const struct zevpn_inst_entry *zevpn_l2_entry_applied(vni_t vni)
 	return zevpn_domain && zebra_evpn_started() ? l2_entry_of(zevpn_domain, vni) : NULL;
 }
 
+uint64_t zevpn_msg_applied(enum zapi_evpn_kind kind, const struct zapi_evpn_name *name,
+			   const char *what)
+{
+	const struct zevpn_inst_entry *inventory, *e;
+	char buf[ZAPI_EVPN_NAME_STRLEN];
+	uint64_t incarnation = 0;
+	bool transport;
+
+	if (kind != name->kind) {
+		/* no instance that the message can be about */
+	} else if (kind == ZAPI_EVPN_L2) {
+		incarnation = zevpn_msg_entry(zevpn_l2_entry_applied(name->wire.vni), name);
+	} else {
+		inventory = zevpn_inventory_applied(&transport);
+		darr_foreach_p (inventory, e) {
+			if (e->key.kind != ZEVPN_INST_L3 || e->vni != name->wire.vni)
+				continue;
+			incarnation = zevpn_msg_entry(e, name);
+			break;
+		}
+	}
+	if (!incarnation && IS_ZEBRA_DEBUG_VXLAN)
+		zlog_debug("%s of %s dropped: no such instance", what,
+			   zapi_evpn_name_str(name, buf, sizeof(buf)));
+	return incarnation;
+}
+
 void zevpn_domain_terminate(void)
 {
 	zevpn_domain_free();

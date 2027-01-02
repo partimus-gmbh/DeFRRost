@@ -213,9 +213,27 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
+}
+
+/* zebra's name of the bridge domain bd100, one name at a time. */
+static const struct zapi_evpn_name *bd_name(void)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l2(&name, "dc", "bd100", "RED", L2VNI);
+	return &name;
+}
+
+/* zebra's name of the L3VNI of the vrf entry, one name at a time. */
+static const struct zapi_evpn_name *l3_name(const char *entry, vni_t vni)
+{
+	static struct zapi_evpn_name name;
+
+	zapi_evpn_name_l3(&name, "dc", entry, vni);
+	return &name;
 }
 
 int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
@@ -619,6 +637,7 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 {
 	struct stream *s = zclient->obuf;
 	struct ipaddr host = {}, itself;
+	struct zapi_evpn_name name;
 	struct zmsghdr hdr;
 	struct told *t;
 	uint16_t bytes;
@@ -626,7 +645,9 @@ enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
 	if (!zapi_parse_header(s, &hdr) ||
 	    (hdr.command != ZEBRA_REMOTE_MACIP_ADD && hdr.command != ZEBRA_REMOTE_MACIP_DEL))
 		return ZCLIENT_SEND_SUCCESS;
-	stream_forward_getp(s, 4 + ETH_ALEN);
+	given("the name of the bridge domain",
+	      zapi_evpn_name_decode(s, &name) && zapi_evpn_name_same(&name, bd_name()));
+	stream_forward_getp(s, ETH_ALEN);
 	bytes = stream_getw(s);
 	if (bytes != IPV4_MAX_BYTELEN && bytes != IPV6_MAX_BYTELEN)
 		return ZCLIENT_SEND_SUCCESS;
@@ -827,13 +848,14 @@ static void l3vni_add(void)
 	struct ipaddr originator;
 
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_model_evpn_l3vni_add(L3VNI, RED_ID, &svi, &vrr, &originator, 1000, false);
+	bgp_model_evpn_l3vni_add(l3_name("RED", L3VNI), RED_ID, &svi, &vrr, &originator, 1000,
+				 false);
 	now.l3vni = true;
 }
 
 static void l3vni_del(void)
 {
-	bgp_model_evpn_l3vni_del(L3VNI, RED_ID);
+	bgp_model_evpn_l3vni_del(l3_name("RED", L3VNI), RED_ID);
 	now.l3vni = false;
 }
 
@@ -1426,9 +1448,9 @@ static void l2vni_set(bool present)
 
 	str2ipaddr("192.0.2.1", &vtep);
 	if (present)
-		bgp_model_evpn_vni_add(base, L2VNI, &vtep, RED_ID, mcast, 1100);
+		bgp_model_evpn_vni_add(base, bd_name(), &vtep, RED_ID, mcast, 1100);
 	else
-		bgp_model_evpn_vni_del(base, L2VNI);
+		bgp_model_evpn_vni_del(base, bd_name());
 }
 
 /*
@@ -3053,7 +3075,8 @@ static void blue_l3vni_add(void)
 	struct ipaddr originator;
 
 	str2ipaddr("192.0.2.1", &originator);
-	bgp_model_evpn_l3vni_add(BLUE_L3VNI, BLUE_ID, &mac, &mac, &originator, 1001, false);
+	bgp_model_evpn_l3vni_add(l3_name("BLUE", BLUE_L3VNI), BLUE_ID, &mac, &mac, &originator,
+				 1001, false);
 }
 
 /* RED's VRF device: what BLUE imports from RED leaves through it */
@@ -3156,7 +3179,7 @@ static void start(void)
 	red = bgp_lookup_by_vrf_id(RED_ID);
 	given("the instances", base && red);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_vni_add(base, L2VNI, &vtep, RED_ID, mcast, 1100);
+	bgp_model_evpn_vni_add(base, bd_name(), &vtep, RED_ID, mcast, 1100);
 	bd100 = evpn_bd_lookup(base, L2VNI);
 	given("bd100 live", bd100 && evpn_bd_is_live(bd100));
 	l3vni_add();

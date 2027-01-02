@@ -172,6 +172,8 @@ lib/vrf_zapi.c
 lib/vrf_zapi.h
 lib/yang_enum.c
 lib/yang_enum.h
+lib/zapi_evpn.c
+lib/zapi_evpn.h
 mgmtd/mgmt_be_reply.c
 mgmtd/mgmt_be_reply.h
 mgmtd/mgmt_conf_files.c
@@ -289,6 +291,7 @@ tests/bgpd/test_bgp_evpn_link_bind.c
 tests/bgpd/test_bgp_evpn_local_deferred.c
 tests/bgpd/test_bgp_evpn_local_deferred.h
 tests/bgpd/test_bgp_evpn_local_macip.c
+tests/bgpd/test_bgp_evpn_names.c
 tests/bgpd/test_bgp_evpn_nexthop.c
 tests/bgpd/test_bgp_evpn_nhg_member.c
 tests/bgpd/test_bgp_evpn_nlri_label.c
@@ -299,6 +302,7 @@ tests/bgpd/test_bgp_evpn_rt2_receive.c
 tests/bgpd/test_bgp_evpn_rt2_receive.h
 tests/bgpd/test_bgp_evpn_stored_routes.c
 tests/bgpd/test_bgp_evpn_tenant_import.c
+tests/bgpd/test_bgp_evpn_told.c
 tests/bgpd/test_bgp_evpn_type5_safi.c
 tests/bgpd/test_bgp_evpn_vrf_import.c
 tests/bgpd/test_bgp_evpn_withdraw_ahead.c
@@ -497,6 +501,7 @@ tests/lib/test_vty_backup.c
 tests/lib/test_vty_stage.c
 tests/lib/test_work_queue_free.c
 tests/lib/test_yang_enum.c
+tests/lib/test_zapi_evpn.c
 tests/lib/test_zapi_nexthop_cmp.c
 tests/lib/test_zapi_nht.c
 tests/lib/test_zclient_opaque_notify.c

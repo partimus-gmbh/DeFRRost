@@ -42,7 +42,10 @@
  *   their memberships, EAD per EVI and EAD per ES routes while bd100 is out
  *   of service and after it; then every sequence of up to four changes of a
  *   small model of zebra (SVI, VNI, ports, a segment, the peer's route, the
- *   connection, the answer) and zebra's answers, against the invariants.
+ *   connection, the answer) and zebra's answers, against the invariants;
+ * - the tenant or the domain of a bridge domain gets another name in one of
+ *   the two daemons first: bgpd's object is another one, and zebra's answer
+ *   to its request ends the wait also when zebra does not have it yet.
  */
 
 #include <zebra.h>
@@ -93,8 +96,9 @@ static int failed;
 /* the connection to zebra, and the requests of replays sent over it */
 static bool connected = true;
 struct request {
-	uint8_t scope;
-	vni_t vni;
+	/* the instance asked for, no name of it where all are */
+	bool all;
+	struct zapi_evpn_name name;
 	uint32_t id;
 };
 static struct request requests[64];
@@ -121,11 +125,38 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return connected;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
 	assert(nrequests < array_size(requests));
-	requests[nrequests++] = (struct request){ .scope = scope, .vni = vni, .id = id };
+	requests[nrequests] = (struct request){ .all = scope == ZAPI_EVPN_REPLAY_ALL, .id = id };
+	if (name)
+		requests[nrequests].name = *name;
+	nrequests++;
+}
+
+/*
+ * What zebra's inventory says of the bridge domains: the domain of both and
+ * the vrf of bd100 ("" for none), as the last commit has them. bd200 is in
+ * RED.
+ */
+static const char *zebra_domain = "dc";
+static const char *zebra_bd100_vrf = "RED";
+
+static struct zapi_evpn_name name_with(vni_t vni, const char *tenant)
+{
+	struct zapi_evpn_name name;
+	char vpls[16];
+
+	snprintfrr(vpls, sizeof(vpls), "bd%u", vni);
+	zapi_evpn_name_l2(&name, zebra_domain, vpls, tenant, vni);
+	return name;
+}
+
+/* The name of zebra's instance of vni. */
+static struct zapi_evpn_name name_of(vni_t vni)
+{
+	return name_with(vni, vni == 100 ? zebra_bd100_vrf : "RED");
 }
 
 void __wrap_bgp_evpn_mh_zebra_replay_es(struct bgp *bgp, bool vnis_named)
@@ -163,12 +194,18 @@ static bool ended_live;
 
 static bool live(vni_t vni);
 
-void __wrap_bgp_zebra_evpn_remote_end(vni_t vni)
+static struct zapi_evpn_name ended_name_100, ended_name_200;
+
+void __wrap_bgp_zebra_evpn_remote_end(const struct zapi_evpn_name *name)
 {
-	if (vni == 100)
+	if (name->wire.vni == 100) {
 		ended_100++;
-	if (vni == 200)
+		ended_name_100 = *name;
+	}
+	if (name->wire.vni == 200) {
 		ended_200++;
+		ended_name_200 = *name;
+	}
 	ended_live = live(100);
 }
 
@@ -325,6 +362,8 @@ static bool commit_with(const char *more)
 
 static bool commit(void)
 {
+	zebra_domain = "dc";
+	zebra_bd100_vrf = "RED";
 	return commit_with("");
 }
 
@@ -347,6 +386,41 @@ static bool commit_without_bd100(void)
 			   "\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{"
 			   "\"autonomous-system\":65001}},{"
 			   "\"name\":\"RED\",\"type\":\"tenant\"}]}");
+}
+
+/*
+ * One commit of the tree with bd100 and bd200 in the domain, and the vrf of bd100,
+ * NULL for none.
+ */
+static bool commit_named(const char *domain, const char *bd100_vrf)
+{
+	char vrf[64] = "";
+	char text[1024];
+
+	zebra_domain = domain;
+	zebra_bd100_vrf = bd100_vrf ? bd100_vrf : "";
+	if (bd100_vrf)
+		snprintfrr(vrf, sizeof(vrf), ",\"vrf\":\"%s\"", bd100_vrf);
+	/* every line but the last ends with an opening brace */
+	snprintfrr(text, sizeof(text),
+		   "{\"frr-services:services\":{"
+		   "\"domain\":[{"
+		   "\"name\":\"%s\",\"underlay-vrf\":\"default\",\"transport\":{"
+		   "\"vxlan\":{}}}],\"vpls\":[{"
+		   "\"name\":\"bd100\"%s,\"domain\":[{"
+		   "\"name\":\"%s\",\"evpn\":{"
+		   "\"vni\":100,\"rd\":{"
+		   "\"auto-index\":10}}}]},{"
+		   "\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{"
+		   "\"name\":\"%s\",\"evpn\":{"
+		   "\"vni\":200,\"rd\":{"
+		   "\"auto-index\":20}}}]}]},\"frr-vrf:vrf\":[{"
+		   "\"name\":\"default\",\"type\":\"%s\",\"frr-bgp:bgp\":{"
+		   "\"autonomous-system\":65001}},{"
+		   "\"name\":\"RED\",\"type\":\"tenant\"}]}",
+		   domain, vrf, domain, domain,
+		   bd100_vrf && !strcmp(bd100_vrf, "default") ? "shared" : "underlay");
+	return commit_tree(text);
 }
 
 /* The default instance with its router-id. */
@@ -410,44 +484,68 @@ static bool pending(vni_t vni)
 	return out;
 }
 
-/* The requests recorded of scope (and vni for one object). */
-static unsigned int asked(uint8_t scope, vni_t vni)
+/*
+ * Whether a request recorded is the full one (vni 0), or the one of the bridge
+ * domain vni: under the name it has in the tree and no other.
+ */
+static bool request_is(const struct request *request, vni_t vni)
+{
+	struct zapi_evpn_name name = name_of(vni);
+
+	return vni ? !request->all && zapi_evpn_name_same(&request->name, &name) : request->all;
+}
+
+static unsigned int asked(vni_t vni)
 {
 	unsigned int n = 0;
 
 	for (unsigned int i = 0; i < nrequests; i++)
-		if (requests[i].scope == scope &&
-		    (scope == ZAPI_EVPN_REPLAY_ALL || requests[i].vni == vni))
+		if (request_is(&requests[i], vni))
 			n++;
 	return n;
 }
 
 static unsigned int asked_full(void)
 {
-	return asked(ZAPI_EVPN_REPLAY_ALL, 0);
+	return asked(0);
 }
 
 static unsigned int asked_l2(vni_t vni)
 {
-	return asked(ZAPI_EVPN_REPLAY_L2VNI, vni);
+	return asked(vni);
 }
 
-/* The id of the last request of scope (and vni), 0 for none. */
-static uint32_t last_id(uint8_t scope, vni_t vni)
+/* The id of the last request for vni, 0 for the full one; 0 for none. */
+static uint32_t last_id(vni_t vni)
 {
 	for (unsigned int i = nrequests; i > 0; i--)
-		if (requests[i - 1].scope == scope &&
-		    (scope == ZAPI_EVPN_REPLAY_ALL || requests[i - 1].vni == vni))
+		if (request_is(&requests[i - 1], vni))
 			return requests[i - 1].id;
 	return 0;
 }
 
-/* zebra's add of vni naming tenant_vrf_id for its SVI, from the instance bgp. */
-static void add_from(struct bgp *bgp, vni_t vni, vrf_id_t tenant_vrf_id)
+/* zebra's DONE of the request id for vni. */
+static void done(vni_t vni, bool ready, uint32_t id)
+{
+	struct zapi_evpn_name name = name_of(vni);
+
+	bgp_model_evpn_replay_done(&name, ready, id);
+}
+
+/* zebra's add of its instance name with tenant_vrf_id for its SVI, from the instance bgp. */
+static void add_named(struct bgp *bgp, const struct zapi_evpn_name *name, vrf_id_t tenant_vrf_id)
 {
 	struct in_addr mcast = {};
 
-	bgp_model_evpn_vni_add(bgp, vni, &vtep, tenant_vrf_id, mcast, (ifindex_t)vni + 1000);
+	bgp_model_evpn_vni_add(bgp, name, &vtep, tenant_vrf_id, mcast,
+			       (ifindex_t)name->wire.vni + 1000);
+}
+
+static void add_from(struct bgp *bgp, vni_t vni, vrf_id_t tenant_vrf_id)
+{
+	struct zapi_evpn_name name = name_of(vni);
+
+	add_named(bgp, &name, tenant_vrf_id);
 }
 
 static void add(vni_t vni, vrf_id_t tenant_vrf_id)
@@ -458,14 +556,22 @@ static void add(vni_t vni, vrf_id_t tenant_vrf_id)
 /* zebra's add of vni without an SVI. */
 static void add_l2(vni_t vni)
 {
+	struct zapi_evpn_name name = name_of(vni);
 	struct in_addr mcast = {};
 
-	bgp_model_evpn_vni_add(base, vni, &vtep, VRF_DEFAULT, mcast, 0);
+	bgp_model_evpn_vni_add(base, &name, &vtep, VRF_DEFAULT, mcast, 0);
+}
+
+static void del_from(struct bgp *bgp, vni_t vni)
+{
+	struct zapi_evpn_name name = name_of(vni);
+
+	bgp_model_evpn_vni_del(bgp, &name);
 }
 
 static void del(vni_t vni)
 {
-	bgp_model_evpn_vni_del(base, vni);
+	del_from(base, vni);
 }
 
 /* bgpd connected to zebra again, in bgp_zebra_connected()'s order. */
@@ -479,7 +585,7 @@ static void reconnect(void)
 /* The DONE of the last full request, complete, and the echo of its SYNC. */
 static void echo(void)
 {
-	uint32_t id = last_id(ZAPI_EVPN_REPLAY_ALL, 0);
+	uint32_t id = last_id(0);
 
 	if (!bgp_model_evpn_replay_all_done(base->vrf_id, 1, true, id))
 		return;
@@ -490,8 +596,7 @@ static void echo(void)
 /* The DONE of the last full request, and the echo of its SYNC: is the replay open behind them? */
 static bool open_behind(bool complete)
 {
-	if (!bgp_model_evpn_replay_all_done(base->vrf_id, 1, complete,
-					    last_id(ZAPI_EVPN_REPLAY_ALL, 0)))
+	if (!bgp_model_evpn_replay_all_done(base->vrf_id, 1, complete, last_id(0)))
 		return true;
 	bgp_evpn_zebra_replay_done(base, complete);
 	bgp_evpn_zebra_replay_synced(base, base->evpn_info->zebra_sync_id);
@@ -545,13 +650,14 @@ static void rx(int cmd)
 /* zebra's add or delete of the local segment's membership in vni. */
 static void rx_es_evi(int cmd, const char *segment, vni_t vni)
 {
+	struct zapi_evpn_name name = name_of(vni);
 	struct stream *s = bgp_zclient->ibuf;
 	esi_t esi;
 
 	str_to_esi(segment, &esi);
 	stream_reset(s);
 	stream_put(s, &esi, sizeof(esi));
-	stream_putl(s, vni);
+	zapi_evpn_name_encode(s, &name);
 	rx(cmd);
 }
 
@@ -768,15 +874,15 @@ static void zebra_answer(void)
 	while (zebra.answered < nrequests) {
 		struct request request = requests[zebra.answered++];
 
-		if (request.scope == ZAPI_EVPN_REPLAY_ALL) {
+		if (request.all) {
 			zebra_answer_full(request.id);
-		} else if (request.scope == ZAPI_EVPN_REPLAY_L2VNI) {
-			if (request.vni == 100) {
+		} else if (request.name.kind == ZAPI_EVPN_L2) {
+			if (request.name.wire.vni == 100) {
 				zebra_vni_add();
 				zebra_es_evi(0, true);
 				zebra_es_evi(1, true);
 			}
-			bgp_model_evpn_replay_done(request.scope, request.vni, 1, request.id);
+			bgp_model_evpn_replay_done(&request.name, true, request.id);
 		}
 	}
 }
@@ -1138,7 +1244,7 @@ static void segment_kind_cases(void)
 	reconnect();
 	add(200, RED_ID);
 	ok = ok && bgp_model_evpn_replay_all_done(base->vrf_id, 1, true,
-						  last_id(ZAPI_EVPN_REPLAY_ALL, 0));
+						  last_id(0));
 	bgp_evpn_zebra_replay_done(base, true);
 	peers_told = 0;
 	bgp_zclient->sock = 0;
@@ -1155,7 +1261,7 @@ static void segment_kind_cases(void)
 	reconnect();
 	add(200, RED_ID);
 	ok = ok && bgp_model_evpn_replay_all_done(base->vrf_id, 1, true,
-						  last_id(ZAPI_EVPN_REPLAY_ALL, 0));
+						  last_id(0));
 	bgp_evpn_zebra_replay_done(base, true);
 	peers_told = 0;
 	bgp_zclient->sock = 0;
@@ -1443,17 +1549,15 @@ static void cases(void)
 	fresh();
 	add(100, BLUE_ID);
 	add(100, RED_ID);
-	ok = pending(100) && last_id(ZAPI_EVPN_REPLAY_L2VNI, 100) != 0;
-	bgp_model_evpn_replay_done(ZAPI_EVPN_REPLAY_L2VNI, 100, 1,
-				   last_id(ZAPI_EVPN_REPLAY_L2VNI, 100) + 1);
+	ok = pending(100) && last_id(100) != 0;
+	done(100, true, last_id(100) + 1);
 	check("the DONE of another request leaves bd100's replay pending", ok && pending(100));
-	bgp_model_evpn_replay_done(ZAPI_EVPN_REPLAY_L2VNI, 100, 1,
-				   last_id(ZAPI_EVPN_REPLAY_L2VNI, 100));
+	done(100, true, last_id(100));
 	check("the DONE of its request ends it", !pending(100));
 
 	fresh();
 	add_from(NULL, 100, BLUE_ID);
-	bgp_model_evpn_vni_del(NULL, 100);
+	del_from(NULL, 100);
 	check("an add and a delete of no instance change nothing",
 	      live(100) && !strcmp(reason(100), "none") && nrequests == 0);
 
@@ -1531,6 +1635,127 @@ static void cases(void)
 	debug_command("no debug bgp zebra");
 }
 
+/*
+ * zebra's add of its instance of vni, which has the vrf tenant ("" for none) and an
+ * SVI in tenant_vrf_id.
+ */
+static void add_of_tenant(vni_t vni, const char *tenant, vrf_id_t tenant_vrf_id)
+{
+	struct zapi_evpn_name name = name_with(vni, tenant);
+
+	add_named(base, &name, tenant_vrf_id);
+}
+
+static void stop_waiting(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* bgpd's events for ms milliseconds */
+static void run_for(long ms)
+{
+	struct event event;
+	bool over = false;
+
+	event_add_timer_msec(master, stop_waiting, &over, ms, NULL);
+	while (!over && event_fetch(master, &event))
+		event_call(&event);
+}
+
+/* The names that differ from bd100's in one part, each of which zebra could leave out. */
+static void other_name_cases(void)
+{
+	struct zapi_evpn_name names[5];
+	bool ok = true;
+
+	for (size_t i = 0; i < array_size(names); i++)
+		names[i] = name_of(100);
+	names[0].domain[0] = 'x';
+	names[1].entry[0] = 'x';
+	names[2].tenant[0] = 'x';
+	names[3].tenant[0] = '\0';
+	/* the L3VNI of a vrf entry bd100, which has no tenant */
+	names[4].kind = ZAPI_EVPN_L3;
+	names[4].tenant[0] = '\0';
+
+	fresh();
+	ok &= live(100);
+	for (size_t i = 0; i < array_size(names); i++) {
+		ok &= !bgp_model_evpn_live(&names[i]);
+		bgp_model_evpn_vni_del(base, &names[i]);
+		ok &= live(100);
+	}
+	check("a delete whose name differs in one part leaves bd100 live", ok);
+	del(100);
+	for (size_t i = 0; i < array_size(names); i++) {
+		add_named(base, &names[i], RED_ID);
+		ok &= !live(100);
+	}
+	check("an add whose name differs in one part leaves bd100 down", ok);
+	add(100, RED_ID);
+	check("the add of its own name makes it live", live(100));
+}
+
+/* The names of an instance that a commit changes: the tenant and the domain. */
+static void name_cases(void)
+{
+	struct zapi_evpn_name before_100, before_200;
+	uint32_t request;
+	bool ok;
+
+	/* zebra commits first */
+	commit_named("dc", NULL);
+	fresh();
+	add_of_tenant(100, "", VRF_DEFAULT);
+	check("an add without a tenant makes bd100 without vrf live", live(100));
+	del(100);
+	add_of_tenant(100, "default", VRF_DEFAULT);
+	check("an add of the tenant default leaves bd100 without vrf down", !live(100));
+	commit_named("dc", "default");
+	nrequests = 0;
+	add_of_tenant(100, "default", VRF_DEFAULT);
+	check("bgpd's own commit of vrf default then makes it live", live(100));
+	commit();
+
+	/* bgpd commits first */
+	fresh();
+	ok = live(100) && live(200);
+	before_100 = name_of(100);
+	before_200 = name_of(200);
+	ended_100 = ended_200 = 0;
+	commit_named("dc2", "RED");
+	check("what zebra was told of them ends by the names it was told with",
+	      ok && ended_100 == 1 && ended_200 == 1 &&
+		      zapi_evpn_name_same(&ended_name_100, &before_100) &&
+		      zapi_evpn_name_same(&ended_name_200, &before_200));
+	check("a domain of another name ends the bridge domains that were live",
+	      ok && !live(100) && !live(200));
+	check("a domain of another name asks the replay of its bridge domains",
+	      asked_l2(100) == 1 && asked_l2(200) == 1);
+	del(100);
+	add(100, RED_ID);
+	check("zebra's delete and add after its own commit make bd100 live", live(100));
+	commit();
+
+	/* zebra answers a request for an instance it has under another name */
+	fresh();
+	reconnect();
+	add(100, RED_ID);
+	add(200, RED_ID);
+	commit_named("dc", "default");
+	request = last_id(100);
+	check("bd100 of another tenant asks its replay and waits for it",
+	      !live(100) && request && pending(100));
+	done(100, false, request);
+	check("the DONE of an instance zebra does not have ends the wait", !pending(100));
+	bgp_model_evpn_replay_all_done(base->vrf_id, 1, false, last_id(0));
+	nrequests = 0;
+	run_for(1500);
+	check("a full replay that was incomplete after it is asked again", asked_full() == 1);
+	commit();
+	fresh();
+}
+
 int main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -1565,6 +1790,8 @@ int main(int argc, char **argv)
 	foreign_vrf_cases();
 	replay_open_cases();
 	membership_cases();
+	name_cases();
+	other_name_cases();
 	zlog_target_replace(&capture, NULL);
 
 	printf("end.\n");

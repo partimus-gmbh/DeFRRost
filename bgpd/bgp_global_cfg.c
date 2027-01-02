@@ -21,6 +21,7 @@
 /* the flags kept by interface name */
 #include "typesafe.h"
 #include "vrf.h"
+#include "zapi_evpn.h"
 #include "zclient.h"
 
 #include "bgpd/bgpd.h"
@@ -37,6 +38,7 @@
 #include "bgpd/bgp_instance_cfg.h"
 #include "bgpd/bgp_lcommunity.h"
 #include "bgpd/bgp_memory.h"
+#include "bgpd/bgp_model_evpn.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_network.h"
 #include "bgpd/bgp_nht.h"
@@ -144,6 +146,7 @@ enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni, struc
 					       struct bgp_cfg_out *out)
 {
 	struct bgp_local_mac *override = local_mac_find(vni, &mac);
+	struct zapi_evpn_name name;
 	struct ipaddr ip;
 	int rv;
 
@@ -171,7 +174,8 @@ enum bgp_cfg_result bgp_global_local_mac_unset(struct bgp *bgp, vni_t vni, struc
 	 * (bgp_local_mac_override_seq()). No request id: the answer ends
 	 * the wait of no object.
 	 */
-	bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_L2VNI, vni, NULL, 0);
+	if (bgp_model_evpn_vni_name(vni, &name))
+		bgp_zebra_evpn_replay_request(ZAPI_EVPN_REPLAY_INSTANCE, &name, 0);
 	return BGP_CFG_OK;
 }
 

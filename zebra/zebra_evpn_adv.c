@@ -117,7 +117,7 @@ static bool zebra_evpn_adv_hold_same(const struct zebra_evpn_adv_hold *a,
 }
 
 /*
- * ZEBRA_EVPN_IRB_HOLD: vni, MAC, flags (ZEBRA_EVPN_IRB_HOLD_*), the
+ * ZEBRA_EVPN_IRB_HOLD: the name of the instance, MAC, flags (ZEBRA_EVPN_IRB_HOLD_*), the
  * addresses held with it, ZEBRA_EVPN_IRB_HOLD_CHUNK at most per message.
  */
 static void zebra_evpn_adv_hold_send(struct zebra_evpn *zevpn, const struct ethaddr *mac,
@@ -144,7 +144,7 @@ static void zebra_evpn_adv_hold_send(struct zebra_evpn *zevpn, const struct etha
 			SET_FLAG(flags, ZEBRA_EVPN_IRB_HOLD_LAST);
 		s = stream_new(ZEBRA_MAX_PACKET_SIZ);
 		zclient_create_header(s, ZEBRA_EVPN_IRB_HOLD, zebra_vrf_get_evpn_id());
-		stream_putl(s, zevpn->vni);
+		zebra_evpn_name_put(s, zevpn);
 		stream_put(s, mac, ETH_ALEN);
 		stream_putc(s, flags);
 		stream_putw(s, cnt);

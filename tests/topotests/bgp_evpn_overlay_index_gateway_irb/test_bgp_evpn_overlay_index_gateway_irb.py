@@ -922,7 +922,7 @@ def test_advertise_subnet_zebra_restart():
     what the new zebra did not advertise once its replay is complete: the
     removed subnet goes, the surviving one stays advertised without a
     withdrawal in between: r1's bgpd never drops it (its log, "debug bgp
-    zebra", names the swept prefixes) and its path on r2 and r3 keeps its
+    zebra", names the swept subnets) and its path on r2 and r3 keeps its
     last update time, which FRR derives to within a second. Removing the
     setting afterwards withdraws it, which a zebra that missed the setting
     takes for a no-op.
@@ -989,8 +989,8 @@ def test_advertise_subnet_zebra_restart():
     swept = r1.run(
         "grep 'gone with the old zebra' {}/bgpd.log || true".format(r1.gearlogdir)
     )
-    assert "prefix {} gone".format(removed) in swept, swept
-    assert "prefix {} gone".format(prefix) not in swept, swept
+    assert "subnet {} gone".format(removed) in swept, swept
+    assert "subnet {} gone".format(prefix) not in swept, swept
 
     _advertise_subnet(r1, False)
     _, result = topotest.run_and_expect(

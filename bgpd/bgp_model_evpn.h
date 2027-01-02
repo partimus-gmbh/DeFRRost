@@ -61,13 +61,27 @@
 struct bgp;
 struct bgp_model_change;
 struct evpn_bd;
+struct zapi_evpn_name;
 
 /*
- * Whether the object of a bridge domain with vni is live (model mode):
- * zebra's MAC/IP, ES-EVI and IRB hold messages of another VNI are
- * dropped, the replay of the object brings them when it goes live.
+ * Every message of zebra about an instance names it (zapi_evpn.h). It is
+ * of the object of exactly this name, or it is dropped and nothing
+ * remembers it: an object asks for its replay when it is made, and what
+ * zebra has of an object that ended went with it.
  */
-extern bool bgp_model_evpn_vni_live(vni_t vni);
+
+/*
+ * Whether the bridge domain of this name is live: zebra's MAC/IP, ES-EVI
+ * and IRB hold messages of another one are dropped, the replay of the
+ * object brings them when it goes live.
+ */
+extern bool bgp_model_evpn_live(const struct zapi_evpn_name *name);
+
+/* The name of the bridge domain that has vni now, false for none. */
+extern bool bgp_model_evpn_vni_name(vni_t vni, struct zapi_evpn_name *name);
+
+/* The name of the L3VNI bgp_vrf has from zebra, false while it has none. */
+extern bool bgp_model_evpn_l3vni_name(const struct bgp *bgp_vrf, struct zapi_evpn_name *name);
 
 /*
  * Whether it is live by the word of the zebra before alone: this one has not
@@ -95,31 +109,31 @@ extern bool bgp_model_evpn_ipvrf_declared(const struct bgp *bgp);
  * vrf entry's VRF and the vrf entry's instance runs; it originates IP prefix
  * routes only while its RD also has its index (else it imports only).
  *
- * zebra's L3VNI add and delete (model mode): the object of the VRF takes
- * the binding and publishes it where the checks pass, else the message is
- * dropped (no object, another L3VNI than the declared one). rt2 send of the
- * tree, not zebra's filter, decides the L3 attributes of the RT-2.
+ * zebra's L3VNI add and delete (model mode): the object of the name takes
+ * the binding and publishes it where the checks pass, no object: the
+ * message is dropped. vrf_id is the VRF zebra has the L3VNI in. rt2 send of
+ * the tree, not zebra's filter, decides the L3 attributes of the RT-2.
  */
-extern int bgp_model_evpn_l3vni_add(vni_t l3vni, vrf_id_t vrf_id, struct ethaddr *svi_rmac,
-				    struct ethaddr *vrr_rmac, struct ipaddr *originator,
-				    ifindex_t svi_ifindex, bool is_anycast_mac);
-extern int bgp_model_evpn_l3vni_del(vni_t l3vni, vrf_id_t vrf_id);
+extern int bgp_model_evpn_l3vni_add(const struct zapi_evpn_name *name, vrf_id_t vrf_id,
+				    struct ethaddr *svi_rmac, struct ethaddr *vrr_rmac,
+				    struct ipaddr *originator, ifindex_t svi_ifindex,
+				    bool is_anycast_mac);
+extern int bgp_model_evpn_l3vni_del(const struct zapi_evpn_name *name, vrf_id_t vrf_id);
 
 /*
  * The VRF of the tenant instance bgp_vrf goes away (model mode, before the
  * instance gives up its VRF id). What bgpd holds of zebra's state of that
- * VRF cannot be kept current while it is away: zebra's deletes name the
- * VRF's id, which no instance has then. So the instance gives it up first:
- * its L3VNI is unpublished (its routes withdrawn, its imports uninstalled).
- * zebra's prefixes of the VRF are dropped after it, in either mode
- * (bgp_vrf_disable()).
+ * VRF cannot be kept current while it is away. So the instance gives it up
+ * first: its L3VNI is unpublished (its routes withdrawn, its imports
+ * uninstalled). The subnets are the bridge domains', zebra's deletes find
+ * them by name.
  */
 extern void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf);
 
 /*
  * The VRF of the tenant instance bgp_vrf is back (model mode, after the
  * instance took its VRF id): the replay of its IP-VRF is asked, which
- * sends the L3VNI and zebra's whole set of the VRF's prefixes again.
+ * sends the L3VNI again.
  */
 extern void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf);
 
@@ -167,14 +181,14 @@ extern bool bgp_model_evpn_vni_rd_none(vni_t vni, char *buf, size_t size);
 extern bool bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t size);
 
 /*
- * zebra's VNI add and delete (model mode): the object of the VNI takes
+ * zebra's VNI add and delete (model mode): the object of the name takes
  * the binding and goes live where its checks pass; no object: the
  * message is dropped. The return value is the one of the ZAPI callback.
  */
-extern int bgp_model_evpn_vni_add(struct bgp *bgp, vni_t vni, struct ipaddr *vtep,
-				  vrf_id_t tenant_vrf_id, struct in_addr mcast_grp,
-				  ifindex_t svi_ifindex);
-extern int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni);
+extern int bgp_model_evpn_vni_add(struct bgp *bgp, const struct zapi_evpn_name *name,
+				  struct ipaddr *vtep, vrf_id_t tenant_vrf_id,
+				  struct in_addr mcast_grp, ifindex_t svi_ifindex);
+extern int bgp_model_evpn_vni_del(struct bgp *bgp, const struct zapi_evpn_name *name);
 
 /*
  * The echo of zebra's full replay (bgp_evpn_zebra_replay_synced()) for the
@@ -184,6 +198,29 @@ extern int bgp_model_evpn_vni_del(struct bgp *bgp, vni_t vni);
  * add it did not bring is gone with the old zebra. None of vpns is freed.
  */
 extern void bgp_model_evpn_vnis_synced(struct bgp *bgp, struct evpn_bd **vpns, bool complete);
+
+/*
+ * zebra's word on a subnet of the bridge domain name: its object has the
+ * subnet from an add to the delete, and its end takes it along. No VRF is
+ * asked for: zebra's delete can come when the tenant's VRF is gone.
+ */
+extern void bgp_model_evpn_subnet(const struct zapi_evpn_name *name, const struct prefix *p,
+				  bool add);
+
+/*
+ * The echo of zebra's full replay: the subnets an earlier zebra told and
+ * this one did not go, of every bridge domain that is declared.
+ */
+extern void bgp_model_evpn_subnets_synced(void);
+
+/*
+ * Whether a bridge domain of the tenant of the instance bgp_vrf has the
+ * subnet p, and func called with each subnet they have (more than once
+ * where two have it). func changes none.
+ */
+extern bool bgp_model_evpn_ipvrf_has_subnet(const struct bgp *bgp_vrf, const struct prefix *p);
+extern void bgp_model_evpn_ipvrf_subnets(struct bgp *bgp_vrf,
+					 void (*func)(struct bgp *bgp_vrf, const struct prefix *p));
 
 /*
  * The echo of zebra's full replay for the tenant instance bgp_vrf that
@@ -212,12 +249,13 @@ extern void bgp_model_evpn_ipvrf_bds(struct bgp *bgp_vrf,
 
 /*
  * zebra ended the replay of one object (ZEBRA_EVPN_REPLAY_DONE of scope
- * l2vni or ip-vrf, enum zapi_evpn_replay_scope): the object's replay is no
- * longer pending; nothing is swept, the object held no local state. An
- * IP-VRF the DONE (ready) finds without its L3VNI is not asked again until
- * zebra sends the L3VNI's add.
+ * instance, enum zapi_evpn_replay_scope): the object's replay is no longer
+ * pending; nothing is swept, the object held no local state. zebra ends
+ * the request for an instance it does not have too. An IP-VRF the DONE
+ * (ready) finds without its L3VNI is not asked again until zebra sends the
+ * L3VNI's add.
  */
-extern void bgp_model_evpn_replay_done(uint8_t scope, vni_t vni, uint8_t ready, uint32_t id);
+extern void bgp_model_evpn_replay_done(const struct zapi_evpn_name *name, bool ready, uint32_t id);
 
 /*
  * zebra ended a full replay (scope all) with ready, complete and the
@@ -266,9 +304,9 @@ extern void bgp_model_evpn_requests(void);
 
 /*
  * Whether the bridge domain object of vni that old declares stays through
- * a commit to new: new declares vni for the same vpls, the same tenant
- * (the vpls's vrf, none for a pure layer 2 bridge domain) and the same
- * VRF (the tenant's linux-vrf, else its name; default without a tenant).
+ * a commit to new: new declares vni in the same EVPN domain for the same
+ * vpls, the same tenant (the vpls's vrf, none for a pure layer 2 bridge
+ * domain) and the same VRF (the tenant's linux-vrf, else its name; default without a tenant).
  * Else the release retires the object and the apply makes it again: a
  * tenant is a fixed value of a bridge domain, as its VNI is. The type of
  * a vrf entry is no part of it. false where either tree does not declare

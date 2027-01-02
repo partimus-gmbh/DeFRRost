@@ -20,6 +20,7 @@
 #include "table.h"
 #include "vlan.h"
 #include "vxlan.h"
+#include "zapi_evpn.h"
 
 #include "zebra/zebra_router.h"
 #include "zebra/debug.h"
@@ -36,6 +37,7 @@
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -2984,13 +2986,13 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 	if (!client)
 		return 0;
 
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	s = stream_new(ZEBRA_SMALL_PACKET_SIZE + ZAPI_EVPN_NAME_MAX);
 
 	zclient_create_header(s,
 			add ? ZEBRA_LOCAL_ES_EVI_ADD : ZEBRA_LOCAL_ES_EVI_DEL,
 			zebra_vrf_get_evpn_id());
 	stream_put(s, &es->esi, sizeof(esi_t));
-	stream_putl(s, zevpn->vni);
+	zebra_evpn_name_put(s, zevpn);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
@@ -4121,28 +4123,20 @@ static void zebra_evpn_mh_startup_delay_timer_start(const char *rc)
  ****************************************************************************/
 void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS)
 {
-	struct stream *s;
-	vrf_id_t vrf_id;
-	struct ipaddr nh;
-	struct ethaddr rmac;
+	bool add = hdr->command == ZEBRA_EVPN_REMOTE_NH_ADD;
 	struct prefix_evpn dummy_prefix;
-	size_t min_len = 4 + sizeof(nh);
+	char buf[ZAPI_EVPN_NAME_STRLEN];
+	struct zapi_evpn_name name;
+	struct ethaddr rmac = {};
+	uint64_t incarnation;
+	struct ipaddr nh;
 
 	if (!zevpn_client_owns(client))
 		return;
 
-	s = msg;
-
-	/*
-	 * Ensure that the stream sent to us is long enough
-	 */
-	if (hdr->command == ZEBRA_EVPN_REMOTE_NH_ADD)
-		min_len += sizeof(rmac);
-	if (hdr->length < min_len)
+	if (!zapi_evpn_name_decode(msg, &name) || !stream_get_ipaddr(msg, &nh) ||
+	    (add && !stream_get2(&rmac, msg, sizeof(rmac))))
 		return;
-
-	vrf_id = stream_getl(s);
-	stream_get(&nh, s, sizeof(nh));
 
 	memset(&dummy_prefix, 0, sizeof(dummy_prefix));
 	dummy_prefix.family = AF_EVPN;
@@ -4150,27 +4144,19 @@ void zebra_evpn_proc_remote_nh(ZAPI_HANDLER_ARGS)
 	dummy_prefix.prefix.route_type = BGP_EVPN_AD_ROUTE;
 	dummy_prefix.prefix.ead_addr.ip.ipa_type = nh.ipa_type;
 
-	if (hdr->command == ZEBRA_EVPN_REMOTE_NH_ADD) {
-		stream_get(&rmac, s, sizeof(rmac));
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES) {
-			struct zebra_vrf *nh_zvrf = zebra_vrf_lookup_by_id(vrf_id);
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("evpn remote nh %pIA rmac %pEA %s of %s", &nh, &rmac,
+			   add ? "add" : "del", zapi_evpn_name_str(&name, buf, sizeof(buf)));
+	incarnation = zevpn_msg_applied(ZAPI_EVPN_L3, &name, "EVPN_REMOTE_NH");
+	if (!incarnation)
+		return;
 
-			zlog_debug("evpn remote nh %pIA rmac %pEA add (%s:%u:%u)%pFX", &nh, &rmac,
-				   zvrf_name(nh_zvrf), vrf_id, nh_zvrf ? nh_zvrf->table_id : 0,
-				   &dummy_prefix);
-		}
-		zebra_rib_queue_evpn_route_add(vrf_id, &rmac, &nh, (struct prefix *)&dummy_prefix,
-					       client);
-	} else {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES) {
-			struct zebra_vrf *nh_zvrf = zebra_vrf_lookup_by_id(vrf_id);
-
-			zlog_debug("evpn remote nh %pIA del (%s:%u:%u)%pFX", &nh,
-				   zvrf_name(nh_zvrf), vrf_id, nh_zvrf ? nh_zvrf->table_id : 0,
-				   &dummy_prefix);
-		}
-		zebra_rib_queue_evpn_route_del(vrf_id, &nh, (struct prefix *)&dummy_prefix, client);
-	}
+	if (add)
+		zebra_rib_queue_evpn_route_add(name.wire.vni, incarnation, &rmac, &nh,
+					       (struct prefix *)&dummy_prefix, client);
+	else
+		zebra_rib_queue_evpn_route_del(name.wire.vni, incarnation, &nh,
+					       (struct prefix *)&dummy_prefix, client);
 }
 
 /*****************************************************************************/

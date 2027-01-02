@@ -10,6 +10,7 @@
 #define _FRR_BGP_EVPN_MH_H
 
 #include "vxlan.h"
+#include "zapi_evpn.h"
 #include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd.h"
 #include "bgp_evpn.h"
@@ -300,11 +301,15 @@ struct bgp_evpn_nh {
 	struct bgp_path_info *ref_pi;
 	/* List of VRF paths using this nexthop */
 	struct list *pi_list;
+	/* the L3VNI zebra was told rmac for: the delete says the same name */
+	struct zapi_evpn_name told_of;
 	uint8_t flags;
-/* rmac is chosen: zebra has it, and a new zebra gets it with the replay */
+/* rmac is chosen, while the VRF has its L3VNI: a new zebra gets it with the L3VNI's add */
 #define BGP_EVPN_NH_READY_FOR_ZEBRA (1 << 0)
 /* on bgp_mh_info->pend_nh_list */
 #define BGP_EVPN_NH_PENDING (1 << 1)
+/* zebra was told of it, for told_of */
+#define BGP_EVPN_NH_TOLD (1 << 2)
 };
 
 /* multihoming information stored in bgp_master */
@@ -488,6 +493,11 @@ extern void bgp_evpn_nh_show(struct vty *vty, bool uj);
 extern void bgp_evpn_path_nh_add(struct bgp *bgp_vrf, struct bgp_path_info *pi);
 extern void bgp_evpn_path_nh_del(struct bgp *bgp_vrf, struct bgp_path_info *pi);
 extern void bgp_evpn_path_nh_settle(void);
+/*
+ * bgp_vrf has its L3VNI, from an add of zebra, or has none any more: zebra is
+ * told every next hop there is, or the end of each it was told of.
+ */
+extern void bgp_evpn_nh_l3vni_changed(struct bgp *bgp_vrf);
 extern void bgp_evpn_mh_config_ead_export_rt(struct bgp *bgp, struct ecommunity *ecom, bool del);
 
 void bgp_evpn_vtep_ip_to_attr_nh(const struct ipaddr *vtep_ip, struct attr *attr);

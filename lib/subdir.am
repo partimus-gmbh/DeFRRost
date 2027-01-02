@@ -139,6 +139,7 @@ lib_libfrr_la_SOURCES = \
 	lib/yang_enum.c \
 	lib/yang_translator.c \
 	lib/yang_wrappers.c \
+	lib/zapi_evpn.c \
 	lib/zclient.c \
 	lib/zlog.c \
 	lib/zlog_5424.c \
@@ -339,6 +340,7 @@ nobase_pkginclude_HEADERS += \
 	lib/yang_enum.h \
 	lib/yang_translator.h \
 	lib/yang_wrappers.h \
+	lib/zapi_evpn.h \
 	lib/zclient.h \
 	lib/zebra.h \
 	lib/zlog.h \

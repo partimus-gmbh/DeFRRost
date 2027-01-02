@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The name of an EVPN instance in a message, see zapi_evpn.h.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include "stream.h"
+#include "zapi_evpn.h"
+#include "zclient.h"
+
+static void name_part_set(char *part, const char *value)
+{
+	size_t len = strlcpy(part, value, ZAPI_EVPN_NAMSIZ);
+
+	assert(len < ZAPI_EVPN_NAMSIZ);
+}
+
+static void name_set(struct zapi_evpn_name *name, enum zapi_evpn_kind kind, const char *domain,
+		     const char *entry, const char *tenant, vni_t vni)
+{
+	memset(name, 0, sizeof(*name));
+	name->kind = kind;
+	name_part_set(name->domain, domain);
+	name_part_set(name->entry, entry);
+	name_part_set(name->tenant, tenant);
+	name->wire.encap = EVPN_ENCAP_VXLAN;
+	name->wire.vni = vni;
+}
+
+void zapi_evpn_name_l2(struct zapi_evpn_name *name, const char *domain, const char *vpls,
+		       const char *tenant, vni_t vni)
+{
+	name_set(name, ZAPI_EVPN_L2, domain, vpls, tenant, vni);
+}
+
+void zapi_evpn_name_l3(struct zapi_evpn_name *name, const char *domain, const char *vrf,
+		       vni_t l3vni)
+{
+	name_set(name, ZAPI_EVPN_L3, domain, vrf, "", l3vni);
+}
+
+bool zapi_evpn_name_same(const struct zapi_evpn_name *a, const struct zapi_evpn_name *b)
+{
+	return a->kind == b->kind && a->wire.encap == b->wire.encap &&
+	       a->wire.vni == b->wire.vni && !strcmp(a->domain, b->domain) &&
+	       !strcmp(a->entry, b->entry) && !strcmp(a->tenant, b->tenant);
+}
+
+static void name_part_encode(struct stream *s, const char *part)
+{
+	size_t len = strnlen(part, ZAPI_EVPN_NAMSIZ);
+
+	assert(len < ZAPI_EVPN_NAMSIZ);
+	stream_putc(s, len);
+	stream_put(s, part, len);
+}
+
+void zapi_evpn_name_encode(struct stream *s, const struct zapi_evpn_name *name)
+{
+	stream_putc(s, name->kind);
+	name_part_encode(s, name->domain);
+	name_part_encode(s, name->entry);
+	name_part_encode(s, name->tenant);
+	stream_putc(s, name->wire.encap);
+	stream_putl(s, name->wire.vni);
+}
+
+static bool name_part_decode(struct stream *s, char *part)
+{
+	uint8_t len;
+
+	if (!stream_getc2(s, &len) || len >= ZAPI_EVPN_NAMSIZ || !stream_get2(part, s, len))
+		return false;
+	part[len] = '\0';
+	return strlen(part) == len;
+}
+
+bool zapi_evpn_name_decode(struct stream *s, struct zapi_evpn_name *name)
+{
+	uint8_t kind, encap;
+
+	memset(name, 0, sizeof(*name));
+	if (!stream_getc2(s, &kind) || (kind != ZAPI_EVPN_L2 && kind != ZAPI_EVPN_L3))
+		return false;
+	name->kind = kind;
+	if (!name_part_decode(s, name->domain) || !name_part_decode(s, name->entry) ||
+	    !name_part_decode(s, name->tenant))
+		return false;
+	if (!name->domain[0] || !name->entry[0] || (kind == ZAPI_EVPN_L3 && name->tenant[0]))
+		return false;
+	/* the value of another encapsulation has a form this decoder does not know */
+	if (!stream_getc2(s, &encap) || encap != EVPN_ENCAP_VXLAN)
+		return false;
+	name->wire.encap = encap;
+	return stream_getl2(s, &name->wire.vni);
+}
+
+void zapi_evpn_replay_encode(struct stream *s, const struct zapi_evpn_replay *request)
+{
+	stream_putc(s, request->scope);
+	if (request->scope == ZAPI_EVPN_REPLAY_INSTANCE)
+		zapi_evpn_name_encode(s, &request->name);
+	stream_putl(s, request->id);
+}
+
+bool zapi_evpn_replay_decode(struct stream *s, struct zapi_evpn_replay *request)
+{
+	memset(request, 0, sizeof(*request));
+	if (!stream_getc2(s, &request->scope))
+		return false;
+	switch (request->scope) {
+	case ZAPI_EVPN_REPLAY_ALL:
+		break;
+	case ZAPI_EVPN_REPLAY_INSTANCE:
+		if (!zapi_evpn_name_decode(s, &request->name))
+			return false;
+		break;
+	default:
+		return false;
+	}
+	return stream_getl2(s, &request->id);
+}
+
+void zapi_evpn_replay_done_encode(struct stream *s, const struct zapi_evpn_replay_done *done)
+{
+	stream_putc(s, done->complete);
+	stream_putc(s, done->ready);
+	zapi_evpn_replay_encode(s, &done->request);
+}
+
+bool zapi_evpn_replay_done_decode(struct stream *s, struct zapi_evpn_replay_done *done)
+{
+	uint8_t complete, ready;
+
+	memset(done, 0, sizeof(*done));
+	if (!stream_getc2(s, &complete) || !stream_getc2(s, &ready))
+		return false;
+	done->complete = complete;
+	done->ready = ready;
+	return zapi_evpn_replay_decode(s, &done->request);
+}
+
+const char *zapi_evpn_name_str(const struct zapi_evpn_name *name, char *buf, size_t size)
+{
+	if (name->kind == ZAPI_EVPN_L3)
+		snprintfrr(buf, size, "vrf %s L3VNI %u (domain %s)", name->entry, name->wire.vni,
+			   name->domain);
+	else
+		snprintfrr(buf, size, "vpls %s VNI %u (domain %s, %s%s)", name->entry,
+			   name->wire.vni, name->domain, name->tenant[0] ? "vrf " : "no vrf",
+			   name->tenant);
+	return buf;
+}

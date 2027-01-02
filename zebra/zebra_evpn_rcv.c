@@ -17,6 +17,7 @@
 #include "zebra/debug.h"
 #include "zebra/zebra_errors.h"
 #include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_evpn_l2.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
@@ -1076,7 +1077,9 @@ static bool zebra_evpn_rcv_get_ip(struct stream *s, struct ipaddr *ip)
 void zebra_evpn_rcv_zapi_peers(ZAPI_HANDLER_ARGS)
 {
 	struct zebra_evpn_rcv_path *paths = NULL;
+	struct zapi_evpn_name name;
 	struct zebra_evpn *zevpn;
+	uint64_t incarnation;
 	struct ethaddr mac;
 	uint16_t count;
 	uint8_t complete;
@@ -1085,7 +1088,7 @@ void zebra_evpn_rcv_zapi_peers(ZAPI_HANDLER_ARGS)
 	if (!zebra_evpn_on_vrf(zvrf))
 		return;
 
-	if (!stream_getl2(msg, &vni) || !stream_get2(&mac.octet, msg, ETH_ALEN) ||
+	if (!zapi_evpn_name_decode(msg, &name) || !stream_get2(&mac.octet, msg, ETH_ALEN) ||
 	    !stream_getw2(msg, &count) || !stream_getc2(msg, &complete))
 		return;
 	for (uint i = 0; i < count; i++) {
@@ -1100,12 +1103,15 @@ void zebra_evpn_rcv_zapi_peers(ZAPI_HANDLER_ARGS)
 		}
 	}
 
+	vni = name.wire.vni;
 	if (IS_ZEBRA_DEBUG_VXLAN)
 		zlog_debug("Recv MACIP PEERS VNI %u MAC %pEA paths %u%s from %s", vni, &mac, count,
 			   complete ? "" : " (incomplete)", zebra_route_string(client->proto));
 
-	zevpn = zebra_evpn_lookup(vni);
-	if (!zevpn) {
+	/* applied here and now: to the instance of this life, if it is there */
+	incarnation = zevpn_msg_applied(ZAPI_EVPN_L2, &name, "MACIP PEERS");
+	zevpn = incarnation ? zebra_evpn_lookup(vni) : NULL;
+	if (!zevpn || zevpn->incarnation != incarnation) {
 		darr_free(paths);
 		return;
 	}

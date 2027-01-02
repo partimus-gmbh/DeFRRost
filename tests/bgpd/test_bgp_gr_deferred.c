@@ -75,8 +75,8 @@ bool __wrap_bgp_zebra_evpn_connected(void)
 	return true;
 }
 
-void __wrap_bgp_zebra_evpn_replay_request(uint8_t scope, vni_t vni, const char *vrf_name,
-					  uint32_t id)
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
 {
 }
 
@@ -493,6 +493,7 @@ static void start(void)
 	};
 	char text[1024] = "";
 	static const vni_t vnis[] = { 100, 200 };
+	struct zapi_evpn_name name;
 	struct in_addr mcast = {};
 	struct ipaddr vtep;
 	union sockunion su;
@@ -507,7 +508,8 @@ static void start(void)
 	given("the default instance", !!bgp);
 	str2ipaddr("192.0.2.1", &vtep);
 	for (size_t i = 0; i < array_size(bds); i++) {
-		bgp_model_evpn_vni_add(bgp, vnis[i], &vtep, VRF_DEFAULT, mcast, 1100 + i);
+		zapi_evpn_name_l2(&name, "dc", i ? "bd200" : "bd100", "", vnis[i]);
+		bgp_model_evpn_vni_add(bgp, &name, &vtep, VRF_DEFAULT, mcast, 1100 + i);
 		bds[i] = evpn_bd_lookup(bgp, vnis[i]);
 		given("a live bridge domain", bds[i] && evpn_bd_is_live(bds[i]));
 	}

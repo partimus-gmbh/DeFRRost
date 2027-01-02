@@ -1019,6 +1019,13 @@ tests_lib_test_zapi_nexthop_cmp_LDADD = $(ALL_TESTS_LDADD)
 tests_lib_test_zapi_nexthop_cmp_SOURCES = tests/lib/test_zapi_nexthop_cmp.c
 EXTRA_DIST += tests/lib/test_zapi_nexthop_cmp.py
 
+check_PROGRAMS += tests/lib/test_zapi_evpn
+tests_lib_test_zapi_evpn_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_zapi_evpn_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_zapi_evpn_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_zapi_evpn_SOURCES = tests/lib/test_zapi_evpn.c
+EXTRA_DIST += tests/lib/test_zapi_evpn.py
+
 check_PROGRAMS += tests/lib/test_zclient_refused_encode
 tests_lib_test_zclient_refused_encode_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_zclient_refused_encode_CPPFLAGS = $(TESTS_CPPFLAGS)

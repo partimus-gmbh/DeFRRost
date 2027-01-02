@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The name of an EVPN instance in a message between bgpd and zebra.
+ *
+ * An instance is a bridge domain in an EVPN domain (L2) or the L3VNI of a
+ * vrf entry (L3). A message about it carries this name, and its receiver
+ * applies it to the instance of exactly this name or to none: a VNI alone
+ * is given again, to another bridge domain or another tenant, while a
+ * message about the one that had it is under way.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _FRR_ZAPI_EVPN_H
+#define _FRR_ZAPI_EVPN_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* vni_t */
+#include "vxlan.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct stream;
+
+/*
+ * What identifies an instance's traffic on the wire: a kind, then the
+ * value of that kind. VXLAN is the one kind that is built. The others have
+ * their number, the decoder refuses them.
+ */
+enum evpn_encap {
+	EVPN_ENCAP_VXLAN = 1,
+	EVPN_ENCAP_MPLS = 2,
+	EVPN_ENCAP_SRV6 = 3,
+};
+
+struct evpn_wire_id {
+	enum evpn_encap encap;
+	/* EVPN_ENCAP_VXLAN */
+	vni_t vni;
+};
+
+enum zapi_evpn_kind {
+	/* a bridge domain in an EVPN domain */
+	ZAPI_EVPN_L2 = 1,
+	/* the L3VNI of a vrf entry */
+	ZAPI_EVPN_L3 = 2,
+};
+
+/* A name of the configuration has 1 to 64 characters, with its end. */
+#define ZAPI_EVPN_NAMSIZ 65
+
+struct zapi_evpn_name {
+	enum zapi_evpn_kind kind;
+	char domain[ZAPI_EVPN_NAMSIZ];
+	/* the vpls (L2) or the vrf entry (L3) */
+	char entry[ZAPI_EVPN_NAMSIZ];
+	/* L2: the vrf entry the vpls names, "" for none. L3: always "" */
+	char tenant[ZAPI_EVPN_NAMSIZ];
+	/*
+	 * The instance's own identity and nothing else. One that belongs to
+	 * a target (a downstream VNI) is a field of the message.
+	 */
+	struct evpn_wire_id wire;
+};
+
+/*
+ * The most octets a name has in a message: the kind, three strings with
+ * their lengths, the encapsulation and the VNI. The buffer of a message
+ * with a name has this much beside the rest of the message.
+ */
+#define ZAPI_EVPN_NAME_MAX (1 + 3 * ZAPI_EVPN_NAMSIZ + 1 + 4)
+
+/*
+ * The names of a bridge domain and of an L3VNI from every part of them,
+ * so that a sender cannot leave one out. A string that does not fit is a
+ * defect of the caller: no name is cut, two never become one.
+ */
+extern void zapi_evpn_name_l2(struct zapi_evpn_name *name, const char *domain, const char *vpls,
+			      const char *tenant, vni_t vni);
+extern void zapi_evpn_name_l3(struct zapi_evpn_name *name, const char *domain, const char *vrf,
+			      vni_t l3vni);
+
+/* Whether both name the same instance: every part of them is equal. */
+extern bool zapi_evpn_name_same(const struct zapi_evpn_name *a, const struct zapi_evpn_name *b);
+
+/* name at the end of s. */
+extern void zapi_evpn_name_encode(struct stream *s, const struct zapi_evpn_name *name);
+
+/*
+ * The name s goes on with. False if there is none, and name is not to be
+ * used then: the message ends in it, a kind or an encapsulation is not one
+ * that is built, a string is too long, has a NUL in it or is empty where a
+ * name has to be, or an L3VNI has a tenant.
+ */
+extern bool zapi_evpn_name_decode(struct stream *s, struct zapi_evpn_name *name);
+
+/*
+ * bgpd's request for zebra's EVPN state (ZEBRA_EVPN_REPLAY): all of it, or
+ * what zebra has of one instance. id is echoed in the end of the replay,
+ * 0 for a request nobody waits for.
+ */
+struct zapi_evpn_replay {
+	uint8_t scope; /* enum zapi_evpn_replay_scope */
+	/* ZAPI_EVPN_REPLAY_INSTANCE */
+	struct zapi_evpn_name name;
+	uint32_t id;
+};
+
+/*
+ * The end of a replay (ZEBRA_EVPN_REPLAY_DONE), with the scope, the name
+ * and the id of the request, id 0 for a replay nobody asked for.
+ */
+struct zapi_evpn_replay_done {
+	/* the kernel was read whole */
+	bool complete;
+	/* else EVPN is off, and zebra keeps the request until it goes on */
+	bool ready;
+	struct zapi_evpn_replay request;
+};
+
+/* The body of each message, behind its header. The decoders are false for one that is none. */
+extern void zapi_evpn_replay_encode(struct stream *s, const struct zapi_evpn_replay *request);
+extern bool zapi_evpn_replay_decode(struct stream *s, struct zapi_evpn_replay *request);
+extern void zapi_evpn_replay_done_encode(struct stream *s,
+					 const struct zapi_evpn_replay_done *done);
+extern bool zapi_evpn_replay_done_decode(struct stream *s, struct zapi_evpn_replay_done *done);
+
+/* The longest text of zapi_evpn_name_str(), with its end. */
+#define ZAPI_EVPN_NAME_STRLEN (3 * ZAPI_EVPN_NAMSIZ + 64)
+
+/* name for a log line, in buf, which is returned. */
+extern const char *zapi_evpn_name_str(const struct zapi_evpn_name *name, char *buf, size_t size);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _FRR_ZAPI_EVPN_H */
