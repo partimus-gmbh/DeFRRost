@@ -21,10 +21,11 @@ static void report(const char *name, bool ok)
 }
 
 static const char *const event_names[NHG_FIB_EVENTS] = {
-	[NHG_FIB_WANTED] = "wanted",	 [NHG_FIB_OUTDATED] = "outdated",
-	[NHG_FIB_LOST] = "lost",	 [NHG_FIB_FORGOTTEN] = "forgotten",
-	[NHG_FIB_SENT] = "sent",	 [NHG_FIB_NOT_SENT] = "not sent",
-	[NHG_FIB_ACCEPTED] = "accepted", [NHG_FIB_REFUSED] = "refused",
+	[NHG_FIB_WANTED] = "wanted",	   [NHG_FIB_OUTDATED] = "outdated",
+	[NHG_FIB_LOST] = "lost",	   [NHG_FIB_FORGOTTEN] = "forgotten",
+	[NHG_FIB_SENT] = "sent",	   [NHG_FIB_NOT_SENT] = "not sent",
+	[NHG_FIB_ACCEPTED] = "accepted",   [NHG_FIB_REFUSED] = "refused",
+	[NHG_FIB_EXCHANGED] = "exchanged", [NHG_FIB_TAKEN_BEFORE] = "taken before",
 };
 
 /* one event with what is asked beside the state */
@@ -61,8 +62,10 @@ static bool can_happen(const struct nhg_fib_state *state, enum nhg_fib_event eve
 		return !state->queued;
 	case NHG_FIB_WANTED:
 	case NHG_FIB_OUTDATED:
+	case NHG_FIB_EXCHANGED:
 	case NHG_FIB_LOST:
 	case NHG_FIB_FORGOTTEN:
+	case NHG_FIB_TAKEN_BEFORE:
 	case NHG_FIB_ACCEPTED:
 	case NHG_FIB_REFUSED:
 		return true;
@@ -103,10 +106,13 @@ static bool holds(const struct nhg_fib_state *before, const struct step *step,
 	ok &= is(possible(after), "stale is said of something", before, step);
 	ok &= is(action != NHG_FIB_SEND || step->usable, "only a usable group is sent", before,
 		 step);
-	ok &= is(action != NHG_FIB_SEND || !after->queued, "one request at a time", before, step);
+	ok &= is(action != NHG_FIB_SEND || !after->queued || step->event == NHG_FIB_EXCHANGED,
+		 "one request at a time but for other members", before, step);
 	ok &= is(action == NHG_FIB_NOTHING || answer ||
-			 (step->event == NHG_FIB_WANTED && action == NHG_FIB_SEND),
-		 "only who wants the group and an answer lead to something", before, step);
+			 ((step->event == NHG_FIB_WANTED || step->event == NHG_FIB_EXCHANGED) &&
+			  action == NHG_FIB_SEND),
+		 "only who wants or changes the group and an answer lead to something", before,
+		 step);
 
 	/* what is or may be in the dataplane is known until it is gone */
 	if (before->installed && !after->installed)
@@ -115,8 +121,17 @@ static bool holds(const struct nhg_fib_state *before, const struct step *step,
 	if (before->queued && !after->queued)
 		ok &= is(answer || step->event == NHG_FIB_FORGOTTEN,
 			 "a request is on its way until its answer", before, step);
+	if (step->event == NHG_FIB_EXCHANGED)
+		ok &= is((action == NHG_FIB_SEND) == step->usable && !current(after) &&
+				 after->installed == before->installed &&
+				 after->queued == before->queued,
+			 "other members are sent at once, over a request on its way", before, step);
 	if (step->event == NHG_FIB_ACCEPTED)
 		ok &= is(after->installed, "what was accepted is there", before, step);
+	if (step->event == NHG_FIB_TAKEN_BEFORE)
+		ok &= is(after->installed == (before->installed || before->queued) &&
+				 after->queued == before->queued && after->stale == before->stale,
+			 "what was taken before the last request is there, no more", before, step);
 
 	/* the one way to be current */
 	if (current(after) && !current(before))
@@ -224,7 +239,8 @@ static bool every_two_events(void)
 
 					/* an answer of before the loss or the change counts for nothing */
 					if ((first.event == NHG_FIB_LOST ||
-					     first.event == NHG_FIB_OUTDATED) &&
+					     first.event == NHG_FIB_OUTDATED ||
+					     (first.event == NHG_FIB_EXCHANGED && !first.usable)) &&
 					    second.event == NHG_FIB_ACCEPTED)
 						ok &= is(action != NHG_FIB_TELL_INSTALLED &&
 								 !current(&two),

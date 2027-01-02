@@ -73,6 +73,12 @@ enum nhg_fib_event {
 	NHG_FIB_WANTED,
 	/* the group's members, or by another hand the object, changed since */
 	NHG_FIB_OUTDATED,
+	/*
+	 * the group was given other members than the last request named: it is
+	 * sent now if it can be, also behind a request on its way, whose answer
+	 * does not count then
+	 */
+	NHG_FIB_EXCHANGED,
 	/* the dataplane dropped the object */
 	NHG_FIB_LOST,
 	/* what was sent and answered so far was a pretence */
@@ -80,6 +86,8 @@ enum nhg_fib_event {
 	/* a request is on its way, or could not be handed over */
 	NHG_FIB_SENT,
 	NHG_FIB_NOT_SENT,
+	/* the dataplane took a request before the last one, whose answer is to come */
+	NHG_FIB_TAKEN_BEFORE,
 	/* the answer to the last request */
 	NHG_FIB_ACCEPTED,
 	NHG_FIB_REFUSED,
@@ -99,7 +107,7 @@ enum nhg_fib_action {
 
 /*
  * Take the state over an event. usable: the group can be sent as it is now,
- * asked for when it is wanted and at an answer. named: the last request named
+ * asked for when it is wanted, with other members and at an answer. named: the last request named
  * the members the group has now, asked for at an answer.
  */
 extern enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fib_event event,
@@ -126,13 +134,6 @@ extern void nhg_fib_hold(const struct nhg_fib *fib, struct nhg_fib_member *membe
 /* The kernel took the last request. members: those as they are now. */
 extern void nhg_fib_taken(struct nhg_fib *fib, const struct nhg_fib_member *members,
 			  uint16_t count);
-
-/*
- * Another entry has the id from now on: what the dataplane has under it, and
- * what became of the routes by it, is the same. An answer to a request before
- * is not the new entry's.
- */
-extern void nhg_fib_take_over(struct nhg_fib *fib, struct nhg_fib *before);
 
 /*
  * The kernel dropped nexthops. Whether it has the group still, without a gap

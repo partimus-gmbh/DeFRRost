@@ -30,6 +30,10 @@ enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fib_event
 	case NHG_FIB_OUTDATED:
 		state->stale = state->installed || state->queued;
 		return NHG_FIB_NOTHING;
+	case NHG_FIB_EXCHANGED:
+		/* one that cannot be sent waits: the answer says what is there */
+		state->stale = state->installed || state->queued;
+		return usable ? NHG_FIB_SEND : NHG_FIB_NOTHING;
 	case NHG_FIB_LOST:
 		/* the request on its way may have been taken before the loss */
 		state->installed = false;
@@ -43,7 +47,11 @@ enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fib_event
 		state->stale = false;
 		return NHG_FIB_NOTHING;
 	case NHG_FIB_NOT_SENT:
-		state->stale = state->installed;
+		state->stale = state->installed || state->queued;
+		return NHG_FIB_NOTHING;
+	case NHG_FIB_TAKEN_BEFORE:
+		/* if the last one is refused this is what the dataplane has */
+		state->installed = state->installed || state->queued;
 		return NHG_FIB_NOTHING;
 	case NHG_FIB_ACCEPTED:
 		/*
@@ -150,15 +158,6 @@ void nhg_fib_taken(struct nhg_fib *fib, const struct nhg_fib_member *members, ui
 		if (named)
 			named->held = true;
 	}
-}
-
-void nhg_fib_take_over(struct nhg_fib *fib, struct nhg_fib *before)
-{
-	assert(!fib->request && !fib->members);
-	*fib = *before;
-	*before = (struct nhg_fib){};
-	fib->request = 0;
-	fib->skip_kernel = false;
 }
 
 bool nhg_fib_holds(struct nhg_fib *fib, bool (*dropped)(uint32_t id))

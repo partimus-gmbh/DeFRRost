@@ -228,6 +228,17 @@ for family in FAMILIES:
         TestBgpEvpnTenantImport.okfail("a VTEP of a segment, %s: %s:" % (family, case))
 for family in FAMILIES:
     for case in (
+        "with its first leaf",
+        "not for a leaf without a router MAC",
+        "once for the leaf's router MAC",
+        "once without a leaf that goes",
+        "once for a leaf that is back with its hosts",
+        "once without the leaf that has no host",
+        "not for the end of a leaf without a router MAC",
+    ):
+        TestBgpEvpnTenantImport.okfail("a group is said, %s: %s:" % (family, case))
+for family in FAMILIES:
+    for case in (
         "the group ends, zebra is told of its host",
         "the group starts, zebra is told of its host",
         "the groups off, the segment leaves the tenant: not a word",

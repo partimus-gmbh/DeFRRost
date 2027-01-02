@@ -216,6 +216,40 @@ for device in ["own device", "svd"]:
 
 for device in ["own device", "svd"]:
     for case in [
+        "exchange, a leaf goes from the members",
+        "exchange, then its hold ends",
+        "exchange, it is back among the members",
+        "exchange, then it is held",
+        "exchange, a leaf's hold ends",
+        "exchange, then it goes from the members",
+        "exchange, a leaf is held",
+        "exchange, then it is among the members",
+        "exchange, the same members",
+        "exchange, members that cannot be used",
+        "used, the route: members that cannot be used",
+        "used, the route: members that cannot be used, the last group",
+        "exchange, members that can be used again",
+        "used, the route: members that can be used again",
+        "used, the route: members that can be used again, the last group",
+        "exchange, both leaves go",
+        "exchange, each has another leaf again",
+        "used, the route: another leaf by the members",
+        "used, the route: another leaf by its hold",
+        "exchange, devices looked for",
+        "the cases of what an exchange costs ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for device in ["own device", "svd"]:
+    for case in [
+        "exchange, the entry behind any two events",
+        "exchange, the references behind any two events",
+        "the cases of two events ran to their end",
+    ]:
+        TestZebraEvpnNextHop.okfail("%s: %s" % (device, case))
+
+for device in ["own device", "svd"]:
+    for case in [
         "router MAC: a sweep, two forms: a route's next hop",
         "router MAC: a sweep, two forms: another route's, mapped",
         "router MAC, two forms: a segment has the same as IPv4",

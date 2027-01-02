@@ -53,3 +53,8 @@ bool nhg_life_tells(bool could, bool can, bool same, bool by_object)
 {
 	return could != can || (can && !same && !by_object);
 }
+
+uint32_t nhg_member_refs(bool member, uint32_t refs)
+{
+	return member ? refs + 1 : 0;
+}

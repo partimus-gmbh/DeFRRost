@@ -239,7 +239,9 @@ static size_t told_neighbors, told_groups;
 static bool told_in_order;
 /* each member of a group named RED's L3VNI, and brought no interface and no router MAC */
 static bool told_by_name = true;
-static unsigned int members_said;
+static unsigned int members_said, groups_said;
+/* the members of the group that was said last */
+static size_t said_size;
 
 static bool neighbor_told(const struct ipaddr *vtep)
 {
@@ -302,6 +304,8 @@ enum zclient_send_status __wrap_zclient_nhg_send(struct zclient *zclient, int cm
 		return ZCLIENT_SEND_SUCCESS;
 	}
 	given("room for a group", i < array_size(told_group));
+	groups_said++;
+	said_size = api_nhg->nexthop_num;
 	g = &told_group[i];
 	*g = (struct told_group){ .id = api_nhg->id, .size = api_nhg->nexthop_num };
 	given("room for its members", g->size <= array_size(g->member));
@@ -1932,6 +1936,68 @@ static void segment_member_cases(void)
 	withdraw(&carrier);
 }
 
+/* How often zebra was told of a group since groups_said was 0, and the last one's members */
+static void check_group_said(const char *family, const char *what, unsigned int often, size_t size)
+{
+	char name[200];
+
+	drain_all();
+	snprintfrr(name, sizeof(name), "a group is said, %s: %s", family, what);
+	if (groups_said != often || said_size != size)
+		printf("  said %u times, %zu members the last time\n", groups_said, said_size);
+	check(name, groups_said == often && said_size == size);
+	groups_said = 0;
+}
+
+/*
+ * A second leaf of a segment comes, gets a host and goes. zebra is told of the
+ * group when its members are others than it was told, and of nothing else: the
+ * leaf is one from its first router MAC on.
+ */
+static void segment_said_cases(void)
+{
+	struct form far = usable[0];
+	const struct route carrier = { &usable[0], 228 }, other = { &far, 229 };
+	esi_t esi;
+
+	str_to_esi("03:00:00:5e:00:53:00:00:00:10", &esi);
+	far.nexthop = OTHER_VTEP;
+	bgp_zclient->sock = open("/dev/null", O_WRONLY);
+	given("a zebra", bgp_zclient->sock >= 0);
+	receive(&carrier);
+	receive(&other);
+	for (int v6 = 0; v6 < FAMILIES; v6++) {
+		const char *family = v6 ? "IPv6" : "IPv4";
+		struct form f = usable[0], g = far;
+		const struct route host = { &f, 230, v6 }, second = { &g, 231, v6 };
+
+		f.esi = g.esi = &esi;
+		ad_route_set(&esi, &carrier, true);
+		groups_said = 0;
+		receive(&host);
+		check_group_said(family, "with its first leaf", 1, 1);
+		ad_route_set(&esi, &other, true);
+		check_group_said(family, "not for a leaf without a router MAC", 0, 1);
+		receive(&second);
+		check_group_said(family, "once for the leaf's router MAC", 1, 2);
+		ad_route_set(&esi, &other, false);
+		check_group_said(family, "once without a leaf that goes", 1, 1);
+		ad_route_set(&esi, &other, true);
+		check_group_said(family, "once for a leaf that is back with its hosts", 1, 2);
+		withdraw(&second);
+		check_group_said(family, "once without the leaf that has no host", 1, 1);
+		ad_route_set(&esi, &other, false);
+		check_group_said(family, "not for the end of a leaf without a router MAC", 0, 1);
+		withdraw(&host);
+		ad_route_set(&esi, &carrier, false);
+	}
+	withdraw(&other);
+	withdraw(&carrier);
+	drain_all();
+	close(bgp_zclient->sock);
+	bgp_zclient->sock = -1;
+}
+
 /*
  * Zebra is told of a host route again when it goes by another way: with the
  * group of its own family, and not when the groups are off.
@@ -2537,6 +2603,7 @@ int main(int argc, char **argv)
 	segment_rmac_cases();
 	segment_zero_cases();
 	segment_member_cases();
+	segment_said_cases();
 	segment_told_cases();
 	segment_event_cases();
 	svi_number_cases();
