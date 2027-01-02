@@ -526,6 +526,45 @@ static void bgp_path_copies_moved(const struct bgp_path_info *source)
 }
 
 /*
+ * The comparison of a copy reads its first source (bgp_path_info_cmp()): a
+ * change there gives a copy that stays as it is another place among the paths
+ * beside it. Nothing of the copy changed, so it is not marked as changed: where
+ * its destination keeps the best path, zebra and the neighbors hear nothing. A
+ * copy alone is compared with nothing.
+ *
+ * A table whose owner selects at once holds the routes as they came. They are
+ * written with each change of their source and selected with that.
+ */
+static void bgp_path_copies_select_of(const struct bgp_path_info *source)
+{
+	struct bgp_path_info *copy;
+	struct bgp_copy_link *link;
+
+	if (!source->copies)
+		return;
+	frr_each (bgp_copy_links, &source->copies->links, link) {
+		copy = link->copy;
+		/* a route made of the source is compared by what it has itself */
+		if (bgp_get_imported_bpi_ultimate(copy) == copy ||
+		    CHECK_FLAG(copy->flags, BGP_PATH_REMOVED))
+			continue;
+		if (!bgp_dest_table(copy->net)->owner_selects && (copy->prev || copy->next))
+			bgp_path_dest_mark(copy->net, copy);
+		bgp_path_copies_select_of(copy);
+	}
+}
+
+void bgp_path_copies_select(struct bgp_dest *dest)
+{
+	struct bgp_path_info *pi;
+
+	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
+		if (CHECK_FLAG(pi->flags, BGP_PATH_UNSORTED) &&
+		    bgp_get_imported_bpi_ultimate(pi) == pi)
+			bgp_path_copies_select_of(pi);
+}
+
+/*
  * The only writer of a path's attribute. A derived copy of the path, as the
  * VPN export copy that vpn_leak_from_vrf_update() makes, is owned by the
  * pass that makes it: a caller that changes an input of that pass runs the
