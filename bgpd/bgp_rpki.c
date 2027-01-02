@@ -635,6 +635,15 @@ static void pfx_record_to_prefix(struct rtr_pfx_record *record, struct prefix *p
 	}
 }
 
+/*
+ * The RIBs whose routes are IP prefixes in one table: the ones a change of
+ * the RPKI state of a prefix can concern.
+ */
+static bool rpki_safi_revalidated(safi_t safi)
+{
+	return safi == SAFI_UNICAST || safi == SAFI_MULTICAST || safi == SAFI_LABELED_UNICAST;
+}
+
 struct rpki_revalidate_prefix {
 	struct bgp *bgp;
 	struct prefix prefix;
@@ -672,7 +681,7 @@ static void revalidate_single_prefix(struct vrf *vrf, struct prefix prefix, afi_
 			struct bgp_table *table = bgp->rib[afi][safi];
 			struct rpki_revalidate_prefix *rrp;
 
-			if (!table)
+			if (!table || !rpki_safi_revalidated(safi))
 				continue;
 
 			rrp = XCALLOC(MTYPE_BGP_RPKI_REVALIDATE, sizeof(*rrp));
@@ -750,9 +759,7 @@ static void rpki_revalidate_vrf(struct rpki_vrf *rpki_vrf)
 			struct bgp_table *table = bgp->rib[afi][safi];
 			struct bgp_dest *dest;
 
-			/* Tables of these SAFIs hold tables, not paths. */
-			if (!table || safi == SAFI_MPLS_VPN || safi == SAFI_ENCAP ||
-			    safi == SAFI_EVPN)
+			if (!table || !rpki_safi_revalidated(safi))
 				continue;
 
 			for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))

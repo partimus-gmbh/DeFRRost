@@ -10,17 +10,9 @@
  *
  * The object a setter takes is the live struct peer of a configured
  * neighbor or of a peer-group (the group's conf), which the caller looked
- * up. What the classic callers guarantee about a dynamic neighbor (one that
- * a listen range made): peer_and_group_lookup_vty() refuses one however it
- * found it, so the setters behind it are never given one. peer_lookup_vty()
- * refuses one only where the command names it by an address: by a name it
- * also finds a neighbor by its host name (peer_lookup_by_hostname()), which
- * can be a dynamic one. A function that makes or removes a neighbor or a
- * group takes the instance and the key: an address as union sockunion by
- * value, the name of an interface or of a group as const char *. The
- * lookups by the text of a command stay in bgp_vty.c
- * (peer_and_group_lookup_vty(), peer_lookup_vty()): they print their own
- * texts.
+ * up. A function that makes or removes a neighbor or a group takes the
+ * instance and the key: an address as union sockunion by value, the name
+ * of an interface or of a group as const char *.
  *
  * The file has a part that all commands of the area share, and then one
  * section per group of commands.

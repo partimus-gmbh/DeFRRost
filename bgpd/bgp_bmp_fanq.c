@@ -197,3 +197,14 @@ size_t bmp_fanq_cursor_count(const struct bmp_fanq *q)
 {
 	return bmp_fanq_cursors_count(&q->cursors);
 }
+
+bool bmp_fanq_left_to_sync(enum bmp_fanq_route_state state, bool walk_reaches)
+{
+	switch (state) {
+	case BMP_FANQ_ROUTE_THERE:
+		return walk_reaches;
+	case BMP_FANQ_ROUTE_GONE:
+		break;
+	}
+	return false;
+}

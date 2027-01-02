@@ -19,6 +19,8 @@ import json
 import time
 from functools import partial
 
+import subprocess
+
 import pytest
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -34,6 +36,15 @@ from lib.mgmt_edit import config_loads_ok, edit_ok
 # The routers run bgpd --model: BGP and EVPN are the YANG section of their
 # frr.conf, and a change of a test is a commit of the tree.
 MULTIHOMING = "/frr-services:services/domain[name='dc']/evpn/multihoming"
+
+
+INJ_IP = "10.0.1.3"
+INJECTOR = os.path.join(CWD, "../lib/bgp_evpn_inject.py")
+INJECTED = {"process": None}
+DEFAULT_BGP = "/frr-services:services/l3vpn[name='default']/frr-bgp:bgp"
+# tor1's second ES, on hostbond2 (made by its test)
+ES2_SYS_MAC = "44:38:39:ff:ff:02"
+ES2_ESI = "03:44:38:39:ff:ff:02:00:00:02"
 
 
 def build_topo(tgen):
@@ -52,6 +63,9 @@ def build_topo(tgen):
     switch = tgen.add_switch("s1")
     switch.add_link(tgen.gears["tor1"])
     switch.add_link(tgen.gears["spine"])
+    # sends hand-made EVPN routes to tor1 (lib/bgp_evpn_inject.py)
+    tgen.add_host("inj", "%s/24" % INJ_IP, "via 10.0.1.1")
+    switch.add_link(tgen.gears["inj"])
 
     switch = tgen.add_switch("s2")
     switch.add_link(tgen.gears["tor2"])
@@ -113,6 +127,7 @@ def setup_module(module):
 
 def teardown_module(_mod):
     tgen = get_topogen()
+    _stop_injector()
     tgen.stop_topology()
 
 
@@ -263,6 +278,155 @@ def test_evpn_disable_ead_evi_tx():
         initial_evi, final_evi
     )
     assert final_evi == initial_evi, assertmsg
+
+
+def _es(router, esi):
+    "router's show of the ES esi, {} where it has none."
+    try:
+        out = json.loads(router.vtysh_cmd("show bgp l2vpn evpn es %s json" % esi))
+    except ValueError:
+        return {}
+    if isinstance(out, list):
+        out = out[0] if out else {}
+    return out if isinstance(out, dict) else {}
+
+
+def _es_up(router, esi):
+    es = _es(router, esi)
+    return "local" in es.get("type", []) and "up" in es.get("flags", [])
+
+
+def _esr_vteps(router, esi):
+    "The VTEPs of the ES esi whose ES route router selected."
+    return sorted(
+        vtep.get("vtep_ip")
+        for vtep in _es(router, esi).get("vteps", [])
+        if "esr" in vtep.get("flags", [])
+    )
+
+
+def _start_injector(tgen):
+    inj = tgen.gears["inj"]
+    logfile = os.path.join(inj.logdir, "inj", "bgp_evpn_inject.log")
+    os.makedirs(os.path.dirname(logfile), exist_ok=True)
+    INJECTED["process"] = inj.popen(
+        ["python3", INJECTOR, INJ_IP, "10.0.1.1", "65000"],
+        stdin=subprocess.PIPE,
+        stdout=open(logfile, "a"),
+        stderr=subprocess.STDOUT,
+        universal_newlines=True,
+    )
+
+
+def _stop_injector():
+    process = INJECTED["process"]
+    INJECTED["process"] = None
+    if process is not None:
+        process.terminate()
+        process.wait()
+
+
+def _inject(line):
+    process = INJECTED["process"]
+    process.stdin.write(line + "\n")
+    process.stdin.flush()
+
+
+def _injector_established(router):
+    out = json.loads(router.vtysh_cmd("show bgp neighbors %s json" % INJ_IP) or "{}")
+    return out.get(INJ_IP, {}).get("bgpState") == "Established"
+
+
+def _expect(func, want, what, count=30):
+    _, got = topotest.run_and_expect(func, want, count=count, wait=1)
+    assert got == want, "%s: %s" % (what, got)
+
+
+def test_es_route_of_another_router_after_the_local_es_goes():
+    """tor1's ES 2 is up and has its ES route. The injector inj, an iBGP
+    neighbor of tor1, sends an ES route of the same ESI and originating
+    router with its own next hop: the local path wins in the ES's table.
+    The ES goes down: the local path goes, the imported one is selected
+    (inj is a VTEP of the ES by its ES route), and its withdrawal later
+    is an import like any other: bgpd runs on."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    tor1 = tgen.gears["tor1"]
+
+    tor1.run("ip link add dev hostbond2 type bond mode active-backup")
+    tor1.run("ip link add dev es2port type dummy")
+    tor1.run("ip link set dev es2port master hostbond2")
+    tor1.run("ip link set dev es2port up")
+    tor1.run("ip link set dev hostbond2 up")
+    tor1.vtysh_multicmd(
+        "configure terminal\ninterface hostbond2\nevpn mh es-id 2\n"
+        "evpn mh es-sys-mac %s\n" % ES2_SYS_MAC
+    )
+    _expect(lambda: _es_up(tor1, ES2_ESI), True, "tor1: ES 2 is not up")
+    originator = _es(tor1, ES2_ESI).get("originator_ip")
+    assert originator, "tor1: ES 2 has no originating router"
+
+    neighbor = {
+        "address": INJ_IP,
+        "remote-as": 65000,
+        "address-family": {"l2vpn-evpn": {"admin-state": "enable"}},
+    }
+    edit_ok(tor1, "merge", DEFAULT_BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}})
+    _start_injector(tgen)
+    _expect(
+        lambda: _injector_established(tor1),
+        True,
+        "tor1: the session to the injector is not up",
+        count=60,
+    )
+
+    esi = ES2_ESI.replace(":", "")
+    _inject("es %s %s" % (esi, originator))
+    rd = "%s:9999" % INJ_IP
+
+    def injected():
+        out = json.loads(
+            tor1.vtysh_cmd("show bgp l2vpn evpn route rd %s json" % rd) or "{}"
+        )
+        return bool(out.get(rd))
+
+    _expect(injected, True, "tor1: the ES route of the injector did not arrive")
+    _expect(
+        lambda: _esr_vteps(tor1, ES2_ESI),
+        [],
+        "tor1: the local ES route lost to the injector's",
+        count=5,
+    )
+
+    tor1.run("ip link set dev hostbond2 down")
+    _expect(lambda: _es_up(tor1, ES2_ESI), False, "tor1: ES 2 stays up")
+    _expect(
+        lambda: _esr_vteps(tor1, ES2_ESI),
+        [INJ_IP],
+        "tor1: the injector's ES route was not selected after the local one went",
+    )
+
+    _inject("esdel %s %s" % (esi, originator))
+    _expect(
+        lambda: _esr_vteps(tor1, ES2_ESI),
+        [],
+        "tor1: the injector's withdrawn ES route stays selected",
+    )
+    assert not tgen.routers_have_failure(), tgen.errors
+
+    _stop_injector()
+    edit_ok(
+        tor1,
+        "remove",
+        DEFAULT_BGP + "/neighbor[address='%s']" % INJ_IP,
+    )
+    tor1.vtysh_multicmd(
+        "configure terminal\ninterface hostbond2\nno evpn mh es-id 2\n"
+        "no evpn mh es-sys-mac %s\n" % ES2_SYS_MAC
+    )
+    tor1.run("ip link del dev hostbond2")
+    tor1.run("ip link del dev es2port")
 
 
 if __name__ == "__main__":

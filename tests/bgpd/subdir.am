@@ -559,6 +559,27 @@ EXTRA_DIST += tests/bgpd/test_bgp_evpn_nexthop.py
 
 
 if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_path_set
+endif
+tests_bgpd_test_bgp_path_set_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_path_set_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_path_set_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_path_set_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_path_set.c \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_path_set_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_path_set.py
+
+
+if BGPD
 check_PROGRAMS += tests/bgpd/test_bgp_rd_table_release
 endif
 tests_bgpd_test_bgp_rd_table_release_CFLAGS = $(TESTS_CFLAGS)
@@ -577,6 +598,29 @@ nodist_tests_bgpd_test_bgp_rd_table_release_SOURCES = \
 	yang/frr-services.yang.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_rd_table_release.py
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_static_networks
+endif
+tests_bgpd_test_bgp_static_networks_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_static_networks_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_static_networks_LDADD = $(BGP_TEST_LDADD)
+# bgp_static_update() makes no route: the cases look at the static networks
+tests_bgpd_test_bgp_static_networks_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=bgp_static_update
+tests_bgpd_test_bgp_static_networks_SOURCES = \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	tests/bgpd/test_bgp_static_networks.c \
+	tests/bgpd/test_bgp_static_networks.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_static_networks_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_static_networks.py
 
 
 if BGPD
@@ -1320,3 +1364,57 @@ tests_bgpd_test_bmp_fanq_SOURCES = \
 	tests/bgpd/test_bmp_fanq.c \
 	# end
 EXTRA_DIST += tests/bgpd/test_bmp_fanq.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_exact_match_tables
+endif
+tests_bgpd_test_bgp_exact_match_tables_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_exact_match_tables_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_exact_match_tables_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_exact_match_tables_SOURCES = tests/bgpd/test_bgp_exact_match_tables.c
+EXTRA_DIST += tests/bgpd/test_bgp_exact_match_tables.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_rd_entry_model
+endif
+tests_bgpd_test_bgp_rd_entry_model_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_rd_entry_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_rd_entry_model_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_rd_entry_model_SOURCES = tests/bgpd/test_bgp_rd_entry_model.c
+EXTRA_DIST += tests/bgpd/test_bgp_rd_entry_model.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_rib_walk_model
+endif
+tests_bgpd_test_bgp_rib_walk_model_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_rib_walk_model_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_rib_walk_model_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_rib_walk_model_SOURCES = \
+	tests/bgpd/test_bgp_rib_walk_model.c \
+	tests/bgpd/test_bgp_rib_walk_world.h
+EXTRA_DIST += tests/bgpd/test_bgp_rib_walk_model.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_rib_iter
+endif
+tests_bgpd_test_bgp_rib_iter_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_rib_iter_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_rib_iter_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_rib_iter_SOURCES = \
+	tests/bgpd/test_bgp_rib_iter.c \
+	tests/bgpd/test_bgp_rib_walk_world.h
+EXTRA_DIST += tests/bgpd/test_bgp_rib_iter.py
+
+
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_process_queue
+endif
+tests_bgpd_test_bgp_process_queue_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_process_queue_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_process_queue_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_process_queue_SOURCES = tests/bgpd/test_bgp_process_queue.c
+EXTRA_DIST += tests/bgpd/test_bgp_process_queue.py

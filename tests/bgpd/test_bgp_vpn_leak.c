@@ -1364,7 +1364,7 @@ static struct bgp_path_info *project(void)
 				ecommunity_intern(ecommunity_str2com("65001:1",
 								     ECOMMUNITY_ROUTE_TARGET, 0)));
 	pi = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, peer3, bgp_attr_intern(&attr), dest);
-	SET_FLAG(pi->flags, BGP_PATH_VALID);
+	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
 	bgp_evpn_path_info_extra_get(pi);
 	pi->extra->evpn->type5_originator = &type5_route;
 	bgp_path_info_add(dest, pi);

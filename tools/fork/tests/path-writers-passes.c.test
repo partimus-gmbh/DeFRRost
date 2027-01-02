@@ -1,0 +1,16 @@
+/* reads, comparisons, setters, the twins' declarations, writes in comments or strings */
+union {
+	struct attr *attr_w;
+	uint32_t flags_w;
+};
+static void f(struct bgp_dest *dest, struct bgp_path_info *pi, struct attr *attr)
+{
+	struct bgp_path_info *next = pi->next;
+
+	if (pi->extra->labels == NULL && pi->prev == next)
+		return;
+	/* pi->attr_w = attr; */
+	zlog_debug("pi->next = %p", pi->next);
+	bgp_path_attr_set(bgp, dest, pi, attr, BGP_PATH_ATTR_SET_ROUTE);
+	adj->next = NULL;
+}

@@ -1600,13 +1600,11 @@ static void show_bgp_nexthop_label_afi(struct vty *vty, afi_t afi,
 			safi = table->safi;
 			bgp_path = table->bgp;
 
-			if (dest->pdest) {
+			if (bgp_dest_rd(dest)) {
 				vty_out(vty, "    %d/%d %pFX RD ", afi, safi,
 					bgp_dest_get_prefix(dest));
 
-				vty_out(vty, BGP_RD_AS_FORMAT(bgp->asnotation),
-					(struct prefix_rd *)bgp_dest_get_prefix(
-						dest->pdest));
+				vty_out(vty, BGP_RD_AS_FORMAT(bgp->asnotation), bgp_dest_rd(dest));
 				vty_out(vty, " %s flags 0x%x\n",
 					bgp_path->name_pretty, path->flags);
 			} else

@@ -16,6 +16,21 @@ from lib.topolog import logger
 
 BGPD_MODEL = "--model -M bmp"
 
+# The TCP send buffer of the BMP sessions, at most: a held collector stops
+# the walk after this much, whatever the runner's defaults (the topotest
+# namespaces let a buffer grow to 16 MB, a whole table's sync).
+SEND_BUFFER = (4096, 16384, 65536)
+
+
+def bound_send_buffer(router):
+    """Bounds the TCP send buffers of router's namespace to SEND_BUFFER, before
+    its daemons open a session."""
+    want = " ".join(str(v) for v in SEND_BUFFER)
+    router.run("sysctl -w net.ipv4.tcp_wmem='%s'" % want)
+    got = " ".join(router.run("sysctl -n net.ipv4.tcp_wmem").split())
+    assert got == want, "%s: tcp_wmem %s, not %s" % (router.name, got, want)
+
+
 # An edit is one line of at most 8 KB to mgmtd, and the edits of a vtysh
 # call go in one argument of at most 128 KB. Many networks go in edits of
 # at most EDIT_BYTES of JSON each, and in commits of at most SESSION_BYTES

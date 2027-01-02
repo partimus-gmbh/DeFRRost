@@ -21,6 +21,7 @@ CASES = [
     "two targets with different membership",
     "the size limit with a lagging session",
     "the size limit with every session behind",
+    "queued routes against a sync that starts over",
 ]
 
 for case in CASES:

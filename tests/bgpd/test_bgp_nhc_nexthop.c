@@ -238,7 +238,7 @@ static void run_case(const struct nhc_case *c)
 		other_path.lock = 1;
 		other_path.peer = &other;
 		other_path.net = dest;
-		SET_FLAG(other_path.flags, BGP_PATH_MULTIPATH);
+		bgp_path_info_flags_init(&other_path, BGP_PATH_MULTIPATH);
 		path.next = &other_path;
 		mpath.mp_dest = dest;
 		mpath.mp_count = 2;

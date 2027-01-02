@@ -141,7 +141,7 @@ static void run_case(const struct evpn_nh_case *c)
 	struct attr *stored, *interned;
 	struct prefix_rd prd = {};
 	struct prefix_evpn prefix = {};
-	struct bgp_dest *rd_dest, *dest;
+	struct bgp_dest *dest;
 	struct bgp_table *rd_table, *table;
 	struct bpacket *packet;
 	struct stream *out;
@@ -204,9 +204,8 @@ static void run_case(const struct evpn_nh_case *c)
 	prd.val[1] = RD_TYPE_AS;
 	prd.val[3] = 7;
 	prd.val[7] = 7;
-	rd_table = bgp_table_init(&bgp, AFI_L2VPN, SAFI_EVPN);
-	rd_dest = bgp_node_get(rd_table, (struct prefix *)&prd);
-	table = bgp_table_init(&bgp, AFI_L2VPN, SAFI_EVPN);
+	rd_table = bgp_rd_root_init(&bgp, AFI_L2VPN, SAFI_EVPN);
+	table = bgp_rd_table_get(rd_table, &prd);
 	prefix.family = AF_EVPN;
 	prefix.prefixlen = EVPN_ROUTE_PREFIXLEN;
 	prefix.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
@@ -214,7 +213,6 @@ static void run_case(const struct evpn_nh_case *c)
 	assert(inet_pton(AF_INET, "10.71.1.0", &prefix.prefix.prefix_addr.ip.ipaddr_v4) == 1);
 	prefix.prefix.prefix_addr.ip_prefix_length = 24;
 	dest = bgp_node_get(table, (struct prefix *)&prefix);
-	dest->pdest = rd_dest;
 
 	from = conf;
 	from.as = 65020;
@@ -228,7 +226,7 @@ static void run_case(const struct evpn_nh_case *c)
 	path.net = dest;
 	path.type = ZEBRA_ROUTE_BGP;
 	path.sub_type = c->kind == STATIC ? BGP_ROUTE_STATIC : BGP_ROUTE_NORMAL;
-	SET_FLAG(path.flags, BGP_PATH_VALID | BGP_PATH_SELECTED);
+	bgp_path_info_flags_init(&path, BGP_PATH_VALID);
 	if (c->kind == RECEIVED_SELF) {
 		SET_FLAG(conf.af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_NEXTHOP_SELF);
 		SET_FLAG(receiver.af_flags[AFI_L2VPN][SAFI_EVPN], PEER_FLAG_NEXTHOP_SELF);
@@ -244,7 +242,7 @@ static void run_case(const struct evpn_nh_case *c)
 		assert(inet_pton(AF_INET6, c->nexthop, &attr.mp_nexthop_global) == 1);
 	attr.mp_nexthop_len = c->mp_nexthop_len;
 	stored = bgp_attr_intern(&attr);
-	path.attr = stored;
+	bgp_path_info_attr_init(&path, stored);
 
 	/* the attribute as the update group announces the path */
 	if (c->kind == UNSPECIFIED) {
@@ -288,10 +286,11 @@ static void run_case(const struct evpn_nh_case *c)
 	hash_clean_and_free(&subgroup.hash, NULL);
 	stream_free(subgroup.work);
 	stream_free(subgroup.scratch);
-	dest->pdest = NULL;
 	bgp_dest_unlock_node(dest);
-	bgp_dest_unlock_node(rd_dest);
-	bgp_table_finish(&table);
+	/* the instance ends: the table of the RD leaves its root and goes */
+	SET_FLAG(bgp.flags, BGP_FLAG_DELETE_IN_PROGRESS);
+	bgp_rd_table_release(table);
+	bgp_rd_tables_teardown(rd_table, NULL, NULL);
 	bgp_table_finish(&rd_table);
 }
 

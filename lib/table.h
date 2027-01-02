@@ -237,6 +237,13 @@ extern struct route_node *route_table_get_next(struct route_table *table,
 					       union prefixconstptr pu);
 extern int route_table_prefix_iter_cmp(const struct prefix *p1,
 				       const struct prefix *p2);
+/*
+ * Compare p1 and p2 in the order of a walk of table: the order of
+ * prefix_cmp() in a unique-mode table, the order of the trie in any other.
+ * Below 0 when p1 comes first, 0 when they are the same, above 0 after.
+ */
+extern int route_table_order_cmp(const struct route_table *table, const struct prefix *p1,
+				 const struct prefix *p2);
 
 /*
  * Iterator functions.

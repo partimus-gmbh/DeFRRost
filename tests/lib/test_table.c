@@ -603,6 +603,102 @@ static void test_flowspec_prefix_match(void)
 }
 
 /*
+ * expect_next
+ *
+ * Asserts that route_table_get_next() of table after p is the node with
+ * prefix next, or no node if next is NULL.
+ */
+static void expect_next(struct route_table *table, const struct prefix *p,
+			const struct prefix *next)
+{
+	struct route_node *rn = route_table_get_next(table, p);
+
+	if (!next) {
+		assert(!rn);
+		return;
+	}
+	assert(rn);
+	assert(prefix_cmp(&rn->p, next) == 0);
+	route_unlock_node(rn);
+}
+
+/*
+ * test_unique_get_next
+ *
+ * A unique-mode table orders its nodes by prefix_cmp(), shorter prefixes
+ * first, which is not the order of a walk of a trie: 192.0.0.0/8 comes
+ * before 10.1.0.0/16 there. The successor of a prefix is the next node in
+ * the table's own order, also after the node of the prefix is gone, as
+ * for an iterator that paused there. The same for FlowSpec keys, which
+ * have no trie order at all.
+ */
+static void test_unique_get_next(void)
+{
+	struct route_table *table;
+	struct prefix p8, p192, p16;
+	struct route_node *rn;
+	/* Destination 10.0.0.0/8, then the same with IP protocol TCP. */
+	uint8_t nlri_short[] = { 1, 8, 10 };
+	uint8_t nlri_long[] = { 1, 8, 10, 3, 0x81, 6 };
+	struct prefix fs_short = {
+		.family = AF_FLOWSPEC,
+		.u.prefix_flowspec = {
+			.family = AF_INET,
+			.prefixlen = sizeof(nlri_short),
+			.ptr = (uintptr_t)nlri_short,
+		},
+	};
+	struct prefix fs_long = fs_short;
+
+	printf("\n\nTesting route_table_get_next() in unique mode\n");
+
+	assert(str2prefix("10.0.0.0/8", &p8) == 1);
+	assert(str2prefix("192.0.0.0/8", &p192) == 1);
+	assert(str2prefix("10.1.0.0/16", &p16) == 1);
+
+	table = route_table_init();
+	route_table_set_unique_mode(table);
+	add_nodes(table, "10.1.0.0/16", "192.0.0.0/8", "10.0.0.0/8", NULL);
+	expect_next(table, &p8, &p192);
+	expect_next(table, &p192, &p16);
+	expect_next(table, &p16, NULL);
+
+	/* the node of 192.0.0.0/8 goes while a walk paused at it */
+	rn = route_node_lookup(table, &p192);
+	assert(rn);
+	free(((test_node_t *)rn->info)->prefix_str);
+	free(rn->info);
+	route_node_set_info(rn, NULL);
+	route_unlock_node(rn);
+	route_unlock_node(rn);
+	expect_next(table, &p192, &p16);
+	expect_next(table, &p8, &p16);
+	clear_table(table);
+	route_table_finish(table);
+
+	fs_long.u.prefix_flowspec.prefixlen = sizeof(nlri_long);
+	fs_long.u.prefix_flowspec.ptr = (uintptr_t)nlri_long;
+	assert(prefix_cmp(&fs_short, &fs_long) < 0);
+
+	table = route_table_init_with_delegate(&flowspec_delegate);
+	route_table_set_unique_mode(table);
+	rn = route_node_get(table, &fs_long);
+	rn->info = &fs_long;
+	rn = route_node_get(table, &fs_short);
+	rn->info = &fs_short;
+	expect_next(table, &fs_short, &fs_long);
+	expect_next(table, &fs_long, NULL);
+
+	/* the node of the shorter key goes while a walk paused at it */
+	rn->info = NULL;
+	route_unlock_node(rn);
+	expect_next(table, &fs_short, &fs_long);
+	route_table_finish(table);
+
+	printf("Verified unique-mode successor\n");
+}
+
+/*
  * run_tests
  */
 static void run_tests(void)
@@ -613,6 +709,7 @@ static void run_tests(void)
 	test_info_count();
 	test_flowspec_prefix_cmp();
 	test_flowspec_prefix_match();
+	test_unique_get_next();
 }
 
 /*
