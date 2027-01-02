@@ -205,46 +205,39 @@ enum filter_type pim_access_list_apply(struct access_list *access, const struct 
 
 bool pim_is_group_filtered(struct pim_interface *pim_ifp, pim_addr *grp, pim_addr *src)
 {
-	bool is_filtered = false;
-#if PIM_IPV == 4
 	struct prefix grp_pfx = {};
-	pim_addr any_src = PIMADDR_ANY;
-
-	if (!pim_ifp->boundary_oil_plist && !pim_ifp->boundary_acl)
-		return false;
-
-	pim_addr_to_prefix(&grp_pfx, *grp);
 
 	/*
 	 * Filter if either group or (S,G) are denied. A list that nothing
 	 * defines denies every group.
 	 */
 	if (pim_ifp->boundary_oil_plist) {
-		is_filtered = prefix_list_apply_ext(pim_ifp->boundary_oil_plist, NULL, &grp_pfx,
-						    true) == PREFIX_DENY;
-		if (is_filtered && PIM_DEBUG_EVENTS) {
-			zlog_debug("Filtering group %pI4 per prefix-list %s", grp,
-				   prefix_list_name(pim_ifp->boundary_oil_plist));
+		pim_addr_to_prefix(&grp_pfx, *grp);
+		if (prefix_list_apply_ext(pim_ifp->boundary_oil_plist, NULL, &grp_pfx, true) ==
+		    PREFIX_DENY) {
+			if (PIM_DEBUG_EVENTS)
+				zlog_debug("Filtering group %pPA per prefix-list %s", grp,
+					   prefix_list_name(pim_ifp->boundary_oil_plist));
+			return true;
 		}
 	}
-	if (!is_filtered && pim_ifp->boundary_acl) {
+#if PIM_IPV == 4
+	/* the extended access list has a source and a group of IPv4 */
+	if (pim_ifp->boundary_acl) {
+		pim_addr any_src = PIMADDR_ANY;
+
 		/* If src not provided, set to "any" (*)? */
 		if (!src)
 			src = &any_src;
-		/* S,G filtering using extended access-list syntax */
-		is_filtered = pim_access_list_apply(pim_ifp->boundary_acl, src, grp) == FILTER_DENY;
-		if (is_filtered && PIM_DEBUG_EVENTS) {
-			if (pim_addr_is_any(*src)) {
-				zlog_debug("Filtering (S,G)=(*, %pI4) per access-list %s", grp,
-					   pim_ifp->boundary_acl->name);
-			} else {
-				zlog_debug("Filtering (S,G)=(%pI4, %pI4) per access-list %s", src,
+		if (pim_access_list_apply(pim_ifp->boundary_acl, src, grp) == FILTER_DENY) {
+			if (PIM_DEBUG_EVENTS)
+				zlog_debug("Filtering (S,G)=(%pPA, %pPA) per access-list %s", src,
 					   grp, pim_ifp->boundary_acl->name);
-			}
+			return true;
 		}
 	}
 #endif
-	return is_filtered;
+	return false;
 }
 
 

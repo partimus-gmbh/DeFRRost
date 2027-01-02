@@ -211,15 +211,40 @@ def _known(address):
     return rows
 
 
+# in ms: two leaves forward for as long as the route of one is under way to the other
+ROUTE_MS = 100
+
+
+def _blocks(numbers):
+    "The first and the last number of each block of frames of a kind in a row, in ms."
+    blocks = []
+    for n in numbers:
+        if blocks and n == blocks[-1][1] + 2:
+            blocks[-1][1] = n
+        else:
+            blocks.append([n, n])
+    return blocks
+
+
+def once_opened(result):
+    """What came twice did so in a row, for no longer than a route takes. On an all-active
+    segment a leaf whose port came back opens at once, and the other one closes when it
+    hears of that."""
+    blocks = result["twice at"]
+    return len(blocks) <= 1 and all(b - a < ROUTE_MS for a, b in blocks)
+
+
 def _result(got, count):
     res = {}
     for what, first in (("broadcast", 0), ("unicast", 1)):
         lost = [n for n in range(first, count, 2) if n not in got]
+        twice = [n for n in range(first, count, 2) if got.get(n, 0) > 1]
         res[what] = {
             "lost": len(lost),
             "ms": lost[-1] - lost[0] if lost else 0,
             "last": lost[-1] if lost else None,
-            "twice": sum(1 for n in range(first, count, 2) if got.get(n, 0) > 1),
+            "twice": len(twice),
+            "twice at": _blocks(twice),
         }
     return res
 
@@ -312,7 +337,8 @@ def traffic(seconds, during, leaves=ES_LEAVES, back=False):
     """The host sends for so long, during runs 1 s after the begin. leaves have the
     address of h3 before that. What h3 behind
     leaf3 did not get: how many frames, and the time from the first of them to the
-    last in ms, broadcast and known unicast apart, and what came twice. back: h3
+    last in ms, broadcast and known unicast apart, and what came twice, with the ms of the
+    first and the last frame of each block that did. back: h3
     sends to the host in the same way at the same time, and that is the second result.
     """
     tgen = running()
