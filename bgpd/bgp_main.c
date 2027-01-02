@@ -191,9 +191,6 @@ void sigusr1(void)
 */
 static FRR_NORETURN void bgp_exit(int status)
 {
-	struct bgp *bgp, *bgp_default, *bgp_evpn;
-	struct listnode *node, *nnode;
-
 	/*
 	 * it only makes sense for this to be called on a clean exit: a stop,
 	 * or the end of a model-mode bgpd that lost mgmtd
@@ -205,9 +202,6 @@ static FRR_NORETURN void bgp_exit(int status)
 	bgp_model_terminate();
 
 	bgp_close();
-
-	bgp_default = bgp_get_default();
-	bgp_evpn = bgp_get_evpn();
 
 	/*
 	 * Drop any bgp_dest references the labelpool is still holding for
@@ -229,15 +223,7 @@ static FRR_NORETURN void bgp_exit(int status)
 	bgp_lp_release_pending_lu_locks();
 
 	/* reverse bgp_master_init */
-	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
-		if (bgp_default == bgp || bgp_evpn == bgp)
-			continue;
-		bgp_delete(bgp);
-	}
-	if (bgp_evpn && bgp_evpn != bgp_default)
-		bgp_delete(bgp_evpn);
-	if (bgp_default)
-		bgp_delete(bgp_default);
+	bgp_instances_end();
 
 	bgp_evpn_mh_finish();
 	bgp_nhg_finish();

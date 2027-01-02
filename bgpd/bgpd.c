@@ -115,6 +115,20 @@ static uint32_t peer_clearing_hashfn(const struct peer *p1);
 DECLARE_HASH(bgp_clearing_hash, struct peer, clear_hash_link,
 	     peer_clearing_hash_cmp, peer_clearing_hashfn);
 
+static int bgp_by_generation_cmp(const struct bgp_by_generation *a,
+				 const struct bgp_by_generation *b)
+{
+	return numcmp(a->generation, b->generation);
+}
+
+static uint32_t bgp_by_generation_hash(const struct bgp_by_generation *at)
+{
+	return jhash_2words(at->generation, at->generation >> 32, 0x62677067);
+}
+
+DECLARE_HASH(bgp_generations, struct bgp_by_generation, item, bgp_by_generation_cmp,
+	     bgp_by_generation_hash);
+
 /* BGP process wide configuration.  */
 static struct bgp_master bgp_master;
 
@@ -4711,6 +4725,28 @@ struct bgp *bgp_get_default(void)
 	return NULL;
 }
 
+struct bgp *bgp_lookup_by_generation(uint64_t generation)
+{
+	const struct bgp_by_generation key = { .generation = generation };
+	const struct bgp_by_generation *at = bgp_generations_find(&bm->generations, &key);
+
+	return at ? at->bgp : NULL;
+}
+
+void bgp_master_add(struct bgp *bgp)
+{
+	bgp->by_generation.generation = bgp->generation;
+	bgp->by_generation.bgp = bgp;
+	bgp_generations_add(&bm->generations, &bgp->by_generation);
+	listnode_add(bm->bgp, bgp);
+}
+
+void bgp_master_del(struct bgp *bgp)
+{
+	bgp_generations_del(&bm->generations, &bgp->by_generation);
+	listnode_delete(bm->bgp, bgp);
+}
+
 /* Lookup BGP entry. */
 struct bgp *bgp_lookup(as_t as, const char *name)
 {
@@ -4990,7 +5026,7 @@ int bgp_get(struct bgp **bgp_val, as_t *as, const char *name,
 	 * already part of the list
 	 */
 	bgp_handle_socket(bgp, vrf, VRF_UNKNOWN, true);
-	listnode_add(bm->bgp, bgp);
+	bgp_master_add(bgp);
 
 	if (IS_BGP_INST_KNOWN_TO_ZEBRA(bgp)) {
 		if (BGP_DEBUG(zebra, ZEBRA))
@@ -5445,7 +5481,7 @@ int bgp_delete(struct bgp *bgp)
 	 * there may however still be routes to be processed
 	 * still referencing the struct bgp.
 	 */
-	listnode_delete(bm->bgp, bgp);
+	bgp_master_del(bgp);
 	/* the keys its ranges and neighbors owned on a shared listener */
 	(void)bgp_md5_sync(bgp);
 	/* Free interfaces in this instance. */
@@ -10161,6 +10197,31 @@ void bgp_terminate(void)
 	event_cancel(&bm->t_bgp_zebra_route);
 
 	bgp_mac_finish();
+}
+
+void bgp_instances_end(void)
+{
+	struct bgp *bgp_default = bgp_get_default();
+	struct bgp *bgp_evpn = bgp_get_evpn();
+	struct listnode *node, *nnode;
+	struct bgp *bgp;
+
+	/*
+	 * One leak hold over all of them, as over a commit that ends instances:
+	 * what they published is withdrawn at once, and nobody is left at the
+	 * release whose policy it would have to follow.
+	 */
+	vpn_leak_hold_take();
+	for (ALL_LIST_ELEMENTS(bm->bgp, node, nnode, bgp)) {
+		if (bgp_default == bgp || bgp_evpn == bgp)
+			continue;
+		bgp_delete(bgp);
+	}
+	if (bgp_evpn && bgp_evpn != bgp_default)
+		bgp_delete(bgp_evpn);
+	if (bgp_default)
+		bgp_delete(bgp_default);
+	vpn_leak_hold_release();
 }
 
 /*

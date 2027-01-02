@@ -352,7 +352,7 @@ static struct interface *svi_new(const char *name, vrf_id_t vrf_id, vlanid_t vid
 	struct interface *svi = dev_new(name, ZEBRA_IF_VLAN, vrf_id);
 	struct zebra_if *zif = svi->info;
 
-	zif->link = bridge;
+	zebra_if_link_set(zif, bridge);
 	zif->link_ifindex = bridge->ifindex;
 	zif->l2info.vl.vid = vid;
 	zebra_l2_upper_set(zif);

@@ -400,7 +400,7 @@ static struct interface *svi_new(const char *name, vlanid_t vid, vrf_id_t vrf_id
 	struct connected *c;
 	struct prefix p;
 
-	zif->link = bridge;
+	zebra_if_link_set(zif, bridge);
 	zif->link_ifindex = bridge->ifindex;
 	zif->l2info.vl.vid = vid;
 	zebra_l2_upper_set(zif);

@@ -335,6 +335,7 @@ static void route_sent(enum route route)
 	rn = srcdest_rnode_get(zvrf_default.table[AFI_IP][SAFI_UNICAST], &p, NULL);
 	dest = zebra_rib_create_dest(rn);
 	re_list_add_head(&dest->routes, re);
+	rib_table_entry_comes(rn);
 	dest->selected_fib = re;
 	routes[route] = re;
 }

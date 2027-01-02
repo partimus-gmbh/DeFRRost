@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestZebraDeviceWalks(frrtest.TestMultiOut):
+    program = "./test_zebra_device_walks"
+
+
+# the cases of test_zebra_device_walks.c, in the order it runs them
+CASES = [
+    "the walk over the routes",
+    "a message about a bridge",
+    "the end of a bridge",
+    "the end of a device",
+    "the segments, of which there are none",
+    "the messages about the devices of one tenant",
+    "routes: each of the kernel's is looked at",
+    "routes: no table without a route is walked",
+    "routes: one that is back is looked at",
+    "routes: the case ran to its end",
+    "ports: no bridge has the number yet",
+    "ports: the bridge comes behind its port",
+    "ports: the bridge goes",
+    "ports: the bridge is back",
+    "ports: the port names another one",
+    "ports: a message of the first bridge takes it no more",
+    "ports: it left",
+    "ports: a port that is gone waits for nothing",
+    "ports: the case ran to its end",
+    "links: the lower one is gone",
+    "links: it is back",
+    "links: the upper one went first and is back",
+    "links: the case ran to its end",
+    "bonds: the member has none",
+    "bonds: the case ran to its end",
+    "segments: a device with a filter place is known with its bridge",
+    "segments: the case ran to its end",
+]
+
+for case in CASES:
+    TestZebraDeviceWalks.okfail(case)
+
+TestZebraDeviceWalks.onesimple("end.")

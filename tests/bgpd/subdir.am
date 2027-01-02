@@ -2047,6 +2047,35 @@ tests_bgpd_test_bgp_gr_vrf_record_SOURCES = \
 	# end
 EXTRA_DIST += tests/bgpd/test_bgp_gr_vrf_record.py
 
+# what the holds and the end of the instances cost with many tenants
+if BGPD
+check_PROGRAMS += tests/bgpd/test_bgp_instances_end
+endif
+tests_bgpd_test_bgp_instances_end_CFLAGS = $(TESTS_CFLAGS)
+tests_bgpd_test_bgp_instances_end_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bgpd_test_bgp_instances_end_LDADD = $(BGP_TEST_LDADD)
+tests_bgpd_test_bgp_instances_end_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=listnode_lookup \
+	-Wl,--wrap=ecommunity_include_one \
+	-Wl,--wrap=vpn_leak_hold_take \
+	-Wl,--wrap=vpn_leak_no_retain \
+	-Wl,--wrap=vpn_leak_accept_own_recheck \
+	# end
+tests_bgpd_test_bgp_instances_end_SOURCES = \
+	tests/bgpd/test_bgp_instances_end.c \
+	tests/bgpd/test_bgp_instances_end.h \
+	tests/bgpd/test_bgp_model_process.c \
+	tests/bgpd/test_bgp_model_process.h \
+	# end
+# the schema of the model bgpd (test_bgp_model_process.c), as it embeds it
+nodist_tests_bgpd_test_bgp_instances_end_SOURCES = \
+	yang/frr-bgp.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-bgp-policy.yang.c \
+	yang/frr-services.yang.c \
+	# end
+EXTRA_DIST += tests/bgpd/test_bgp_instances_end.py
+
 # the slot of a destination in the queue to zebra: its table, and a host
 # through every sequence of changes with bgpd and zebra as models
 if BGPD

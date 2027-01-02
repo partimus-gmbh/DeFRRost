@@ -4568,6 +4568,35 @@ rib_dest_t *zebra_rib_create_dest(struct route_node *rn)
  *
  */
 
+/*
+ * The tables that have a route entry, in the order of zrouter.tables. What asks
+ * something of every route walks these: most tables of many VRFs are empty.
+ */
+static int rib_routed_table_cmp(const struct rib_table_info *a, const struct rib_table_info *b)
+{
+	return numcmp(a->table_id, b->table_id) ?: numcmp(a->afi, b->afi)
+	       ?: numcmp(a->safi, b->safi);
+}
+
+DECLARE_RBTREE_UNIQ(rib_routed_tables, struct rib_table_info, routed_item, rib_routed_table_cmp);
+static struct rib_routed_tables_head routed_tables = INIT_RBTREE_UNIQ(routed_tables);
+
+void rib_table_entry_comes(const struct route_node *rn)
+{
+	struct rib_table_info *info = srcdest_rnode_table_info(rn);
+
+	if (info && !info->entries++)
+		rib_routed_tables_add(&routed_tables, info);
+}
+
+static void rib_table_entry_goes(const struct route_node *rn)
+{
+	struct rib_table_info *info = srcdest_rnode_table_info(rn);
+
+	if (info && !--info->entries)
+		rib_routed_tables_del(&routed_tables, info);
+}
+
 /* Add RE to head of the route node. */
 static void rib_link(struct route_node *rn, struct route_entry *re)
 {
@@ -4584,6 +4613,7 @@ static void rib_link(struct route_node *rn, struct route_entry *re)
 	}
 
 	re_list_add_head(&dest->routes, re);
+	rib_table_entry_comes(rn);
 
 	rib_queue_add(rn);
 }
@@ -4632,6 +4662,7 @@ void rib_unlink(struct route_node *rn, struct route_entry *re)
 	dest = rib_dest_from_rnode(rn);
 
 	re_list_del(&dest->routes, re);
+	rib_table_entry_goes(rn);
 
 	if (dest->selected_fib == re)
 		dest->selected_fib = NULL;
@@ -5454,7 +5485,7 @@ static uint64_t own_routes_walked_at;
 
 static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_update_types_t types)
 {
-	struct zebra_router_table *zrt;
+	struct rib_table_info *info;
 	struct nhg_walk walk;
 
 	if (IS_ZEBRA_DEBUG_EVENT)
@@ -5463,9 +5494,12 @@ static void rib_update_handle_vrf_all_types(enum rib_update_event event, rib_upd
 
 	zebra_nhg_walk_start(&walk);
 	rib_early_routes_dropped(&walk, event);
-	/* Just iterate over all the route tables, rather than vrf lookups */
-	RB_FOREACH (zrt, zebra_router_table_head, &zrouter.tables)
-		rib_update_table_types(&walk, zrt->table, event, types);
+	/*
+	 * The routes of every VRF, not of the device's alone: a nexthop can be
+	 * over a device of another VRF than its route.
+	 */
+	frr_each_safe (rib_routed_tables, &routed_tables, info)
+		rib_update_table_types(&walk, info->table, event, types);
 	zebra_nhg_walk_end(&walk);
 
 	if (event == RIB_UPDATE_INTERFACE_DOWN ||

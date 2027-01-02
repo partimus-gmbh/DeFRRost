@@ -33,9 +33,14 @@ struct dp_looks {
 	int64_t *records;
 };
 
-/* The facts of now, darrs. They are made again behind a change. */
+/*
+ * The facts of now, darrs. They are made again behind a change. The devices are
+ * read once a segment or the evidence of a device asks for them: without both
+ * nothing is decided about any, and there can be thousands.
+ */
 struct dp_facts {
 	bool stale;
+	bool devs_read;
 	struct zevpn_dp_dev *devs;
 	struct zevpn_dp_es *ess;
 	struct zevpn_dp_facts facts;
@@ -159,17 +164,25 @@ static const struct zevpn_dp_facts *dp_facts(void)
 	struct dp_facts *f = &dp.facts;
 	const struct zebra_evpn_es *es;
 	const struct listnode *node;
+	bool devs_due;
 
-	if (!f->stale)
+	if (f->stale) {
+		darr_reset(f->devs);
+		f->devs_read = false;
+		darr_reset(f->ess);
+		for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+			if (es->zif)
+				dp_fact_es(es);
+		if (darr_len(f->ess))
+			qsort(f->ess, darr_len(f->ess), sizeof(*f->ess), dp_es_by_port);
+	}
+	/* evidence can come without a change of the facts */
+	devs_due = !f->devs_read && (darr_len(f->ess) || darr_len(dp.evidence.devs));
+	if (!f->stale && !devs_due)
 		return &f->facts;
-	darr_reset(f->devs);
-	darr_reset(f->ess);
-	zevpn_dev_walk(dp_fact_dev, NULL);
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
-		if (es->zif)
-			dp_fact_es(es);
-	if (darr_len(f->ess))
-		qsort(f->ess, darr_len(f->ess), sizeof(*f->ess), dp_es_by_port);
+	if (devs_due)
+		zevpn_dev_walk(dp_fact_dev, NULL);
+	f->devs_read |= devs_due;
 	f->facts = (struct zevpn_dp_facts){
 		.devs = f->devs,
 		.dev_count = darr_len(f->devs),

@@ -89,6 +89,7 @@ struct rnh {
 #define ZEBRA_KERNEL_TABLE_MAX 252 /* support for no more than this rt tables */
 
 PREDECL_LIST(re_list);
+PREDECL_RBTREE_UNIQ(rib_routed_tables);
 
 struct re_opaque {
 	uint16_t length;
@@ -362,6 +363,14 @@ struct rib_table_info {
 	bool has_routes;
 	bool has_several_vrfs;
 	vrf_id_t routes_vrf;
+
+	/*
+	 * The route entries in it now, and its place among the tables that have
+	 * one: only rib_link() and rib_unlink() write them. table is its own.
+	 */
+	unsigned long entries;
+	struct rib_routed_tables_item routed_item;
+	struct route_table *table;
 };
 
 enum rib_tables_iter_state {
@@ -602,6 +611,8 @@ extern struct route_table *rib_table_ipv6;
 
 extern uint32_t zebra_rib_meta_queue_size(void);
 
+/* A route entry was added to the node: its table has one more. rib_unlink() takes it off again. */
+extern void rib_table_entry_comes(const struct route_node *rn);
 extern void rib_unlink(struct route_node *rn, struct route_entry *re);
 extern int rib_gc_dest(struct route_node *rn);
 extern struct route_table *rib_tables_iter_next(rib_tables_iter_t *iter);

@@ -8,6 +8,7 @@
 #include <zebra.h>
 
 #include "frrevent.h"
+#include "jhash.h"
 #include "linklist.h"
 #include "memory.h"
 #include "prefix.h"
@@ -23,13 +24,18 @@
 #include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_vpn_label.h"
 
+PREDECL_HASH(vpn_leak_recs);
+PREDECL_HASH(vpn_leak_export_snaps);
+PREDECL_HASH(vpn_leak_wanted_rts);
+
 /* What the release does for one (instance, family). */
 struct vpn_leak_hold_rec {
+	struct vpn_leak_recs_item item;
 	/*
 	 * The instance: its address, and its generation, which tells it from
 	 * a later instance at the same address (one ended inside the hold and
-	 * another was made). The address is read only after it was found in
-	 * bm->bgp with that generation (vpn_leak_hold_rec_alive()).
+	 * another was made). The address is read only while an instance of that
+	 * generation runs (vpn_leak_hold_rec_alive()).
 	 */
 	struct bgp *bgp;
 	uint64_t generation;
@@ -47,7 +53,10 @@ struct vpn_leak_hold_rec {
 	 * installed whole: a one-route edit records its route, not the family.
 	 */
 	struct list *routes;
-	/* what the SNMP statistics follow (vpn_leak_hold_note_snmp()) */
+	/*
+	 * what the SNMP statistics follow (vpn_leak_hold_note_snmp()): they are
+	 * the instance's, its record of IPv4 has it for every family
+	 */
 	bool snmp_switched;
 	bool snmp_label;
 };
@@ -58,8 +67,24 @@ struct vpn_leak_hold_vpn_route {
 	struct prefix p;
 };
 
+static int vpn_leak_hold_rec_cmp(const struct vpn_leak_hold_rec *a,
+				 const struct vpn_leak_hold_rec *b)
+{
+	return numcmp(a->generation, b->generation) ?: numcmp(a->afi, b->afi);
+}
+
+static uint32_t vpn_leak_hold_rec_hash(const struct vpn_leak_hold_rec *rec)
+{
+	return jhash_3words(rec->generation, rec->generation >> 32, rec->afi, 0x6c65616b);
+}
+
+DECLARE_HASH(vpn_leak_recs, struct vpn_leak_hold_rec, item, vpn_leak_hold_rec_cmp,
+	     vpn_leak_hold_rec_hash);
+
 static int vpn_leak_hold_depth;
+/* the records in the order they were made, and by their instance and family */
 static struct list *vpn_leak_hold_recs;
+static struct vpn_leak_recs_head vpn_leak_hold_rec_index = INIT_HASH(vpn_leak_hold_rec_index);
 /*
  * Per family: the VPN paths whose import into
  * the VRFs was held (struct vpn_leak_hold_vpn_route; NULL: none), and that
@@ -69,13 +94,34 @@ static struct list *vpn_leak_hold_vpn_routes[AFI_MAX];
 static bool vpn_leak_prune_due[AFI_MAX];
 static struct event *vpn_leak_prune_ev;
 
+/* A route-target that an instance imported when the outermost hold was taken. */
+struct vpn_leak_wanted_rt {
+	struct vpn_leak_wanted_rts_item item;
+	/* its size, that of an extended or an IPv6 extended community */
+	uint8_t size;
+	uint8_t val[IPV6_ECOMMUNITY_SIZE];
+};
+
+static int vpn_leak_wanted_rt_cmp(const struct vpn_leak_wanted_rt *a,
+				  const struct vpn_leak_wanted_rt *b)
+{
+	return numcmp(a->size, b->size) ?: memcmp(a->val, b->val, a->size);
+}
+
+static uint32_t vpn_leak_wanted_rt_hash(const struct vpn_leak_wanted_rt *rt)
+{
+	return jhash(rt->val, rt->size, 0x72747269);
+}
+
+DECLARE_HASH(vpn_leak_wanted_rts, struct vpn_leak_wanted_rt, item, vpn_leak_wanted_rt_cmp,
+	     vpn_leak_wanted_rt_hash);
+
 /*
- * Per family, the interest in VPN routes when the
- * outermost hold was taken: the import route-targets of every instance
- * that imported then (copies, struct ecommunity; NULL: none), and whether
- * the default instance retained every VPN route then.
+ * Per family, the interest in VPN routes when the outermost hold was taken:
+ * the import route-targets of all instances that imported then, each once, and
+ * whether the default instance retained every VPN route then.
  */
-static struct list *vpn_leak_hold_interest[AFI_MAX];
+static struct vpn_leak_wanted_rts_head vpn_leak_hold_interest[AFI_MAX];
 static bool vpn_leak_hold_interest_all[AFI_MAX];
 
 /*
@@ -92,14 +138,34 @@ static bool vpn_leak_interested(struct bgp *bgp, afi_t afi)
 
 static void vpn_leak_interest_free(afi_t afi)
 {
-	struct ecommunity *ecom;
-	struct listnode *node;
+	struct vpn_leak_wanted_rt *rt;
+	uint32_t bucket = 0;
 
-	if (!vpn_leak_hold_interest[afi])
-		return;
-	for (ALL_LIST_ELEMENTS_RO(vpn_leak_hold_interest[afi], node, ecom))
-		ecommunity_free(&ecom);
-	list_delete(&vpn_leak_hold_interest[afi]);
+	while ((rt = vpn_leak_wanted_rts_pop_all(&vpn_leak_hold_interest[afi], &bucket)))
+		XFREE(MTYPE_TMP, rt);
+	vpn_leak_wanted_rts_fini(&vpn_leak_hold_interest[afi]);
+}
+
+static struct vpn_leak_wanted_rt vpn_leak_wanted_rt_key(const struct ecommunity *ecom, uint32_t i)
+{
+	struct vpn_leak_wanted_rt key = { .size = ecom->unit_size };
+
+	assert(ecom->unit_size <= sizeof(key.val));
+	memcpy(key.val, ecom->val + i * ecom->unit_size, ecom->unit_size);
+	return key;
+}
+
+static void vpn_leak_interest_add(afi_t afi, const struct ecommunity *ecom)
+{
+	struct vpn_leak_wanted_rt *rt;
+	uint32_t i;
+
+	for (i = 0; i < ecom->size; i++) {
+		rt = XCALLOC(MTYPE_TMP, sizeof(*rt));
+		*rt = vpn_leak_wanted_rt_key(ecom, i);
+		if (vpn_leak_wanted_rts_add(&vpn_leak_hold_interest[afi], rt))
+			XFREE(MTYPE_TMP, rt);
+	}
 }
 
 static void vpn_leak_interest_take(void)
@@ -114,28 +180,12 @@ static void vpn_leak_interest_take(void)
 						  CHECK_FLAG(bgp_vpn->af_flags[afi][SAFI_MPLS_VPN],
 							     BGP_VPNVX_RETAIN_ROUTE_TARGET_ALL);
 		vpn_leak_interest_free(afi);
-		vpn_leak_hold_interest[afi] = list_new();
 		for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
 			if (vpn_leak_interested(bgp, afi))
-				listnode_add(vpn_leak_hold_interest[afi],
-					     ecommunity_dup(
-						     bgp->vpn_policy[afi]
-							     .rtlist[BGP_VPN_POLICY_DIR_FROMVPN]));
+				vpn_leak_interest_add(afi,
+						      bgp->vpn_policy[afi]
+							      .rtlist[BGP_VPN_POLICY_DIR_FROMVPN]);
 	}
-}
-
-/* One route-target value of unit size unit was in the interest of afi at the take. */
-static bool vpn_leak_interest_had(afi_t afi, uint8_t *val, uint8_t unit)
-{
-	struct ecommunity *ecom;
-	struct listnode *node;
-
-	if (!vpn_leak_hold_interest[afi])
-		return false;
-	for (ALL_LIST_ELEMENTS_RO(vpn_leak_hold_interest[afi], node, ecom))
-		if (ecom->unit_size == unit && ecommunity_include_one(ecom, val))
-			return true;
-	return false;
 }
 
 /*
@@ -151,7 +201,8 @@ static bool vpn_leak_interest_had(afi_t afi, uint8_t *val, uint8_t unit)
  */
 static bool vpn_leak_interest_grew(struct bgp *bgp_vpn, afi_t afi)
 {
-	struct ecommunity *ecom;
+	const struct ecommunity *ecom;
+	struct vpn_leak_wanted_rt key;
 	struct listnode *node;
 	struct bgp *bgp;
 	uint32_t i;
@@ -163,28 +214,42 @@ static bool vpn_leak_interest_grew(struct bgp *bgp_vpn, afi_t afi)
 		if (!vpn_leak_interested(bgp, afi))
 			continue;
 		ecom = bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_FROMVPN];
-		for (i = 0; i < ecom->size; i++)
-			if (!vpn_leak_interest_had(afi, ecom->val + i * ecom->unit_size,
-						   ecom->unit_size))
+		for (i = 0; i < ecom->size; i++) {
+			key = vpn_leak_wanted_rt_key(ecom, i);
+			if (!vpn_leak_wanted_rts_find(&vpn_leak_hold_interest[afi], &key))
 				return true;
+		}
 	}
 	return false;
 }
 
 /*
- * The export route-targets of every VRF
- * instance per family when the outermost hold was taken: what accept-own
- * read before anything of the hold was written.
+ * The export route-targets of a VRF instance when the outermost hold was
+ * taken: what accept-own read before anything of the hold was written.
  */
 struct vpn_leak_export_snap {
-	struct bgp *bgp;
+	struct vpn_leak_export_snaps_item item;
 	uint64_t generation;
-	afi_t afi;
-	/* a copy, NULL: none */
-	struct ecommunity *rt;
+	/* copies, NULL: none */
+	struct ecommunity *rt[AFI_MAX];
 };
 
-static struct list *vpn_leak_export_snaps;
+static int vpn_leak_export_snap_cmp(const struct vpn_leak_export_snap *a,
+				    const struct vpn_leak_export_snap *b)
+{
+	return numcmp(a->generation, b->generation);
+}
+
+static uint32_t vpn_leak_export_snap_hash(const struct vpn_leak_export_snap *snap)
+{
+	return jhash_2words(snap->generation, snap->generation >> 32, 0x736e6170);
+}
+
+DECLARE_HASH(vpn_leak_export_snaps, struct vpn_leak_export_snap, item, vpn_leak_export_snap_cmp,
+	     vpn_leak_export_snap_hash);
+
+/* one for each instance that counted at the take */
+static struct vpn_leak_export_snaps_head export_snaps = INIT_HASH(export_snaps);
 
 /* An instance whose export route-targets accept-own reads: a VRF that does not end. */
 static bool vpn_leak_export_counts(const struct bgp *bgp)
@@ -193,26 +258,19 @@ static bool vpn_leak_export_counts(const struct bgp *bgp)
 	       !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 }
 
-/* The instance of snap still runs and counts (the generation as vpn_leak_hold_rec_alive()). */
-static bool vpn_leak_export_alive(const struct vpn_leak_export_snap *snap)
-{
-	return listnode_lookup(bm->bgp, snap->bgp) != NULL &&
-	       snap->bgp->generation == snap->generation && vpn_leak_export_counts(snap->bgp);
-}
-
 static void vpn_leak_export_free(void)
 {
 	struct vpn_leak_export_snap *snap;
-	struct listnode *node;
+	uint32_t bucket = 0;
+	afi_t afi;
 
-	if (!vpn_leak_export_snaps)
-		return;
-	for (ALL_LIST_ELEMENTS_RO(vpn_leak_export_snaps, node, snap)) {
-		if (snap->rt)
-			ecommunity_free(&snap->rt);
+	while ((snap = vpn_leak_export_snaps_pop_all(&export_snaps, &bucket))) {
+		for (afi = AFI_IP; afi < AFI_MAX; afi++)
+			if (snap->rt[afi])
+				ecommunity_free(&snap->rt[afi]);
 		XFREE(MTYPE_TMP, snap);
 	}
-	list_delete(&vpn_leak_export_snaps);
+	vpn_leak_export_snaps_fini(&export_snaps);
 }
 
 static void vpn_leak_export_take(void)
@@ -224,19 +282,16 @@ static void vpn_leak_export_take(void)
 	afi_t afi;
 
 	vpn_leak_export_free();
-	vpn_leak_export_snaps = list_new();
 	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
 		if (!vpn_leak_export_counts(bgp))
 			continue;
+		snap = XCALLOC(MTYPE_TMP, sizeof(*snap));
+		snap->generation = bgp->generation;
 		for (afi = AFI_IP; afi < AFI_MAX; afi++) {
-			snap = XCALLOC(MTYPE_TMP, sizeof(*snap));
-			snap->bgp = bgp;
-			snap->generation = bgp->generation;
-			snap->afi = afi;
 			ecom = bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN];
-			snap->rt = ecom ? ecommunity_dup(ecom) : NULL;
-			listnode_add(vpn_leak_export_snaps, snap);
+			snap->rt[afi] = ecom ? ecommunity_dup(ecom) : NULL;
 		}
+		vpn_leak_export_snaps_add(&export_snaps, snap);
 	}
 }
 
@@ -258,18 +313,18 @@ void vpn_leak_hold_take(void)
 
 static struct vpn_leak_hold_rec *vpn_leak_hold_rec_get(struct bgp *bgp, afi_t afi)
 {
-	struct vpn_leak_hold_rec *rec;
-	struct listnode *node;
+	const struct vpn_leak_hold_rec key = { .generation = bgp->generation, .afi = afi };
+	struct vpn_leak_hold_rec *rec = vpn_leak_recs_find(&vpn_leak_hold_rec_index, &key);
 
-	for (ALL_LIST_ELEMENTS_RO(vpn_leak_hold_recs, node, rec))
-		if (rec->bgp == bgp && rec->generation == bgp->generation && rec->afi == afi)
-			return rec;
+	if (rec)
+		return rec;
 
 	rec = XCALLOC(MTYPE_TMP, sizeof(*rec));
 	rec->bgp = bgp;
 	rec->generation = bgp->generation;
 	rec->afi = afi;
 	listnode_add(vpn_leak_hold_recs, rec);
+	vpn_leak_recs_add(&vpn_leak_hold_rec_index, rec);
 	return rec;
 }
 
@@ -296,7 +351,7 @@ bool vpn_leak_hold_note_snmp(struct bgp *bgp, afi_t afi, bool switched, bool lab
 
 	if (!vpn_leak_held() || afi >= AFI_MAX)
 		return false;
-	rec = vpn_leak_hold_rec_get(bgp, afi);
+	rec = vpn_leak_hold_rec_get(bgp, AFI_IP);
 	rec->snmp_switched |= switched;
 	rec->snmp_label |= label;
 	return true;
@@ -426,14 +481,12 @@ static void vpn_leak_hold_routes_free(struct list **routes)
 }
 
 /*
- * The instance of the record still runs: it is in bm->bgp (one that ended
- * is not) with the generation of the record (a later instance at its
- * address has another), and its deletion has not begun.
+ * The instance of the record still runs: bm->bgp has one of its generation (a
+ * later instance at its address has another), and its deletion has not begun.
  */
 static bool vpn_leak_hold_rec_alive(const struct vpn_leak_hold_rec *rec)
 {
-	return listnode_lookup(bm->bgp, rec->bgp) != NULL &&
-	       rec->bgp->generation == rec->generation &&
+	return bgp_lookup_by_generation(rec->generation) &&
 	       !CHECK_FLAG(rec->bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS);
 }
 
@@ -456,16 +509,15 @@ static bool vpn_leak_hold_rt_same(const struct ecommunity *a, const struct ecomm
  */
 static bool vpn_leak_accept_own_changed(afi_t afi)
 {
-	struct vpn_leak_export_snap *snap;
-	struct listnode *node, *snode;
+	struct vpn_leak_export_snap key = {}, *snap;
+	struct listnode *node;
 	struct bgp *bgp;
-	bool found;
 
-	for (ALL_LIST_ELEMENTS_RO(vpn_leak_export_snaps, snode, snap)) {
-		if (snap->afi != afi)
-			continue;
-		bgp = vpn_leak_export_alive(snap) ? snap->bgp : NULL;
-		if (!vpn_leak_hold_rt_same(snap->rt,
+	frr_each (vpn_leak_export_snaps, &export_snaps, snap) {
+		bgp = bgp_lookup_by_generation(snap->generation);
+		if (bgp && !vpn_leak_export_counts(bgp))
+			bgp = NULL;
+		if (!vpn_leak_hold_rt_same(snap->rt[afi],
 					   bgp ? bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN]
 					       : NULL))
 			return true;
@@ -474,12 +526,8 @@ static bool vpn_leak_accept_own_changed(afi_t afi)
 		if (!vpn_leak_export_counts(bgp) ||
 		    !bgp->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN])
 			continue;
-		found = false;
-		for (ALL_LIST_ELEMENTS_RO(vpn_leak_export_snaps, snode, snap))
-			if (snap->afi == afi && snap->bgp == bgp &&
-			    snap->generation == bgp->generation)
-				found = true;
-		if (!found)
+		key.generation = bgp->generation;
+		if (!vpn_leak_export_snaps_find(&export_snaps, &key))
 			return true;
 	}
 	return false;
@@ -522,25 +570,12 @@ static void vpn_leak_hold_install(struct list *recs, enum vpn_policy_direction d
 /* The SNMP statistics follow the final policy of each instance, once. */
 static void vpn_leak_hold_snmp_follow(struct list *recs)
 {
-	struct vpn_leak_hold_rec *rec, *other;
-	struct listnode *node, *onode;
-	bool switched, label;
+	struct vpn_leak_hold_rec *rec;
+	struct listnode *node;
 
-	for (ALL_LIST_ELEMENTS_RO(recs, node, rec)) {
-		switched = rec->snmp_switched;
-		label = rec->snmp_label;
-		if ((!switched && !label) || !vpn_leak_hold_rec_alive(rec))
-			continue;
-		for (ALL_LIST_ELEMENTS_RO(recs, onode, other)) {
-			if (other == rec || other->bgp != rec->bgp ||
-			    other->generation != rec->generation)
-				continue;
-			switched |= other->snmp_switched;
-			label |= other->snmp_label;
-			other->snmp_switched = other->snmp_label = false;
-		}
-		bgp_vpn_snmp_follow(rec->bgp, switched, label);
-	}
+	for (ALL_LIST_ELEMENTS_RO(recs, node, rec))
+		if ((rec->snmp_switched || rec->snmp_label) && vpn_leak_hold_rec_alive(rec))
+			bgp_vpn_snmp_follow(rec->bgp, rec->snmp_switched, rec->snmp_label);
 }
 
 void vpn_leak_hold_release(void)
@@ -553,6 +588,7 @@ void vpn_leak_hold_release(void)
 	struct peer *peer;
 	afi_t afi;
 	bool rt_changed[AFI_MAX] = {};
+	uint32_t bucket = 0;
 
 	assert(vpn_leak_hold_depth > 0);
 	if (--vpn_leak_hold_depth > 0)
@@ -560,6 +596,9 @@ void vpn_leak_hold_release(void)
 
 	/* the release publishes: nothing below is held */
 	vpn_leak_hold_recs = NULL;
+	while (vpn_leak_recs_pop_all(&vpn_leak_hold_rec_index, &bucket))
+		;
+	vpn_leak_recs_fini(&vpn_leak_hold_rec_index);
 	memcpy(vpn_routes, vpn_leak_hold_vpn_routes, sizeof(vpn_routes));
 	memset(vpn_leak_hold_vpn_routes, 0, sizeof(vpn_leak_hold_vpn_routes));
 	/*
