@@ -26,6 +26,8 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.kernel_nexthop import gone, kernel_nexthop
+
 from irb_edge_common import LEAF_LO, expect, set_setting
 from irb_receive_common import (
     test_evpn_convergence,
@@ -87,12 +89,10 @@ def kernel_vteps(ip):
     vteps = set()
     for route in routes:
         if "nhid" in route:
-            ids = [route["nhid"]]
-            top = json.loads(run("ip -j nexthop show id %d" % ids[0]) or "[]")
-            ids = [m["id"] for nh in top for m in nh.get("group", [])] or ids
-            for one in ids:
-                for nh in json.loads(run("ip -j nexthop show id %d" % one) or "[]"):
-                    vteps.add(nh.get("gateway") or nh.get("via", {}).get("host"))
+            top = kernel_nexthop(leaf2(), route["nhid"]) or {}
+            for one in [m["id"] for m in top.get("group", [])] or [route["nhid"]]:
+                nh = kernel_nexthop(leaf2(), one) or {"gateway": gone(one)}
+                vteps.add(nh.get("gateway") or nh.get("via", {}).get("host"))
         for nh in [route] if "gateway" in route or "via" in route else []:
             vteps.add(nh.get("gateway") or nh["via"]["host"])
     return sorted(v.replace("::ffff:", "") for v in vteps if v)

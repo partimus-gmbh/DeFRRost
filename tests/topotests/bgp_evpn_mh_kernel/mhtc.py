@@ -750,10 +750,15 @@ def case_shared_clsact():
     return [d.st]
 
 
+# a mark that goes on this long after the delete's answer, ns: the round ends
+STAYS = 1000000000
+
+
 def case_delay(rounds=30):
     """A stream of BUM of peer 1 from another CPU while its peer marker is
     put and deleted: when the last frame with its mark left for bond0,
-    against the answer to the delete, in microseconds."""
+    against the answer to the delete, in microseconds. A round follows the
+    stream until the mark has been gone for 50 ms."""
     topology("ext", 4)
     d, port = Dev("vxlan0"), Dev("bond0")
     r = rows()
@@ -765,7 +770,9 @@ def case_delay(rounds=30):
         s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0)
         s.setsockopt(socket.SOL_SOCKET, 75, 1)  # SO_RCVMARK
         s.setsockopt(socket.SOL_SOCKET, 35, 1)  # SO_TIMESTAMPNS
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 22)
+        # SO_RCVBUFFORCE: a queue for seconds of the stream, its reader can be
+        # kept from its CPU for that long
+        s.setsockopt(socket.SOL_SOCKET, 33, 1 << 26)
         s.settimeout(5)
         s.bind(("bond0", 3))
         return s
@@ -786,8 +793,13 @@ def case_delay(rounds=30):
         out = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
         out.bind(("uph", 0))
         b = bum_from(4, peer_ip(4, 1), "stream")
+        # one frame each 50 us, not as many as fit
+        due = time.monotonic_ns()
         while True:
             out.send(b)
+            due = max(due + 50000, time.monotonic_ns())
+            while time.monotonic_ns() < due:
+                pass
 
     sender = aside({ALL_CPUS[-1]}, stream)
     late, marked, lost = [], [], []
@@ -805,12 +817,13 @@ def case_delay(rounds=30):
             done = time.time_ns()
             # the last of the 100 may be the last of all: the stream can pause
             # for longer than the delete takes. 50 ms of it behind the answer
+            # and behind the last mark
             n = 0
             while True:
                 at, mark = frame(s)
                 if mark == peer_mark(1):
                     last, n = at, n + (at > done)
-                if at > done + 50000000:
+                if at > max(last, done) + 50000000 or at > done + STAYS:
                     break
             late.append((last - done) // 1000)
             marked.append(n)

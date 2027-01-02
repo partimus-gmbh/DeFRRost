@@ -190,6 +190,16 @@ void __wrap__event_add_read_write(const struct xref_eventsched *xref, struct eve
 		__real__event_add_read_write(xref, master, fn, arg, fd, ref);
 }
 
+/*
+ * The io thread gets nothing to do in the search. A cancel at it waits for the
+ * thread to wake up and answer, twice for each connection that stops.
+ */
+void __wrap_event_cancel_async(struct event_loop *master, struct event **event, void *arg)
+{
+	if (!searching || !event || *event)
+		__real_event_cancel_async(master, event, arg);
+}
+
 static void unqueue(unsigned int i)
 {
 	if (queue[i].ref)
@@ -732,7 +742,8 @@ static uint32_t signature(uint32_t seed)
 	return jhash2(words, n, seed);
 }
 
-static void step(enum act act, bool *fits)
+/* checked: false on the way to a state, whose acts were checked when it was found */
+static void step(enum act act, bool checked, bool *fits)
 {
 	struct bgp_nexthop_cache *entry_before = peer->nht_entry;
 	enum bgp_nht_known told_before = peer->nht_told;
@@ -765,18 +776,23 @@ static void step(enum act act, bool *fits)
 		owed = true;
 	else if (own->status == Idle || own->status > Active)
 		owed = false;
-	step_check(act, entry_before, told_before, own, in, dials, starts, requested, settles);
+	if (checked)
+		step_check(act, entry_before, told_before, own, in, dials, starts, requested,
+			   settles);
 	if (peer->nht_entry != entry_before)
 		was_up = false;
 	/* a word to an idle connection, whose start timer runs */
-	if (peer->connection == own && status == Idle && own->status == Idle && told_of(own, true))
+	if (checked && peer->connection == own && status == Idle && own->status == Idle &&
+	    told_of(own, true))
 		check("only a next hop that comes passes the start timer",
 		      starts_queued(own) == starts_before + !was_up);
 	if (peer->nht_told != BGP_NHT_UNKNOWN)
 		was_up = peer->nht_told == BGP_NHT_UP;
-	entries_check();
-	queue_check();
-	quiet_check();
+	if (checked) {
+		entries_check();
+		queue_check();
+		quiet_check();
+	}
 	/* a retry was made or was not due: the attempt that was owed one is over */
 	if (!attempt_goes_on() && peer->connection->status == Active)
 		owed = false;
@@ -835,7 +851,8 @@ static bool state_is_new(uint64_t state)
 
 static void search(bool fails_at_once, bool seen)
 {
-	unsigned int nfound = array_size(beginnings), steps = 0;
+	unsigned int nfound = array_size(beginnings), steps = 0, replays = 0;
+	size_t acts_len = 0;
 	char name[80];
 	bool fits;
 
@@ -849,17 +866,24 @@ static void search(bool fails_at_once, bool seen)
 
 		if (found[at].depth == DEPTH - turns)
 			continue;
+		fits = true;
 		for (int act = 0; act < ACTS && !bad; act++) {
 			if (act == RULE_TURNS && !turns)
 				continue;
-			acts_so_far[0] = '\0';
-			world_begins(seen);
-			for (const enum act *first = beginnings[found[at].beginning];
-			     *first != ACTS; first++)
-				step(*first, &fits);
-			for (int i = 0; i < found[at].depth; i++)
-				step(found[at].acts[i], &fits);
-			step(act, &fits);
+			/* an act that did not fit did nothing: the world still stands there */
+			if (fits) {
+				acts_so_far[0] = '\0';
+				world_begins(seen);
+				for (const enum act *first = beginnings[found[at].beginning];
+				     *first != ACTS; first++)
+					step(*first, !found[at].depth, &fits);
+				for (int i = 0; i < found[at].depth; i++)
+					step(found[at].acts[i], false, &fits);
+				acts_len = strlen(acts_so_far);
+				replays++;
+			}
+			acts_so_far[acts_len] = '\0';
+			step(act, true, &fits);
 			steps++;
 			if (!fits || !state_is_new((uint64_t)signature(1) << 32 | signature(2)))
 				continue;
@@ -869,7 +893,8 @@ static void search(bool fails_at_once, bool seen)
 			nfound++;
 		}
 	}
-	printf("  %d acts deep: %u states, %u steps\n", DEPTH, nfound, steps);
+	printf("  %d acts deep: %u states, %u steps, %u times there\n", DEPTH, nfound, steps,
+	       replays);
 	snprintfrr(name, sizeof(name), "a dial that fails %s, zebra %s",
 		   fails_at_once ? "at once" : "later", seen ? "connected" : "never seen");
 	printf("%s: %s\n", name, bad ? "failed" : "OK");

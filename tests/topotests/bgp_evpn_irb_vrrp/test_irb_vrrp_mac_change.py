@@ -298,10 +298,9 @@ def hand_over_gap(tgen, adverts, master, backup):
 
 
 def check_sent(tgen, before):
-    """The master sent two advertisements of each family since before: the
-    second one is after the start of a capture that took no interval."""
+    "The master sent an advertisement of each family since before."
     for fam, n in before.items():
-        if adver_tx(tgen, fam) < n + 2:
+        if adver_tx(tgen, fam) <= n:
             return "%s: %d sent since" % (fam, adver_tx(tgen, fam) - n)
     return None
 
@@ -335,9 +334,10 @@ def test_new_macs(how, first):
             expect(check_remote_mac, tgen.gears[backup], mac, master)
         expect(check_users, tgen, old.lay)
 
-        before = {fam: adver_tx(tgen, fam) for fam in ("ipv4", "ipv6")}
         cap = VrrpCapture(tgen.gears["h3"], "h3-eth0")
         try:
+            # counted once the capture is open: it can take longer than two of them
+            before = {fam: adver_tx(tgen, fam) for fam in ("ipv4", "ipv6")}
             expect(check_sent, tgen, before)
             change(tgen, master, old, new, how, first)
             samples = watch(tgen, backup)
