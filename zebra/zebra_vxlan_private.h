@@ -296,11 +296,6 @@ extern bool zebra_vxlan_bound_via(const struct interface *bound, vni_t vni,
 /* Maps the L3VNI to the SVI and the MAC-VLAN its bound device leads to now. */
 extern void zl3vni_device_map(struct zebra_l3vni *zl3vni);
 
-DECLARE_HOOK(zebra_rmac_update,
-	     (struct zebra_mac * rmac, struct zebra_l3vni *zl3vni, bool delete,
-	      const char *reason),
-	     (rmac, zl3vni, delete, reason));
-
 
 #ifdef __cplusplus
 }

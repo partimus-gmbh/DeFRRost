@@ -247,12 +247,6 @@ typedef struct rib_dest_t_ {
 	 * on these prefixes.
 	 */
 	struct rnh_list_head nht;
-
-	/*
-	 * Linkage to put dest on the FPM processing queue.
-	 */
-	TAILQ_ENTRY(rib_dest_t_) fpm_q_entries;
-
 } rib_dest_t;
 
 DECLARE_LIST(rnh_list, struct rnh, rnh_list_item);
@@ -266,12 +260,6 @@ DECLARE_LIST(re_list, struct route_entry, next);
  * The maximum qindex that can be used.
  */
 #define ZEBRA_MAX_QINDEX        (MQ_SIZE - 1)
-
-/*
- * This flag indicates that a given prefix has been 'advertised' to
- * the FPM to be installed in the forwarding plane.
- */
-#define RIB_DEST_SENT_TO_FPM   (1 << (ZEBRA_MAX_QINDEX + 1))
 
 /*
  * This flag is set when we need to send an update to the FPM about a
@@ -615,10 +603,6 @@ static inline void rib_tables_iter_cleanup(rib_tables_iter_t *iter)
 {
 	iter->state = RIB_TABLES_ITER_S_DONE;
 }
-
-DECLARE_HOOK(rib_update, (struct route_node * rn, const char *reason),
-	     (rn, reason));
-DECLARE_HOOK(rib_shutdown, (struct route_node * rn), (rn));
 
 /*
  * Access installed/fib nexthops, which may be a subset of the

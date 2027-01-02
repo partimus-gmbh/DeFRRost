@@ -251,10 +251,6 @@ options from the list below.
 
    Build without VTYSH.
 
-.. option:: --enable-fpm
-
-   Build with FPM module support.
-
 .. option:: --enable-fpm-listener
 
    Build a small fpm listener for testing.

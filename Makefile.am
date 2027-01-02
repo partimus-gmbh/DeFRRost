@@ -179,21 +179,6 @@ $(AUTOMAKE_DUMMY)install-moduleLTLIBRARIES: install-libLTLIBRARIES
 $(AUTOMAKE_DUMMY)install-binPROGRAMS: install-libLTLIBRARIES
 $(AUTOMAKE_DUMMY)install-sbinPROGRAMS: install-libLTLIBRARIES
 
-# Include default rules to compile protobuf message sources
-SUFFIXES += .proto .pb-c.c .pb-c.h
-
-# Rules
-
-AM_V_PROTOC_C = $(am__v_PROTOC_C_$(V))
-am__v_PROTOC_C_ = $(am__v_PROTOC_C_$(AM_DEFAULT_VERBOSITY))
-am__v_PROTOC_C_0 = @echo "  PROTOC_C" $@;
-am__v_PROTOC_C_1 =
-
-%.pb-c.c %.pb-c.h : %.proto
-	$(AM_V_PROTOC_C)$(PROTOC_C) -I$(top_srcdir) --c_out=$(top_builddir) $^
-	$(AM_V_GEN)$(SED) -i -e '1i\
-	#include "config.h"' $@
-
 include doc/subdir.am
 include doc/user/subdir.am
 include doc/manpages/subdir.am
@@ -202,7 +187,6 @@ include include/subdir.am
 include lib/subdir.am
 include zebra/subdir.am
 include watchfrr/subdir.am
-include qpb/subdir.am
 include fpm/subdir.am
 include tools/subdir.am
 
@@ -274,7 +258,6 @@ EXTRA_DIST += \
 	doc/developer/Makefile \
 	doc/manpages/Makefile \
 	doc/user/Makefile \
-	fpm/Makefile \
 	isisd/Makefile \
 	ldpd/Makefile \
 	lib/Makefile \
@@ -283,7 +266,6 @@ EXTRA_DIST += \
 	ospfd/Makefile \
 	pbrd/Makefile \
 	pimd/Makefile \
-	qpb/Makefile \
 	staticd/Makefile \
 	tests/Makefile \
 	tools/Makefile \
@@ -339,7 +321,7 @@ redistclean:
 	$(MAKE) distclean CONFIG_CLEAN_FILES="$(filter-out $(EXTRA_DIST), $(CONFIG_CLEAN_FILES))"
 
 indent:
-	tools/indent.py `find sharpd bgpd mgmtd include isisd lib ospf6d ospfd pimd qpb vtysh zebra -name '*.[ch]' | grep -v include/linux`
+	tools/indent.py `find sharpd bgpd mgmtd include isisd lib ospf6d ospfd pimd vtysh zebra -name '*.[ch]' | grep -v include/linux`
 
 if HAVE_GCOV
 

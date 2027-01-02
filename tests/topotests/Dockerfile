@@ -33,11 +33,6 @@ RUN apt update -y && apt upgrade -y && \
             texinfo \
             tmux \
     && \
-    # Protobuf build requirements
-    apt-get install -y \
-        libprotobuf-c-dev \
-        protobuf-c-compiler \
-    && \
     # Libyang2 extra build requirements
     apt-get install -y \
         cmake \

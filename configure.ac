@@ -783,16 +783,12 @@ AC_ARG_ENABLE([pcreposix],
   AS_HELP_STRING([--enable-pcreposix], [enable using PCRE Posix libs for regex functions]))
 AC_ARG_ENABLE([pcre2posix],
   AS_HELP_STRING([--enable-pcre2posix], [enable using PCRE2 Posix libs for regex functions]))
-AC_ARG_ENABLE([fpm],
-  AS_HELP_STRING([--enable-fpm], [enable Forwarding Plane Manager support]))
 AC_ARG_ENABLE([werror],
   AS_HELP_STRING([--enable-werror], [enable -Werror (recommended for developers only)]))
 AC_ARG_ENABLE([cumulus],
   AS_HELP_STRING([--enable-cumulus], [enable Cumulus Switch Special Extensions]))
 AC_ARG_ENABLE([datacenter],
   AS_HELP_STRING([--enable-datacenter], [removed, the configuration sets the profile of defaults]))
-AC_ARG_ENABLE([protobuf],
-  AS_HELP_STRING([--enable-protobuf], [Enable experimental protobuf support]))
 AC_ARG_ENABLE([oldvpn_commands],
   AS_HELP_STRING([--enable-oldvpn-commands], [Keep old vpn commands]))
 AC_ARG_ENABLE([rpki],
@@ -1289,43 +1285,6 @@ dnl ##########################################################################
 dnl LARGE if block spans a lot of "configure"!
 if test "$enable_clippy_only" != "yes"; then
 dnl ##########################################################################
-
-#
-# Logic for protobuf support.
-#
-PROTO3=false
-if test "$enable_protobuf" != "no"; then
-  AC_CHECK_PROGS([PROTOC_C], [protoc-c], [/bin/false])
-  PKG_CHECK_MODULES([PROTOBUF_C], [libprotobuf-c >= 1.3.0], [PROTO3=true], [PROTO3=false])
-
-  if test "$PROTOC_C" != "/bin/false" && test "$PROTO3" != "false"; then
-    AC_DEFINE([HAVE_PROTOBUF], [1], [protobuf])
-    dnl
-    dnl The libprotobuf-c >= 1.3.0 check replaces an older check for a symbol
-    dnl that shows up in libprotobuf-c 1.3.0. Also previously this check was
-    dnl only done when a non-existent flag (`--enable-protobuf3`) was specified
-    dnl (i.e., never).
-    dnl
-    dnl Finally this seems misnamed (why not PROTOBUF_C_13?), but the users of
-    dnl this flag should address this.
-    dnl
-    AC_DEFINE([HAVE_PROTOBUF_VERSION_3], [1], [Have libprotobuf-c version 1.3])
-  fi
-
-  # Require things if the user explicitly requested protobuf
-  if test "$enable_protobuf" = "yes"; then
-    if test "$PROTOC_C" = "/bin/false"; then
-      AC_MSG_FAILURE([protobuf requested but protoc-c not found.  Install protobuf-c])
-    fi
-    if test "$PROTO3" = "false"; then
-      AC_MSG_FAILURE([protobuf requested but libprotobuf-c > 1.3.0 not found])
-    fi
-  fi
-fi
-#
-# End of logic for protobuf support.
-#
-
 
 dnl ---------------------
 dnl Integrated VTY option
@@ -2256,9 +2215,6 @@ AM_CONDITIONAL([ZEROMQ], [test "$ZEROMQ" = "true"])
 dnl plugins
 AM_CONDITIONAL([RPKI], [test "$RPKI" = "true"])
 AM_CONDITIONAL([SNMP], [$SNMP])
-AM_CONDITIONAL([FPM], [test "$enable_fpm" = "yes"])
-AM_CONDITIONAL([HAVE_PROTOBUF], [test "$enable_protobuf" != "no"])
-AM_CONDITIONAL([HAVE_PROTOBUF3], [$PROTO3])
 
 dnl PCEP plugin
 AS_IF([test "$enable_pathd" != "no"], [
@@ -2410,7 +2366,6 @@ group to run as         : ${enable_group}
 group for vty sockets   : ${enable_vty_group}
 config file mask        : ${enable_configfile_mask}
 log file mask           : ${enable_logfile_mask}
-zebra protobuf enabled  : ${enable_protobuf:-yes}
 vici socket path        : ${vici_socket}
 
 The above user and group must have read/write access to the state file

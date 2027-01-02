@@ -271,8 +271,6 @@ parts:
            - bison
            - flex
            - python3-dev
-           - libprotobuf-c-dev
-           - protobuf-c-compiler
            - python3-sphinx
         stage-packages:
            - coreutils
@@ -284,7 +282,6 @@ parts:
            - libjson-c3
            - libc-ares2
            - libatm1
-           - libprotobuf-c1
            - libdb5.3
            - libacl1
            - libattr1
@@ -308,8 +305,6 @@ parts:
             - --enable-pimd
             - --enable-pim6d
             - --enable-ldpd
-            - --enable-fpm
-            - --enable-protobuf
             - --enable-rpki
             - --enable-vrrpd
             - --enable-configfile-mask=0640

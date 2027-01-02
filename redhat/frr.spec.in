@@ -12,7 +12,6 @@
 # with-feature options
 %{!?with_bfdd:          %global  with_bfdd          1 }
 %{!?with_cumulus:       %global  with_cumulus       0 }
-%{!?with_fpm:           %global  with_fpm           1 }
 %{!?with_mgmtd_test_be_client: %global with_mgmtd_test_be_client 0 }
 %{!?with_ldpd:          %global  with_ldpd          1 }
 %{!?with_multipath:     %global  with_multipath     256 }
@@ -161,7 +160,6 @@ BuildRequires:  flex
 BuildRequires:  gcc
 BuildRequires:  json-c-devel
 BuildRequires:  libcap-devel
-BuildRequires:  protobuf-c-devel
 BuildRequires:  make
 BuildRequires:  ncurses-devel
 BuildRequires:  readline-devel
@@ -357,11 +355,6 @@ CFLAGS="%{optflags} -DINET_NTOP_NO_OVERRIDE"
 %endif
 %if 0%{?vty_group:1}
     --enable-vty-group=%{vty_group} \
-%endif
-%if %{with_fpm}
-    --enable-fpm \
-%else
-    --disable-fpm \
 %endif
 %if %{with_watchfrr}
     --enable-watchfrr \
@@ -683,13 +676,8 @@ fi
 %{_libdir}/libfrr.so*
 %{_libdir}/libfrrcares*
 %{_libdir}/libfrrospf*
-%if %{with_fpm}
-    %{_libdir}/frr/modules/zebra_fpm.so
-%endif
 %{_libdir}/frr/modules/dplane_fpm_nl.so
 %{_libdir}/frr/modules/bgpd_bmp.so
-%{_libdir}/libfrr_pb.so*
-%{_libdir}/libfrrfpm_pb.so*
 %{_libdir}/libmgmt_be_nb.so*
 %{_bindir}/*
 %config(noreplace) %{configdir}/[!v]*.conf*
