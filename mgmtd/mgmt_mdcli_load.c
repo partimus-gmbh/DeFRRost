@@ -163,9 +163,9 @@ static bool create_parent(struct vty *vty, const char *xpath, LYD_FORMAT format,
 	if (!err)
 		err = ly_in_new_memory(data, &in);
 	if (!err)
-		err = yang_lyd_parse_data(ly_native_ctx, at, in, format,
-					  LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE,
-					  0, &first);
+		err = lyd_parse_data(ly_native_ctx, at, in, format,
+				     LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE, 0,
+				     &first);
 	ly_in_free(in, 0);
 	if (err) {
 		vty_out(vty, "%% %s\n", yang_print_errors(ly_native_ctx, errmsg, sizeof(errmsg)));

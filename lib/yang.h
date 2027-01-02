@@ -689,12 +689,49 @@ extern void yang_dnode_rpc_output_add(struct lyd_node *output,
  * copy or a diff of the tree starts at *root and goes forward.
  * yang_config_merge() is
  * lyd_merge_siblings() with the same treatment for every explicit
- * leaf-list instance of src.
+ * leaf-list instance of src. With LYD_MERGE_DESTRUCT src is freed, also when
+ * the merge fails. Two cases of a choice that src itself holds stay, for the
+ * validation to refuse.
  */
 extern void yang_dnode_drop_dflt_instance(struct lyd_node **root, const char *xpath);
 extern LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, const char *value,
 				   uint32_t options, struct lyd_node **new_node);
 extern LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t options);
+
+/*
+ * The cases of a choice (RFC 7950 7.9): the creation of a node of one case
+ * deletes the nodes of the others. libyang does so when it validates, and
+ * only for nodes that were validated before: two cases written since then
+ * are an error for it. So the writers of a configuration do it themselves,
+ * yang_config_new_path() and yang_config_merge() among them.
+ *
+ * A default node creates nothing, and neither does an empty container
+ * without presence, which is one: it deletes no node of another case and
+ * does not stay beside one.
+ *
+ * yang_dnode_other_case() is one of siblings that lies in another case than
+ * snode, of any choice above snode up to its data parent, or NULL. It looks
+ * nodes up by their schema: its cost does not grow with the instances.
+ */
+extern struct lyd_node *yang_dnode_other_case(const struct lyd_node *siblings,
+					      const struct lysc_node *snode);
+
+/*
+ * The two halves of that for a merge of src into the tree at *root, for a
+ * caller that keeps a journal: take is called for each node that has to go
+ * and takes it out of the tree, *root included.
+ *
+ * yang_cases_make_room(), before the merge, takes the nodes that src's
+ * nodes exclude. yang_cases_settle(), after it, takes default nodes that
+ * have no place. What excludes each other then comes from src: false, with
+ * the two nodes in one and two.
+ */
+typedef void (*yang_dnode_take_cb)(struct lyd_node *dnode, void *arg);
+extern void yang_cases_make_room(struct lyd_node *const *root, const struct lyd_node *src,
+				 yang_dnode_take_cb take, void *arg);
+extern bool yang_cases_settle(struct lyd_node *const *root, const struct lyd_node *src,
+			      yang_dnode_take_cb take, void *arg, const struct lyd_node **one,
+			      const struct lyd_node **two);
 
 /*
  * Whether the configuration tree, freshly parsed with LYD_PARSE_ONLY from
@@ -1032,11 +1069,6 @@ extern LY_ERR yang_lyd_new_list(struct lyd_node *parent, const struct lys_module
 				const char *name, const struct yang_list_keys *keys,
 				struct lyd_node **nodes);
 extern LY_ERR yang_lyd_trim_xpath(struct lyd_node **rootp, const char *xpath);
-extern LY_ERR yang_lyd_parse_data(const struct ly_ctx *ctx,
-				  struct lyd_node *parent, struct ly_in *in,
-				  LYD_FORMAT format, uint32_t parse_options,
-				  uint32_t validate_options,
-				  struct lyd_node **tree);
 
 
 /*

@@ -262,6 +262,20 @@ tests_lib_northbound_test_edit_tree_undo_LDADD = $(ALL_TESTS_LDADD) $(LIBDL)
 tests_lib_northbound_test_edit_tree_undo_SOURCES = tests/lib/northbound/test_edit_tree_undo.c
 EXTRA_DIST += tests/lib/northbound/test_edit_tree_undo.py
 
+check_PROGRAMS += tests/lib/northbound/test_choice_cases
+tests_lib_northbound_test_choice_cases_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_choice_cases_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_choice_cases_LDADD = $(ALL_TESTS_LDADD) $(LIBDL)
+tests_lib_northbound_test_choice_cases_SOURCES = tests/lib/northbound/test_choice_cases.c
+EXTRA_DIST += tests/lib/northbound/test_choice_cases.py
+
+check_PROGRAMS += tests/lib/northbound/test_edit_no_data
+tests_lib_northbound_test_edit_no_data_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_edit_no_data_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_edit_no_data_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_edit_no_data_SOURCES = tests/lib/northbound/test_edit_no_data.c
+EXTRA_DIST += tests/lib/northbound/test_edit_no_data.py
+
 
 check_PROGRAMS += tests/lib/northbound/test_finish_object
 tests_lib_northbound_test_finish_object_CFLAGS = $(TESTS_CFLAGS)

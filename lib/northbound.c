@@ -1456,16 +1456,24 @@ static LY_ERR nb_edit_journal_merge_cb(struct lyd_node *dnode, const struct lyd_
 	return LY_SUCCESS;
 }
 
+static void nb_edit_journal_take(struct lyd_node *dnode, void *arg)
+{
+	nb_edit_journal_remove(arg, dnode);
+}
+
 /*
  * yang_config_merge() of tree into the candidate. The merge copies what it
  * adds: a merge that consumes its source (LYD_MERGE_DESTRUCT, libyang
  * 5.11) keeps the sort nodes of a list's entries that were present already
  * and then sorts the next list it adds to, also one the user orders.
+ *
+ * A tree that holds two cases of a choice is an error, errmsg names them.
  */
-static LY_ERR nb_edit_journal_merge(struct nb_edit_journal *journal, const struct lyd_node *tree)
+static int nb_edit_journal_merge(struct nb_edit_journal *journal, const struct lyd_node *tree,
+				 char *errmsg, size_t errmsg_len)
 {
+	const struct lyd_node *top, *node, *one, *two;
 	struct nb_config *config = journal->config;
-	const struct lyd_node *top, *node;
 	struct lyd_node *dflt;
 	char xpath[XPATH_MAXLEN];
 
@@ -1481,8 +1489,18 @@ static LY_ERR nb_edit_journal_merge(struct nb_edit_journal *journal, const struc
 			LYD_TREE_DFS_END(top, node);
 		}
 	}
-	return lyd_merge_module(&config->dnode, tree, NULL, nb_edit_journal_merge_cb, journal,
-				LYD_MERGE_WITH_FLAGS);
+	yang_cases_make_room(&config->dnode, tree, nb_edit_journal_take, journal);
+	if (lyd_merge_module(&config->dnode, tree, NULL, nb_edit_journal_merge_cb, journal,
+			     LYD_MERGE_WITH_FLAGS)) {
+		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
+		return NB_ERR;
+	}
+	if (yang_cases_settle(&config->dnode, tree, nb_edit_journal_take, journal, &one, &two))
+		return NB_OK;
+	lyd_path(one, LYD_PATH_STD, xpath, sizeof(xpath));
+	snprintfrr(errmsg, errmsg_len, "The data holds two cases of one choice, %s and %s", xpath,
+		   LYD_NAME(two));
+	return NB_ERR;
 }
 
 /* Put the removed node, which is in no tree, into the candidate: it fits, it was there. */
@@ -1575,9 +1593,84 @@ struct nb_edit_data {
 	bool root;
 	/* the data below its parents, not in a candidate yet */
 	struct lyd_node *tree;
-	/* the first node of the data, empty for no data */
+	/* the first node of the data, empty for no data, which only the root takes */
 	char xpath[XPATH_MAXLEN];
 };
+
+/*
+ * Create the node at xpath, the parent of the data of an edit, in a tree of
+ * its own. libyang's parsers take only a container or a list entry for it:
+ * data without a node below any other node makes the JSON one use a list of
+ * children that is not there.
+ */
+static int nb_edit_parent_new(const char *xpath, struct lyd_node **tree, struct lyd_node **parent,
+			      char *errmsg, size_t errmsg_len)
+{
+	const struct lysc_node *snode = lys_find_path(ly_native_ctx, NULL, xpath, 0);
+
+	if (snode && !(snode->nodetype & (LYS_CONTAINER | LYS_LIST))) {
+		snprintfrr(errmsg, errmsg_len, "%s is a %s, no data has a place below it", xpath,
+			   lys_nodetype2str(snode->nodetype));
+		return NB_ERR;
+	}
+	if (yang_new_path2(NULL, ly_native_ctx, xpath, NULL, 0, 0, tree, parent)) {
+		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
+		return NB_ERR;
+	}
+	assert(*parent);
+	return NB_OK;
+}
+
+/*
+ * Whether the parsed data is what an edit of xpath takes. dnode is the first
+ * node of it, tree holds it with parent, which the xpath made.
+ */
+static int nb_edit_data_check(enum nb_operation operation, const char *xpath, bool root,
+			      const struct lyd_node *tree, const struct lyd_node *parent,
+			      const struct lyd_node *dnode, char *errmsg, size_t errmsg_len)
+{
+	const struct lyd_node *child;
+
+	/*
+	 * RFC 8040 4.4.1 and 4.5: the data is an instance of the resource, an
+	 * empty container is written as one. For the root it is all there is,
+	 * and nothing is an answer to that, but no node to create.
+	 */
+	if (!dnode && (!root || operation == NB_OP_CREATE_EXCL)) {
+		snprintfrr(errmsg, errmsg_len, "The data holds no node for %s", root ? "/" : xpath);
+		return NB_ERR;
+	}
+	/* the xpath gave the keys of the parent */
+	LY_LIST_FOR (parent ? lyd_child(parent) : NULL, child) {
+		if (!lysc_is_key(child->schema))
+			break;
+		if (child->next && child->next->schema == child->schema) {
+			snprintfrr(errmsg, errmsg_len, "The data repeats the key %s of %s",
+				   LYD_NAME(child), xpath);
+			return NB_ERR;
+		}
+	}
+	if (root || (operation != NB_OP_REPLACE && operation != NB_OP_MODIFY) ||
+	    !lyd_find_path(tree, xpath, 0, NULL))
+		return NB_OK;
+	/*
+	 * lyd_find_path fails for two distinct reasons: the xpath names a
+	 * schema node that does not exist (typo), or the xpath resolves but
+	 * its key predicates diverge from the keys carried in the payload.
+	 * Distinguish them via a schema-only lookup so the operator sees which
+	 * case happened.
+	 *
+	 * lys_find_path (not yang_resolve_snode_xpath) is intentional:
+	 * edit-config xpaths are canonical instance-identifiers (vtysh,
+	 * NETCONF, RESTCONF, gNMI), not arbitrary XPath expressions, so the
+	 * two-step fallback in yang_resolve_snode_xpath is unnecessary here.
+	 */
+	if (!lys_find_path(ly_native_ctx, NULL, xpath, 0))
+		snprintfrr(errmsg, errmsg_len, "Unknown schema node in xpath: %s", xpath);
+	else
+		snprintfrr(errmsg, errmsg_len, "List keys in xpath and data tree are different");
+	return NB_ERR;
+}
 
 int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const char *xpath,
 		       const char *data, struct nb_edit_data **edit, char *errmsg,
@@ -1593,13 +1686,21 @@ int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const cha
 	int ret;
 
 	*edit = NULL;
+	root = nb_xpath_is_root(xpath);
+	if (!data) {
+		snprintfrr(errmsg, errmsg_len, "The edit of %s has no data", root ? "/" : xpath);
+		return NB_ERR;
+	}
+	/* libyang takes a format it does not know for data without a node */
+	if (format != LYD_JSON && format != LYD_XML && format != LYD_LYB) {
+		snprintfrr(errmsg, errmsg_len, "The data is in no known format (%d)", (int)format);
+		return NB_ERR;
+	}
 	err = ly_in_new_memory(data, &in);
 	if (err) {
 		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
 		return NB_ERR;
 	}
-
-	root = nb_xpath_is_root(xpath);
 
 	/* get parent xpath if xpath is not root */
 	if (!root) {
@@ -1610,7 +1711,7 @@ int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const cha
 		if (operation != NB_OP_CREATE_EXCL) {
 			ret = yang_xpath_pop_node(parent_xpath);
 			if (ret) {
-				snprintf(errmsg, errmsg_len, "Invalid xpath");
+				snprintfrr(errmsg, errmsg_len, "Invalid xpath");
 				goto done;
 			}
 
@@ -1625,20 +1726,14 @@ int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const cha
 	 * merged later with candidate.
 	 */
 	if (parent_xpath) {
-		err = yang_new_path2(NULL, ly_native_ctx, parent_xpath, NULL, 0, 0, &tree, &parent);
-		if (err) {
-			yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
-			ret = NB_ERR;
+		ret = nb_edit_parent_new(parent_xpath, &tree, &parent, errmsg, errmsg_len);
+		if (ret)
 			goto done;
-		}
-		assert(parent);
 	}
 
 	/* parse data */
-	err = yang_lyd_parse_data(ly_native_ctx, parent, in, format,
-				  LYD_PARSE_ONLY | LYD_PARSE_STRICT |
-					  LYD_PARSE_NO_STATE,
-				  0, &dnode);
+	err = lyd_parse_data(ly_native_ctx, parent, in, format,
+			     LYD_PARSE_ONLY | LYD_PARSE_STRICT | LYD_PARSE_NO_STATE, 0, &dnode);
 	/* set the tree if we created a top-level node */
 	if (!err && !parent)
 		tree = dnode;
@@ -1650,34 +1745,9 @@ int nb_edit_data_parse(enum nb_operation operation, LYD_FORMAT format, const cha
 		goto done;
 	}
 
-	/* verify that list keys are the same in the xpath and the data tree */
-	if (!root && (operation == NB_OP_REPLACE || operation == NB_OP_MODIFY)) {
-		if (lyd_find_path(tree, xpath, 0, NULL)) {
-			/*
-			 * lyd_find_path fails for two distinct reasons: the
-			 * xpath names a schema node that does not exist (typo),
-			 * or the xpath resolves but its key predicates diverge
-			 * from the keys carried in the payload. Distinguish
-			 * them via a schema-only lookup so the operator sees
-			 * which case happened.
-			 *
-			 * lys_find_path (not yang_resolve_snode_xpath) is
-			 * intentional: edit-config xpaths are canonical
-			 * instance-identifiers (vtysh, NETCONF, RESTCONF,
-			 * gNMI), not arbitrary XPath expressions, so the
-			 * two-step fallback in yang_resolve_snode_xpath is
-			 * unnecessary here.
-			 */
-			if (!lys_find_path(ly_native_ctx, NULL, xpath, 0))
-				snprintf(errmsg, errmsg_len, "Unknown schema node in xpath: %s",
-					 xpath);
-			else
-				snprintf(errmsg, errmsg_len,
-					 "List keys in xpath and data tree are different");
-			ret = NB_ERR;
-			goto done;
-		}
-	}
+	ret = nb_edit_data_check(operation, xpath, root, tree, parent, dnode, errmsg, errmsg_len);
+	if (ret)
+		goto done;
 
 	*edit = XCALLOC(MTYPE_NB_EDIT_DATA, sizeof(**edit));
 	(*edit)->operation = operation;
@@ -1735,7 +1805,7 @@ int nb_candidate_edit_data(struct nb_config *candidate, const struct nb_edit_dat
 {
 	struct nb_edit_journal journal = { .config = candidate };
 	struct lyd_node *existing = NULL;
-	LY_ERR err;
+	int ret;
 
 	strlcpy(xpath_created, edit->xpath, XPATH_MAXLEN);
 
@@ -1765,15 +1835,11 @@ int nb_candidate_edit_data(struct nb_config *candidate, const struct nb_edit_dat
 	} else if (edit->operation == NB_OP_REPLACE && existing) {
 		nb_edit_journal_remove(&journal, existing);
 	}
-	err = nb_edit_journal_merge(&journal, edit->tree);
-	nb_edit_journal_end(&journal, !err);
-	if (err) {
-		yang_print_errors(ly_native_ctx, errmsg, errmsg_len);
-		return NB_ERR;
-	}
-	if (!existing)
+	ret = nb_edit_journal_merge(&journal, edit->tree, errmsg, errmsg_len);
+	nb_edit_journal_end(&journal, ret == NB_OK);
+	if (ret == NB_OK && !existing && edit->xpath[0])
 		*created = true;
-	return NB_OK;
+	return ret;
 }
 
 static int nb_candidate_edit_tree_del(struct nb_config *candidate,
@@ -2006,8 +2072,10 @@ static unsigned int xpath_steps(const char *xpath, size_t ends[], unsigned int m
  * that ends at a leaf-list or a list without a predicate matches every
  * instance of it, and an instance of an ordered-by user leaf-list or list
  * has a place among its siblings that a copy put back would lose: the
- * node that holds them is kept then. Changes without a common node, or with dependency callbacks
- * that edit elsewhere, keep the top-level trees of all modules instead.
+ * node that holds them is kept then, as it is where another case of a
+ * choice is beside a node of the path. Changes without a common node, or
+ * with dependency callbacks that edit elsewhere, keep the top-level trees
+ * of all modules instead.
  * Either way a failed set of changes leaves no edit behind, at the cost of
  * what it touches.
  */
@@ -2066,6 +2134,35 @@ static void nb_edit_undo_scope(struct nb_edit_undo *undo)
 }
 
 /*
+ * A node of a case that a change creates takes the nodes of the other cases
+ * out, which are beside a step of the path: its parent is kept then.
+ */
+static void nb_edit_undo_cases(struct nb_edit_undo *undo, const struct nb_config *config)
+{
+	const struct nb_node *nb_node = undo->path[0] ? nb_node_find(undo->path) : NULL;
+	const struct lysc_node *snode = nb_node ? nb_node->snode : NULL;
+	size_t ends[NB_EDIT_UNDO_STEPS];
+	unsigned int n = xpath_steps(undo->path, ends, NB_EDIT_UNDO_STEPS);
+	const struct lyd_node *siblings, *up;
+	char *parent;
+
+	for (; snode && n && config->dnode; snode = lysc_data_parent(snode), n--) {
+		if (!snode->parent || snode->parent->nodetype != LYS_CASE)
+			continue;
+		siblings = config->dnode;
+		parent = XSTRDUP(MTYPE_TMP, undo->path);
+		parent[n > 1 ? ends[n - 2] : 0] = '\0';
+		if (n > 1) {
+			up = yang_dnode_get(config->dnode, parent);
+			siblings = up ? lyd_child(up) : NULL;
+		}
+		if (yang_dnode_other_case(siblings, snode))
+			strlcpy(undo->path, parent, sizeof(undo->path));
+		XFREE(MTYPE_TMP, parent);
+	}
+}
+
+/*
  * Keep what the changes need to be undone. -1 when a copy fails: nothing is
  * kept then, and the changes must not be applied.
  */
@@ -2079,6 +2176,7 @@ static int nb_edit_undo_save(struct nb_edit_undo *undo, const struct nb_config *
 
 	undo->saved = NULL;
 	undo->created[0] = '\0';
+	nb_edit_undo_cases(undo, config);
 	nb_edit_undo_scope(undo);
 	if (!undo->path[0])
 		undo->all = true;

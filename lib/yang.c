@@ -1023,12 +1023,140 @@ static bool yang_config_target(const char *xpath, const char *value, char *targe
 	return ok;
 }
 
+/* The first of siblings that belongs to in, a case or a choice. */
+static struct lyd_node *yang_dnode_inside(const struct lyd_node *siblings,
+					  const struct lysc_node *in)
+{
+	const struct lysc_node *snode;
+	struct lyd_node *found;
+
+	LY_LIST_FOR (lysc_node_child(in), snode) {
+		if (snode->nodetype & (LYS_CHOICE | LYS_CASE))
+			found = yang_dnode_inside(siblings, snode);
+		else if (lyd_find_sibling_val(siblings, snode, NULL, 0, &found))
+			found = NULL;
+		if (found)
+			return found;
+	}
+	return NULL;
+}
+
+struct lyd_node *yang_dnode_other_case(const struct lyd_node *siblings,
+				       const struct lysc_node *snode)
+{
+	const struct lysc_node *other;
+	struct lyd_node *found;
+
+	for (; snode->parent && snode->parent->nodetype & (LYS_CHOICE | LYS_CASE);
+	     snode = snode->parent) {
+		if (snode->nodetype != LYS_CASE)
+			continue;
+		LY_LIST_FOR (lysc_node_child(snode->parent), other) {
+			found = other != snode ? yang_dnode_inside(siblings, other) : NULL;
+			if (found)
+				return found;
+		}
+	}
+	return NULL;
+}
+
+/* Take dnode out of the tree at *root, a pointer to one of its top-level nodes. */
+static void yang_dnode_take(struct lyd_node *dnode, void *arg)
+{
+	struct lyd_node **root = arg;
+
+	/* the first sibling's prev is the last one */
+	if (*root == dnode)
+		*root = dnode->next ?: (dnode->prev != dnode ? dnode->prev : NULL);
+	lyd_free_tree(dnode);
+}
+
+static struct lyd_node *yang_cases_siblings(struct lyd_node *const *root,
+					    const struct lyd_node *parent)
+{
+	return parent ? lyd_child(parent) : *root;
+}
+
+/* The first of its list or leaf-list next to each other, or another node: one asks for all. */
+static bool yang_dnode_leads(const struct lyd_node *dnode)
+{
+	return !dnode->prev->next || dnode->prev->schema != dnode->schema;
+}
+
+static void yang_cases_make_room_below(struct lyd_node *const *root, struct lyd_node *parent,
+				       const struct lyd_node *src, yang_dnode_take_cb take,
+				       void *arg)
+{
+	const struct lyd_node *node;
+	struct lyd_node *other, *match;
+
+	LY_LIST_FOR (src, node) {
+		if (!node->schema)
+			continue;
+		if (!CHECK_FLAG(node->flags, LYD_DEFAULT) && yang_dnode_leads(node))
+			while ((other = yang_dnode_other_case(yang_cases_siblings(root, parent),
+							      node->schema)))
+				take(other, arg);
+		if (lyd_child(node) &&
+		    !lyd_find_sibling_first(yang_cases_siblings(root, parent), node, &match))
+			yang_cases_make_room_below(root, match, lyd_child(node), take, arg);
+	}
+}
+
+void yang_cases_make_room(struct lyd_node *const *root, const struct lyd_node *src,
+			  yang_dnode_take_cb take, void *arg)
+{
+	yang_cases_make_room_below(root, NULL, src, take, arg);
+}
+
+static bool yang_cases_settle_below(struct lyd_node *const *root, struct lyd_node *parent,
+				    const struct lyd_node *src, yang_dnode_take_cb take, void *arg,
+				    const struct lyd_node **one, const struct lyd_node **two)
+{
+	struct lyd_node *other, *match;
+	const struct lyd_node *node;
+
+	LY_LIST_FOR (src, node) {
+		if (!node->schema)
+			continue;
+		match = NULL;
+		if (lyd_find_sibling_first(yang_cases_siblings(root, parent), node, &match))
+			continue;
+		while (yang_dnode_leads(node) &&
+		       (other = yang_dnode_other_case(yang_cases_siblings(root, parent),
+						      node->schema))) {
+			if (CHECK_FLAG(match->flags, LYD_DEFAULT)) {
+				take(match, arg);
+				match = NULL;
+				break;
+			}
+			if (!CHECK_FLAG(other->flags, LYD_DEFAULT)) {
+				*one = match;
+				*two = other;
+				return false;
+			}
+			take(other, arg);
+		}
+		if (match && lyd_child(node) &&
+		    !yang_cases_settle_below(root, match, lyd_child(node), take, arg, one, two))
+			return false;
+	}
+	return true;
+}
+
+bool yang_cases_settle(struct lyd_node *const *root, const struct lyd_node *src,
+		       yang_dnode_take_cb take, void *arg, const struct lyd_node **one,
+		       const struct lyd_node **two)
+{
+	return yang_cases_settle_below(root, NULL, src, take, arg, one, two);
+}
+
 LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, const char *value,
 			    uint32_t options, struct lyd_node **new_node)
 {
+	struct lyd_node *top = NULL, *other;
 	char target[XPATH_MAXLEN];
 	const char *drop = xpath;
-	struct lyd_node *top = NULL;
 	LY_ERR err;
 
 	if (yang_config_target(xpath, value, target, sizeof(target)))
@@ -1037,6 +1165,16 @@ LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, const cha
 	err = yang_new_path2(*root, ly_native_ctx, xpath, value, 0, options, &top, new_node);
 	if (err)
 		return err;
+	/* below the first node that it created no other case can be */
+	while (top && (other = yang_dnode_other_case(lyd_first_sibling(top), top->schema))) {
+		if (CHECK_FLAG(top->flags, LYD_DEFAULT)) {
+			other = top;
+			top = NULL;
+			if (new_node)
+				*new_node = NULL;
+		}
+		yang_dnode_take(other, root);
+	}
 	/*
 	 * What the path created holds its defaults, the containers it made on
 	 * the way to the last node as well as that node.
@@ -1051,8 +1189,9 @@ LY_ERR yang_config_new_path(struct lyd_node **root, const char *xpath, const cha
 
 LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t options)
 {
-	const struct lyd_node *top, *dnode;
+	const struct lyd_node *top, *dnode, *one, *two;
 	char xpath[XPATH_MAXLEN];
+	LY_ERR err;
 
 	LY_LIST_FOR (src, top) {
 		LYD_TREE_DFS_BEGIN (top, dnode) {
@@ -1065,7 +1204,18 @@ LY_ERR yang_config_merge(struct lyd_node **dst, struct lyd_node *src, uint32_t o
 		}
 	}
 
-	return lyd_merge_siblings(dst, src, options);
+	yang_cases_make_room(dst, src, yang_dnode_take, dst);
+	/*
+	 * Not with LYD_MERGE_DESTRUCT: src is read again after the merge, and
+	 * a merge that consumes its source sorts lists the user orders (libyang
+	 * 5.11, see nb_edit_journal_merge()).
+	 */
+	err = lyd_merge_siblings(dst, src, options & ~LYD_MERGE_DESTRUCT);
+	if (!err)
+		yang_cases_settle(dst, src, yang_dnode_take, dst, &one, &two);
+	if (options & LYD_MERGE_DESTRUCT)
+		lyd_free_all(src);
+	return err;
 }
 
 /*
@@ -1907,42 +2057,6 @@ LY_ERR yang_lyd_trim_xpath(struct lyd_node **root, const char *xpath)
 			     xpath, ly_strerrcode(err));
 		return err;
 	}
-	return LY_SUCCESS;
-}
-
-/* Can be replaced by `lyd_parse_data` with libyang >= 2.1.156 */
-LY_ERR yang_lyd_parse_data(const struct ly_ctx *ctx, struct lyd_node *parent,
-			   struct ly_in *in, LYD_FORMAT format,
-			   uint32_t parse_options, uint32_t validate_options,
-			   struct lyd_node **tree)
-{
-	struct lyd_node *child;
-	LY_ERR err;
-
-	err = lyd_parse_data(ctx, parent, in, format, parse_options,
-			     validate_options, tree);
-	if (err)
-		return err;
-
-	if (!parent || !(parse_options & LYD_PARSE_ONLY))
-		return LY_SUCCESS;
-
-	/*
-	 * Versions prior to 2.1.156 don't return `tree` if `parent` is not NULL
-	 * and validation is disabled (`LYD_PARSE_ONLY`). To work around this,
-	 * go through the children and find the one with `LYD_NEW` flag set.
-	 */
-	*tree = NULL;
-
-	LY_LIST_FOR (lyd_child_no_keys(parent), child) {
-		if (child->flags & LYD_NEW) {
-			*tree = child;
-			break;
-		}
-	}
-
-	assert(tree);
-
 	return LY_SUCCESS;
 }
 
