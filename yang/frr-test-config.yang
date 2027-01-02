@@ -36,6 +36,12 @@ module frr-test-config {
      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.";
 
+  revision 2026-11-27 {
+    description
+      "Add a leaf and a leaf-list with default values.";
+    reference "placeholder for lint";
+  }
+
   revision 2026-04-22 {
     description
       "Initial revision.";
@@ -47,6 +53,19 @@ module frr-test-config {
     leaf test-value {
       type string;
       description "A test configuration value";
+    }
+
+    leaf test-default {
+      type uint32;
+      default "10";
+      description "A test leaf with a default value";
+    }
+
+    leaf-list test-family {
+      type string;
+      default "ipv4";
+      default "ipv6";
+      description "A test leaf-list with default values";
     }
   }
 }
