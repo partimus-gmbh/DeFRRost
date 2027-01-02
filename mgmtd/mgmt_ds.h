@@ -15,6 +15,7 @@
 
 #include "mgmtd/mgmt_be_adapter.h"
 #include "mgmtd/mgmt_fe_adapter.h"
+#include "mgmtd/mgmt_edit_way.h"
 #include "mgmtd/mgmt_owner.h"
 
 #define MGMTD_MAX_NUM_DSNODES_PER_BATCH 128
@@ -216,6 +217,16 @@ extern bool mgmt_ds_md_candidate_may_differ(void);
  * end.
  */
 extern bool mgmt_ds_md_candidate_differs(void);
+
+/*
+ * Which way an edit by xpath of config, the candidate, goes (mgmt_edit_way.h): asked
+ * right after mgmt_owner admitted the edit and before the candidate
+ * changes. backup_outlives: the copy of the candidate is needed after the
+ * edit's end (an edit with its commit).
+ */
+extern struct mgmt_edit_way_answer mgmt_ds_edit_way(const struct nb_config *config,
+						    enum nb_operation op, const char *xpath,
+						    bool backup_outlives);
 
 /* mgmt_owner's name of a configuration datastore. */
 extern enum mgmt_owner_ds mgmt_ds_owner_id(enum mgmt_ds_id ds_id);

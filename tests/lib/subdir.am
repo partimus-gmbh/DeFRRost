@@ -179,6 +179,16 @@ EXTRA_DIST += \
 	tests/lib/northbound/test_edit_undo.refout \
 	# end
 
+check_PROGRAMS += tests/lib/northbound/test_edit_tree_del
+tests_lib_northbound_test_edit_tree_del_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_northbound_test_edit_tree_del_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_northbound_test_edit_tree_del_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_northbound_test_edit_tree_del_SOURCES = tests/lib/northbound/test_edit_tree_del.c
+EXTRA_DIST += \
+	tests/lib/northbound/test_edit_tree_del.py \
+	tests/lib/northbound/test_edit_tree_del.refout \
+	# end
+
 
 check_PROGRAMS += tests/lib/northbound/test_finish_object
 tests_lib_northbound_test_finish_object_CFLAGS = $(TESTS_CFLAGS)

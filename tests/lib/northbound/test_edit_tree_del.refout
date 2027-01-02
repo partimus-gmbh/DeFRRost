@@ -1,0 +1,81 @@
+== a list entry that is there: destroy /frr-test-del:t[name='y']
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   ok
+   after  {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}
+== a list entry that is not there: destroy /frr-test-del:t[name='z']
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   no changes
+   after  unchanged
+== a leaf that is there: destroy /frr-test-del:a/n
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   ok
+   after  {"frr-test-del:a":{"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+== a leaf that holds its implicit default: destroy /frr-test-del:a/d
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   no changes
+   after  unchanged
+== the first top-level node: destroy /frr-test-del:a
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   ok
+   after  {"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+== an xpath that names two nodes: destroy /frr-test-del:t
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   no changes
+   after  unchanged
+== a module that is not loaded: destroy /frr-test-none:a
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   no changes
+   after  unchanged
+== the root of a tree: destroy /
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   ok
+   after  (no tree)
+== the root of an empty tree: destroy /
+   before (no tree)
+   no changes
+   after  unchanged
+== a node of an empty tree: destroy /frr-test-del:a/n
+   before (no tree)
+   no changes
+   after  unchanged
+== a list entry that is there: delete /frr-test-del:t[name='y']
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   ok
+   after  {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}
+== a list entry that is not there: delete /frr-test-del:t[name='z']
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   element not found: Data missing
+   after  unchanged
+== a leaf that is there: delete /frr-test-del:a/n
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   ok
+   after  {"frr-test-del:a":{"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+== a leaf that holds its implicit default: delete /frr-test-del:a/d
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   element not found: Data missing
+   after  unchanged
+== the first top-level node: delete /frr-test-del:a
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   ok
+   after  {"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+== an xpath that names two nodes: delete /frr-test-del:t
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   element not found: Data missing
+   after  unchanged
+== a module that is not loaded: delete /frr-test-none:a
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   element not found: Data missing
+   after  unchanged
+== the root of a tree: delete /
+   before {"frr-test-del:a":{"n":1,"d":5}}{"frr-test-del:t":[{"name":"x","v":1}]}{"frr-test-del:t":[{"name":"y","v":2}]}
+   ok
+   after  (no tree)
+== the root of an empty tree: delete /
+   before (no tree)
+   no changes
+   after  unchanged
+== a node of an empty tree: delete /frr-test-del:a/n
+   before (no tree)
+   element not found: Data missing
+   after  unchanged
+end.

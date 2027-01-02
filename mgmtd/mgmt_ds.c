@@ -277,6 +277,53 @@ bool mgmt_ds_md_candidate_differs(void)
 	return differs;
 }
 
+static enum mgmt_edit_kind edit_kind(enum nb_operation op)
+{
+	switch (op) {
+	case NB_OP_DELETE:
+		return MGMT_EDIT_DELETE;
+	case NB_OP_DESTROY:
+		return MGMT_EDIT_REMOVE;
+	case NB_OP_CREATE_EXCL:
+	case NB_OP_CREATE:
+	case NB_OP_MODIFY:
+	case NB_OP_REPLACE:
+		return MGMT_EDIT_DATA;
+	case NB_OP_MOVE:
+		break;
+	}
+	return MGMT_EDIT_OTHER;
+}
+
+struct mgmt_edit_way_answer mgmt_ds_edit_way(const struct nb_config *config, enum nb_operation op,
+					     const char *xpath, bool backup_outlives)
+{
+	struct mgmt_edit_way_ask ask = {
+		.kind = edit_kind(op),
+		.root = nb_xpath_is_root(xpath),
+		.admitted = owner.edit.engines,
+		.backup_outlives = backup_outlives,
+	};
+	const struct lyd_node *dnode;
+	enum cli_engine engine;
+
+	assert(owner.edit.session);
+	if (!ask.root && yang_xpath_engine(xpath, &engine)) {
+		ask.xpath_known = true;
+		ask.xpath_engine = (enum mgmt_owner_engine)engine;
+	}
+	/* the node a delete frees, as lib finds it: an implicit default is none */
+	if (ask.xpath_known && (ask.kind == MGMT_EDIT_DELETE || ask.kind == MGMT_EDIT_REMOVE) &&
+	    config->dnode) {
+		dnode = yang_dnode_get(config->dnode, xpath);
+		if (dnode && !(dnode->flags & LYD_DEFAULT)) {
+			ask.found = true;
+			ask.found_engine = (enum mgmt_owner_engine)yang_dnode_engine(dnode);
+		}
+	}
+	return mgmt_edit_way(&ask);
+}
+
 enum mgmt_owner_ds mgmt_ds_owner_id(enum mgmt_ds_id ds_id)
 {
 	assert(ds_id == MGMTD_DS_CANDIDATE || ds_id == MGMTD_DS_RUNNING);
