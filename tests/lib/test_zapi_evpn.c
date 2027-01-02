@@ -261,6 +261,76 @@ static void test_replay(void)
 	result("replay: a scope that is none is refused", scopes);
 }
 
+/* every pair of identities: each kind with the VNI 0 and with one */
+static void test_hop(void)
+{
+	static const vni_t vni[] = { 0, 5000 };
+	struct stream *s = stream_new(64);
+	bool right = true, cut = true, same = true;
+
+	for (unsigned int n = 0; n < 5 * 5 * 4; n++) {
+		struct zapi_evpn_hop hop = {
+			.own = { .encap = n % 5, .vni = vni[(n / 25) & 1] },
+			.target = { .encap = n / 5 % 5, .vni = vni[n / 50] },
+		};
+		struct zapi_evpn_hop back;
+		bool own = hop.own.encap == EVPN_ENCAP_VXLAN && hop.own.vni;
+		bool target = hop.target.encap == EVPN_ENCAP_VXLAN && hop.target.vni;
+		bool no_own = hop.own.encap == EVPN_ENCAP_NONE && !hop.own.vni;
+		bool no_target = hop.target.encap == EVPN_ENCAP_NONE && !hop.target.vni;
+		bool good = (own && target) || (own && no_target) || (no_own && target);
+		size_t len;
+
+		stream_reset(s);
+		zapi_evpn_hop_encode(s, &hop);
+		len = stream_get_endp(s);
+		right = right && zapi_evpn_hop_decode(s, &back) == good;
+		if (!good)
+			continue;
+		same = same && !evpn_wire_id_cmp(&hop.own, &back.own) &&
+		       !evpn_wire_id_cmp(&hop.target, &back.target) && !STREAM_READABLE(s);
+		while (len--) {
+			stream_set_getp(s, 0);
+			stream_set_endp(s, len);
+			cut = cut && !zapi_evpn_hop_decode(s, &back);
+		}
+	}
+	result("next hop: it has its own identity, a target or both", right);
+	result("next hop: what is read is what was said", same);
+	result("next hop: a message that ends in it is refused", cut);
+	stream_free(s);
+}
+
+/* only an EVPN next hop has a name, one without a name is read as it is */
+static void test_hop_flags(void)
+{
+	static const uint8_t of_flags[] = { 0, ZAPI_NEXTHOP_FLAG_EVPN, ZAPI_NEXTHOP_FLAG_EVPN_NAMED,
+					    ZAPI_NEXTHOP_FLAG_EVPN | ZAPI_NEXTHOP_FLAG_EVPN_NAMED };
+	static const char *const names[] = {
+		"next hop: neither of EVPN nor with a name, it is read",
+		"next hop: of EVPN and without a name, it is read",
+		"next hop: with a name and not of EVPN, it is refused",
+		"next hop: of EVPN and with a name, it is read",
+	};
+
+	for (unsigned int i = 0; i < array_size(of_flags); i++) {
+		struct zapi_nexthop nh = {
+			.type = NEXTHOP_TYPE_IPV4_IFINDEX,
+			.flags = of_flags[i],
+			.ifindex = 7,
+			.evpn = { .own = evpn_wire_id_vni(5000), .target = evpn_wire_id_vni(5000) },
+		};
+		struct zapi_nexthop back = {};
+		struct stream *s = stream_new(256);
+		bool good = of_flags[i] != ZAPI_NEXTHOP_FLAG_EVPN_NAMED;
+
+		zapi_nexthop_encode(s, &nh, 0, 0);
+		result(names[i], !zapi_nexthop_decode(s, &back, 0, 0) == good &&
+					 (!good || !STREAM_READABLE(s)));
+		stream_free(s);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	test_pairs();
@@ -269,5 +339,7 @@ int main(int argc, char **argv)
 	test_cut();
 	test_refused();
 	test_replay();
+	test_hop();
+	test_hop_flags();
 	return all_ok ? 0 : 1;
 }

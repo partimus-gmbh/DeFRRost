@@ -20,6 +20,7 @@
 #include "zebra/zebra_evpn_adapter_dev.h"
 #include "zebra/zebra_evpn_endpoint.h"
 #include "zebra/zebra_evpn_place.h"
+#include "zebra/zebra_evpn_way.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -60,6 +61,8 @@ struct zebra_l3vni {
 	 * and the look behind it this is what was before, and what bgpd has.
 	 */
 	struct zevpn_stand held;
+	/* what next hops leave by, as it was when the routes were asked to look last */
+	struct evpn_way_offer offered;
 	/*
 	 * What bgpd was told of it last, and in which session (the generation in
 	 * zebra/zserv.h). For another session that is nothing, see zl3vni_told().

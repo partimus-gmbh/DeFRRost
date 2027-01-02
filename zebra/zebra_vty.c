@@ -202,6 +202,7 @@ static void show_nexthop_detail_helper(struct vty *vty,
 				       const struct nexthop *nexthop,
 				       bool is_backup)
 {
+	const char *no_way;
 	char buf[MPLS_LABEL_STRLEN];
 	int i;
 
@@ -323,6 +324,9 @@ static void show_nexthop_detail_helper(struct vty *vty,
 	}
 
 	nexthop_tunnel_src_vty(vty, nexthop);
+	no_way = zebra_nhg_evpn_no_way(nexthop, rn);
+	if (no_way)
+		vty_out(vty, ", no way out: %s", no_way);
 
 	if (nexthop->weight)
 		vty_out(vty, ", weight %u", nexthop->weight);

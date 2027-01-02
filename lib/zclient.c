@@ -1242,6 +1242,19 @@ static int zapi_nexthop_srv6_cmp(const struct zapi_nexthop *next1,
 		      sizeof(struct seg6local_context));
 }
 
+/* A next hop without a name is never the same as one with a name, whatever that says */
+static int zapi_nexthop_name_cmp(const struct zapi_nexthop *next1, const struct zapi_nexthop *next2)
+{
+	bool named1 = CHECK_FLAG(next1->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
+	bool named2 = CHECK_FLAG(next2->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED);
+	int ret = numcmp(named1, named2);
+
+	if (ret || !named1)
+		return ret;
+	ret = evpn_wire_id_cmp(&next1->evpn.own, &next2->evpn.own);
+	return ret ? ret : evpn_wire_id_cmp(&next1->evpn.target, &next2->evpn.target);
+}
+
 static int zapi_nexthop_cmp_no_labels(const struct zapi_nexthop *next1,
 				      const struct zapi_nexthop *next2)
 {
@@ -1346,8 +1359,10 @@ int zapi_nexthop_cmp(const void *item1, const void *item2)
 		return ret;
 
 	ret = zapi_nexthop_srv6_cmp(next1, next2);
+	if (ret != 0)
+		return ret;
 
-	return ret;
+	return zapi_nexthop_name_cmp(next1, next2);
 }
 
 static void zapi_nexthop_group_sort(struct zapi_nexthop *nh_grp,
@@ -1456,6 +1471,9 @@ int zapi_nexthop_encode(struct stream *s, const struct zapi_nexthop *api_nh,
 		stream_putl(s, api_nh->srv6_encap_behavior);
 		stream_put(s, &api_nh->srv6_encap_source, sizeof(struct in6_addr));
 	}
+
+	if (CHECK_FLAG(nh_flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED))
+		zapi_evpn_hop_encode(s, &api_nh->evpn);
 done:
 	return ret;
 }
@@ -1907,6 +1925,16 @@ int zapi_nexthop_decode(struct stream *s, struct zapi_nexthop *api_nh,
 		STREAM_GETL(s, api_nh->srv6_encap_behavior);
 
 		STREAM_GET(&api_nh->srv6_encap_source, s, sizeof(struct in6_addr));
+	}
+
+	if (CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN_NAMED) &&
+	    (!CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN) ||
+	     CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_LABEL) ||
+	     (api_nh->type != NEXTHOP_TYPE_IPV4_IFINDEX &&
+	      api_nh->type != NEXTHOP_TYPE_IPV6_IFINDEX) ||
+	     !zapi_evpn_hop_decode(s, &api_nh->evpn))) {
+		flog_err(EC_LIB_ZAPI_ENCODE, "%s: a next hop with a wrong EVPN name", __func__);
+		return -1;
 	}
 
 	/* Success */

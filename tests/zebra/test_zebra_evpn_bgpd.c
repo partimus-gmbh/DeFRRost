@@ -24,6 +24,7 @@
 #include "zebra/zebra_evpn_domain.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_evpn_way.h"
 #include "zebra/zebra_vrf.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
@@ -821,10 +822,12 @@ unsigned int host_reads_end(int err)
 
 static unsigned int nr_svd_notices;
 
-void __wrap_zebra_nhg_svd_changed(const struct interface *ifp)
+void __wrap_zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work)
 {
-	nr_svd_notices++;
-	__real_zebra_nhg_svd_changed(ifp);
+	/* what a single VXLAN device lends concerns the routes of all tenants */
+	if (CHECK_FLAG(work, EVPN_LOOK_ALL))
+		nr_svd_notices++;
+	__real_zebra_rib_queue_evpn_look(tenant, work);
 }
 
 unsigned int svd_notices(void)

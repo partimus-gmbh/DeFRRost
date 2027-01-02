@@ -337,7 +337,7 @@ static bool ep_look(struct zevpn_binding *b, const struct interface *device)
 			zebra_evpn_es_set_base_evpn(b->inst.l2);
 			break;
 		case ZEVPN_EP_NEXTHOPS:
-			zebra_nhg_svd_changed(device);
+			zevpn_l3_offer(b->inst.l3, b->inst.l3->vrf_id);
 			break;
 		}
 	}

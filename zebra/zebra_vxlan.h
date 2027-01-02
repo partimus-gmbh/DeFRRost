@@ -214,7 +214,6 @@ extern void zebra_vxlan_evpn_replay_sync(ZAPI_HANDLER_ARGS);
 extern void zebra_vxlan_evpn_replay_sync_flush(void);
 extern void zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS);
 
-extern vni_t get_l3vni_vni(vrf_id_t vrf_id);
 extern void zebra_vxlan_print_specific_nh_l3vni(struct vty *vty, vni_t l3vni,
 						struct ipaddr *ip, bool uj);
 extern void zebra_vxlan_print_evpn(struct vty *vty, bool uj);

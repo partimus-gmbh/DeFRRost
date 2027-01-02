@@ -174,7 +174,7 @@ enum zclient_send_status __wrap_zclient_route_send(uint8_t cmd, struct zclient *
 		    nh->type != (v6 ? NEXTHOP_TYPE_IPV6_IFINDEX : NEXTHOP_TYPE_IPV4_IFINDEX))
 			snprintfrr(leaf, sizeof(leaf), "on %u next hops, the first of type %d",
 				   api->nexthop_num, nh->type);
-		else if (nh->label_num != 1 || nh->vrf_id != RED_ID || is_zero_mac(&nh->rmac))
+		else if (!nh->evpn.target.vni || nh->vrf_id != RED_ID || is_zero_mac(&nh->rmac))
 			snprintfrr(leaf, sizeof(leaf), "without its VNI, tenant or router MAC");
 		else
 			inet_ntop(AF_INET, &ip, leaf, sizeof(leaf));

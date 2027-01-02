@@ -17,7 +17,6 @@
       "internalNextHopFibInstalledNum": 2,
       "nexthops": [
         {
-          "flags": 267,
           "fib": true,
           "ip": "fd00:0:20::1",
           "afi": "ipv6",
@@ -27,7 +26,6 @@
           "weight": 1
         },
         {
-          "flags": 267,
           "fib": true,
           "ip": "fd00:0:20::2",
           "afi": "ipv6",

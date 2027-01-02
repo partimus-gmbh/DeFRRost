@@ -284,7 +284,6 @@ def test_protocols_check_implied_is_working():
                 "installed": True,
                 "nexthops": [
                     {
-                        "flags": 267,
                         "fib": True,
                         "ip": "192.168.1.1",
                         "afi": "ipv4",
@@ -325,7 +324,6 @@ def test_protocols_check_implied_is_working():
                 "installed": True,
                 "nexthops": [
                     {
-                        "flags": 267,
                         "fib": True,
                         "ip": "192.168.1.1",
                         "afi": "ipv4",

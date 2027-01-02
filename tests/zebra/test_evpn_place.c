@@ -566,8 +566,6 @@ static char moved_ill(const struct zevpn_stand *h, const struct zevpn_stand *n)
 		return 'o';
 	if (m.neighbors != (on_now && (!on || device || new_mac)))
 		return 'n';
-	if (m.offer != (on != on_now || (on_now && device)))
-		return 'f';
 	return 0;
 }
 

@@ -16,5 +16,9 @@ for case in (
     "an MPLS label is no VNI of the same number",
     "a nexthop without a label is no labelled one",
     "a count beyond the labels compares the labels alone",
+    "a name with another part is another nexthop, and one without a name",
+    "a name is read as it was sent, one that says nothing is refused",
+    "a nexthop with a name and a label is refused",
+    "a gateway with a name is refused",
 ):
     TestZapiNexthopCmp.okfail(case)
