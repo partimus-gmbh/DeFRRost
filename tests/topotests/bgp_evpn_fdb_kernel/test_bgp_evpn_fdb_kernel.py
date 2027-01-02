@@ -1,0 +1,860 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: ISC
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+
+"""
+What the kernel does to the bridge row and the VXLAN device row of one
+MAC when zebra writes, deletes or reads them one at a time. No daemon
+runs: every case is fdbx.py in a fresh network namespace, with the
+topology of bgp_evpn_irb_vrrp's dataplane (a VLAN-aware bridge br0, the
+external VXLAN device vxlan0 with VLAN 100 on VNI 100, access ports p1
+and p2, VTEPs A and B, an fdb next hop group 10 of A and 11 of B).
+
+- A bridge-only request (NTF_MASTER on the VXLAN port) changes the bridge
+  row as the bridge half of today's combined request does, and never the
+  device row. A device-only request (NTF_SELF) changes the device row
+  only. A refused one changes nothing.
+- A bridge-only delete removes a local row on the VXLAN port, and a
+  bridge-only sticky add turns a static row on it into a sticky one.
+- A device-only delete naming a next hop group removes a row to that
+  group. The device read with NDA_VNI answers a unicast MAC's row in the
+  shape of its notification, or ENOENT.
+- A bridge-only delete still names a row on a VLAN the VXLAN port no
+  longer carries.
+- A device-only delete naming a group that does not exist removes the
+  row too, to an address or to a group, and answers ENOENT without one.
+  A deleted group takes its device rows along without a notification.
+- Every change that another writer or the bridge itself makes to a bridge
+  row is notified: replaying the notifications over the rows before it
+  gives the rows after it.
+- A read sends no notification. A frame from an access port with the MAC
+  as its source moves neither a local nor a sticky row.
+- The bridge-less device-only request (no VLAN, NDA_MASTER naming the
+  VXLAN device) installs and deletes the device row of a VXLAN device in
+  no bridge, as it does on a device in a bridge, where it leaves the
+  bridge row alone. The row stays when the device joins a bridge and when
+  it leaves it, and the device read answers it without a bridge.
+- A static replace over the dynamic row on the VXLAN port keeps it
+  externally learned and makes it static. A bridge read sent before the
+  replace answers the row as it was; the replace's notification follows.
+- A VXLAN device made with the index of a deleted one gets that index
+  and none of its rows; made without one, it gets an index never used.
+
+Each case writes what the kernel did to CASE.json in the test's log
+directory and to the log.
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+CWD = os.path.dirname(os.path.realpath(__file__))
+sys.path.append(os.path.join(CWD, "../"))
+
+# pylint: disable=C0413
+from lib.topolog import get_test_logdir, logger
+
+M = "00:00:5e:00:02:02"
+A, B = "10.0.0.2", "10.0.0.3"
+
+# The tail of a bridge-less device-only request: VLAN 0 and NDA_MASTER
+# naming the VXLAN device itself.
+SELF = [0, "vxlan0"]
+NOBR = ["cmd", "ip link set vxlan0 nomaster"]
+
+# The rows before the step under test, as KERNEL.md part 1 measured them.
+OLD = {
+    "none": [],
+    "local": [["local_add"]],
+    "stickyA": [["rem_add", True, "A"]],
+    "extA": [["rem_add", False, "A"]],
+    "stickyNH10": [["rem_add", True, 10]],
+    "devB": [["dev_add", True, "B"]],
+    # a local row moved to the VXLAN port by a dynamic remote write
+    "vxlocal": [["local_add"], ["rem_add", False, "A"]],
+    # a static access row taken by a dynamic remote write
+    "vxstatic": [
+        ["cmd", "bridge fdb replace %s dev p1 master static vlan 100" % M],
+        ["rem_add", False, "A"],
+    ],
+    # vxlan0 taken out of br0: a VXLAN device in no bridge
+    "nobr": [NOBR],
+    "nobrStickyA": [NOBR, ["dev_add", True, "A"] + SELF],
+    "nobrStickyNH10": [NOBR, ["dev_add", True, 10] + SELF],
+    # the bridge's own entry beside a device row
+    "localDevA": [["local_add"], ["dev_add", True, "A"]],
+}
+
+# Bridge rows as (port, local, sticky, static, ext_learn), device rows as
+# (destination address or next hop id, sticky, ext_learn).
+BR_LOCAL = ("br0", True, False, False, False)
+VX_STICKY = ("vxlan0", False, True, True, False)
+VX_EXT = ("vxlan0", False, False, False, True)
+DEV_STICKY_A = (A, True, False)
+DEV_EXT_A = (A, False, True)
+OLD_ROWS = {
+    "none": ([], []),
+    "local": ([BR_LOCAL], []),
+    "stickyA": ([VX_STICKY], [DEV_STICKY_A]),
+    "extA": ([VX_EXT], [DEV_EXT_A]),
+    "stickyNH10": ([VX_STICKY], [(10, True, False)]),
+    "devB": ([], [(B, True, False)]),
+    "vxlocal": ([("vxlan0", True, False, False, True)], [DEV_EXT_A]),
+    "vxstatic": ([("vxlan0", False, False, True, True)], [DEV_EXT_A]),
+    "nobr": ([], []),
+    "nobrStickyA": ([], [DEV_STICKY_A]),
+    "nobrStickyNH10": ([], [(10, True, False)]),
+    "localDevA": ([BR_LOCAL], [DEV_STICKY_A]),
+}
+
+_runs = []
+
+
+@pytest.fixture(scope="module")
+def logdir(pytestconfig):
+    d = os.path.join(pytestconfig.option.rundir, get_test_logdir())
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def run(logdir, name, old, steps):
+    """The old row's steps, then steps, in a fresh namespace. Returns the
+    records of steps (the old row's are checked here)."""
+    ns = "fdbx%d-%d" % (os.getpid(), len(_runs))
+    _runs.append(name)
+    prog = OLD[old] + steps
+    subprocess.run(["ip", "netns", "add", ns], check=True)
+    try:
+        p = subprocess.run(
+            [
+                "ip",
+                "netns",
+                "exec",
+                ns,
+                sys.executable,
+                "-I",
+                os.path.join(CWD, "fdbx.py"),
+                json.dumps(prog),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        subprocess.run(["ip", "netns", "del", ns], check=False)
+    assert p.returncode == 0, "fdbx %s: %s" % (name, p.stderr)
+    res = json.loads(p.stdout)
+    res["case"] = name
+    with open(os.path.join(logdir, "%s.json" % name), "w") as f:
+        json.dump(res, f, indent=1)
+    logger.info(
+        "kernel case %s on %s: %s", name, res["kernel"], json.dumps(res["steps"])
+    )
+    n = len(OLD[old])
+    before = res["steps"][n - 1]["rows"] if n else None
+    if before is not None:
+        assert (
+            rows(before) == OLD_ROWS[old]
+        ), "%s: the old row %s is not as measured: %s" % (name, old, rows(before))
+    return before, res["steps"][n:]
+
+
+def brow(r):
+    return (r["dev"], r["local"], r["sticky"], r["static"], r["ext"])
+
+
+def drow(r):
+    return (r.get("dst", r.get("nh")), r["sticky"], r["ext"])
+
+
+def rows(rs):
+    return ([brow(r) for r in rs["bridge"]], [drow(r) for r in rs["device"]])
+
+
+def kinds(ntf):
+    return sorted({r["kind"] for r in ntf})
+
+
+def check(name, rec, errno, bridge, device):
+    got = (rec["errno"], *rows(rec["rows"]))
+    want = (errno, bridge, device)
+    assert got == want, "%s: (errno, bridge rows, device rows) %s, expected %s" % (
+        name,
+        got,
+        want,
+    )
+
+
+# bridge-only and device-only requests: (old row, step, errno, bridge rows
+# after, device rows after). "old" keeps that half as the old row had it.
+SPLIT = {
+    "br-sticky-none": ("none", ["br_add", True, "A"], 0, [VX_STICKY], "old"),
+    "br-sticky-local": ("local", ["br_add", True, "A"], 0, [VX_STICKY], "old"),
+    "br-sticky-extA": (
+        "extA",
+        ["br_add", True, "A"],
+        0,
+        [("vxlan0", False, True, True, True)],
+        "old",
+    ),
+    "br-ext-none": ("none", ["br_add", False, "A"], 0, [VX_EXT], "old"),
+    "br-ext-local": (
+        "local",
+        ["br_add", False, "A"],
+        0,
+        [("vxlan0", True, False, False, True)],
+        "old",
+    ),
+    "br-ext-stickyA": (
+        "stickyA",
+        ["br_add", False, "A"],
+        0,
+        [("vxlan0", False, True, True, True)],
+        "old",
+    ),
+    "br-del-stickyA": ("stickyA", ["br_del", "A"], 0, [], "old"),
+    "br-del-extA": ("extA", ["br_del", "A"], 0, [], "old"),
+    "dev-sticky-none": ("none", ["dev_add", True, "A"], 0, "old", [DEV_STICKY_A]),
+    "dev-sticky-local": ("local", ["dev_add", True, "A"], 0, "old", [DEV_STICKY_A]),
+    "dev-sticky-extA": ("extA", ["dev_add", True, "A"], 0, "old", [DEV_STICKY_A]),
+    "dev-ext-none": ("none", ["dev_add", False, "A"], 0, "old", [DEV_EXT_A]),
+    "dev-sticky-B-stickyA": (
+        "stickyA",
+        ["dev_add", True, "B"],
+        0,
+        "old",
+        [(B, True, False)],
+    ),
+    "dev-del-stickyA": ("stickyA", ["dev_del", "A"], 0, "old", []),
+    # refused: all or nothing
+    "br-sticky-vlan300-local": ("local", ["br_add", True, "A", 300], 22, "old", "old"),
+    "br-sticky-vlan300-stickyA": (
+        "stickyA",
+        ["br_add", True, "A", 300],
+        22,
+        "old",
+        "old",
+    ),
+    "dev-sticky-nh99-none": ("none", ["dev_add", True, 99], 22, "old", "old"),
+    "dev-sticky-nh99-stickyA": ("stickyA", ["dev_add", True, 99], 95, "old", "old"),
+    "dev-sticky-nh10-stickyA": ("stickyA", ["dev_add", True, 10], 95, "old", "old"),
+    "dev-sticky-nh10-extA": ("extA", ["dev_add", True, 10], 95, "old", "old"),
+    "br-del-none": ("none", ["br_del", "A"], 2, "old", "old"),
+    "dev-del-none": ("none", ["dev_del", "A"], 2, "old", "old"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SPLIT))
+def test_split_requests(logdir, name):
+    "A bridge-only or device-only request changes its own row only, or nothing."
+    old, st, errno, bridge, device = SPLIT[name]
+    _, (rec,) = run(logdir, name, old, [st])
+    ob, od = OLD_ROWS[old]
+    check(
+        name,
+        rec,
+        errno,
+        ob if bridge == "old" else bridge,
+        od if device == "old" else device,
+    )
+    other = "device" if st[0].startswith("br_") else "bridge"
+    assert other not in kinds(rec["ntf"]), "%s: a notification of the %s row: %s" % (
+        name,
+        other,
+        rec["ntf"],
+    )
+
+
+def test_bridge_delete_of_local_row_on_vxlan_port(logdir):
+    "A local row on the VXLAN port goes with a bridge-only delete, then a local add is BR."
+    _, (dele, add) = run(
+        logdir, "br-del-vxlocal", "vxlocal", [["br_del", "A"], ["local_add"]]
+    )
+    check("br-del-vxlocal", dele, 0, [], [DEV_EXT_A])
+    check("br-del-vxlocal local add", add, 0, [BR_LOCAL], [DEV_EXT_A])
+
+
+def test_local_add_over_local_row_on_vxlan_port(logdir):
+    "Recorded: a local add over a local row on the VXLAN port."
+    _, (rec,) = run(logdir, "local-vxlocal", "vxlocal", [["local_add"]])
+    assert rec["errno"] == 0, "local-vxlocal: errno %s" % rec["errno"]
+
+
+def test_sticky_over_static_row_on_vxlan_port(logdir):
+    "A bridge-only sticky add over a static non-sticky row on the VXLAN port is REMOTE(sticky)."
+    _, (rec,) = run(logdir, "br-sticky-vxstatic", "vxstatic", [["br_add", True, "A"]])
+    assert rec["errno"] == 0
+    (b,) = rows(rec["rows"])[0]
+    assert b[:4] == ("vxlan0", False, True, True), "br-sticky-vxstatic: %s" % (b,)
+
+
+def test_device_rows_of_groups(logdir):
+    "A device-only delete naming a group removes the group's row, then a new group goes in."
+    _, (inplace,) = run(
+        logdir, "dev-nh11-stickyNH10", "stickyNH10", [["dev_add", True, 11]]
+    )
+    logger.info(
+        "group to group in place: errno %s, device rows %s",
+        inplace["errno"],
+        rows(inplace["rows"])[1],
+    )
+    _, (dele, add) = run(
+        logdir,
+        "dev-del-nh10-stickyNH10",
+        "stickyNH10",
+        [["dev_del", 10], ["dev_add", True, 11]],
+    )
+    check("dev-del-nh10", dele, 0, [VX_STICKY], [])
+    assert "bridge" not in kinds(dele["ntf"])
+    check("dev-del-nh10 add 11", add, 0, [VX_STICKY], [(11, True, False)])
+
+
+def test_device_delete_by_group_matches_no_destination(logdir):
+    "A device-only delete naming a group removes the row whatever its destination."
+    _, (rec,) = run(logdir, "dev-del-nh11-stickyNH10", "stickyNH10", [["dev_del", 11]])
+    check("dev-del-nh11-stickyNH10", rec, 0, [VX_STICKY], [])
+    _, (rec,) = run(logdir, "dev-del-nh10-stickyA", "stickyA", [["dev_del", 10]])
+    check("dev-del-nh10-stickyA", rec, 0, [VX_STICKY], [])
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        "none",
+        "stickyA",
+        "extA",
+        "stickyNH10",
+        "devB",
+        "nobr",
+        "nobrStickyA",
+        "nobrStickyNH10",
+    ],
+)
+def test_device_read(logdir, old):
+    "The device read answers the row in its notification's shape, or ENOENT."
+    _, (rec,) = run(logdir, "vread-%s" % old, old, [["vread"]])
+    want = OLD_ROWS[old][1]
+    ans = rec["answer"]
+    assert len(ans) == 1, "vread-%s: %s" % (old, ans)
+    if want:
+        assert ans[0].get("kind") == "device", "vread-%s: %s" % (old, ans)
+        assert [drow(ans[0])] == want, "vread-%s: %s, expected %s" % (
+            old,
+            drow(ans[0]),
+            want,
+        )
+        assert ans[0].get("vni") == 100
+    else:
+        assert ans[0].get("errno") == 2, "vread-%s: %s" % (old, ans)
+
+
+@pytest.mark.parametrize("how", ["vlan-del", "vni-move"])
+def test_bridge_delete_with_vlan_gone(logdir, how):
+    "A bridge-only delete names a row on a VLAN the VXLAN port no longer carries."
+    cmds = {
+        "vlan-del": ["bridge vlan del vid 100 dev vxlan0"],
+        "vni-move": [
+            "bridge vlan add vid 200 dev br0 self",
+            "bridge vlan del vid 100 dev vxlan0",
+            "bridge vlan add vid 200 dev vxlan0",
+            "bridge vlan add vid 200 dev vxlan0 tunnel_info id 100",
+        ],
+    }[how]
+    name = "br-del-%s" % how
+    _, recs = run(
+        logdir, name, "stickyA", [["cmd", c] for c in cmds] + [["br_del", "A"]]
+    )
+    gone = recs[-2]
+    assert (
+        rows(gone["rows"]) == OLD_ROWS["stickyA"]
+    ), "%s: rows moved with the VLAN: %s" % (name, rows(gone["rows"]))
+    check(name, recs[-1], 0, [], [DEV_STICKY_A])
+
+
+@pytest.mark.parametrize("old", ["local", "stickyA", "vxlocal"])
+def test_read_sends_no_notification(logdir, old):
+    "Neither the bridge read nor the device read sends a notification."
+    _, (br, dev) = run(logdir, "reads-%s" % old, old, [["bread"], ["vread"]])
+    assert br["ntf"] == [] and dev["ntf"] == [], "reads-%s: %s %s" % (
+        old,
+        br["ntf"],
+        dev["ntf"],
+    )
+    assert rows(br["rows"]) == OLD_ROWS[old] and rows(dev["rows"]) == OLD_ROWS[old]
+
+
+@pytest.mark.parametrize("old", ["local", "stickyA"])
+def test_access_learn_moves_no_owned_row(logdir, old):
+    "A frame from an access port with the MAC as source moves neither a local nor a sticky row."
+    _, (rec,) = run(logdir, "learn-%s" % old, old, [["learn", M]])
+    assert rec["ntf"] == [], "learn-%s: %s" % (old, rec["ntf"])
+    assert rows(rec["rows"]) == OLD_ROWS[old], "learn-%s: %s" % (old, rows(rec["rows"]))
+
+
+def test_access_learn_over_dynamic_row(logdir):
+    "Recorded: a frame from an access port with the MAC as source over a dynamic remote row."
+    _, (rec,) = run(logdir, "learn-extA", "extA", [["learn", M]])
+    logger.info("learn over ext A: bridge rows %s", rows(rec["rows"])[0])
+
+
+# bridge-less device-only requests, on vxlan0 in no bridge and in br0: (old
+# row, step, errno, bridge rows after, device rows after).
+BRIDGELESS = {
+    "self-sticky-nobr": ("nobr", ["dev_add", True, "A"] + SELF, 0, [], [DEV_STICKY_A]),
+    "self-ext-nobr": ("nobr", ["dev_add", False, "A"] + SELF, 0, [], [DEV_EXT_A]),
+    "self-sticky-nh10-nobr": (
+        "nobr",
+        ["dev_add", True, 10] + SELF,
+        0,
+        [],
+        [(10, True, False)],
+    ),
+    "self-sticky-B-nobrStickyA": (
+        "nobrStickyA",
+        ["dev_add", True, "B"] + SELF,
+        0,
+        [],
+        [(B, True, False)],
+    ),
+    "self-del-nobrStickyA": ("nobrStickyA", ["dev_del", "A"] + SELF, 0, [], []),
+    "self-del-nh10-nobrStickyNH10": (
+        "nobrStickyNH10",
+        ["dev_del", 10] + SELF,
+        0,
+        [],
+        [],
+    ),
+    # refused: all or nothing
+    "self-sticky-nh99-nobr": ("nobr", ["dev_add", True, 99] + SELF, 22, [], []),
+    "self-del-nobr": ("nobr", ["dev_del", "A"] + SELF, 2, [], []),
+    # the same shape on vxlan0 in br0
+    "self-sticky-none": ("none", ["dev_add", True, "A"] + SELF, 0, [], [DEV_STICKY_A]),
+    "self-sticky-B-stickyA": (
+        "stickyA",
+        ["dev_add", True, "B"] + SELF,
+        0,
+        [VX_STICKY],
+        [(B, True, False)],
+    ),
+    "self-del-stickyA": ("stickyA", ["dev_del", "A"] + SELF, 0, [VX_STICKY], []),
+    "self-del-nh10-stickyNH10": (
+        "stickyNH10",
+        ["dev_del", 10] + SELF,
+        0,
+        [VX_STICKY],
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(BRIDGELESS))
+def test_bridgeless_requests(logdir, name):
+    "A bridge-less device-only request changes the device row only, with or without a bridge."
+    old, st, errno, bridge, device = BRIDGELESS[name]
+    _, (rec,) = run(logdir, name, old, [st])
+    check(name, rec, errno, bridge, device)
+    assert "bridge" not in kinds(
+        rec["ntf"]
+    ), "%s: a notification of the bridge row: %s" % (name, rec["ntf"])
+
+
+def test_device_row_across_bridge_membership(logdir):
+    "The device row stays when the device joins a bridge and leaves it, then a bridge-less install replaces it."
+    name = "self-join-leave-nobrStickyA"
+    _, (join, leave, add) = run(
+        logdir,
+        name,
+        "nobrStickyA",
+        [
+            ["cmd", "ip link set vxlan0 master br0"],
+            NOBR,
+            ["dev_add", True, "B"] + SELF,
+        ],
+    )
+    for what, rec in (("join", join), ("leave", leave)):
+        assert rec["rc"] == 0, "%s %s: %s" % (name, what, rec["stderr"])
+        assert rows(rec["rows"]) == OLD_ROWS["nobrStickyA"], "%s %s: rows %s" % (
+            name,
+            what,
+            rows(rec["rows"]),
+        )
+        assert rec["ntf"] == [], "%s %s: notifications %s" % (name, what, rec["ntf"])
+    check("%s add B" % name, add, 0, [], [(B, True, False)])
+
+
+@pytest.mark.parametrize("master", ["none", "br0", "noif"])
+def test_device_only_master_not_the_device(logdir, master):
+    "Recorded: a device-only install on a device in no bridge, NDA_MASTER absent or not the device."
+    name = "self-sticky-master-%s-nobr" % master
+    idx = {"none": None, "br0": "br0", "noif": 0x7FFFFFF0}[master]
+    _, (rec,) = run(logdir, name, "nobr", [["dev_add", True, "A", 0, idx]])
+    logger.info(
+        "%s: errno %s %s, rows %s",
+        name,
+        rec["errno"],
+        rec["extack"],
+        rows(rec["rows"]),
+    )
+
+
+# A bridge or a VXLAN device renamed while down: (old row, interface, new name).
+RENAME = {
+    "rename-br-localDevA": ("localDevA", "br0", "brx"),
+    "rename-vx-stickyA": ("stickyA", "vxlan0", "vxx"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(RENAME))
+def test_rows_survive_a_rename_while_down(logdir, name):
+    "A bridge or VXLAN device renamed while down keeps its index and both rows, read after the rename."
+    old, dev, new = RENAME[name]
+    _, (links0, down, ren, links1, bread, vread) = run(
+        logdir,
+        name,
+        old,
+        [
+            ["links"],
+            ["cmd", "ip link set %s down" % dev],
+            ["cmd", "ip link set %s name %s" % (dev, new)],
+            ["links"],
+            ["bread"],
+            ["vread"],
+        ],
+    )
+    for what, rec in (("down", down), ("rename", ren)):
+        assert rec["rc"] == 0, "%s %s: %s" % (name, what, rec["stderr"])
+    assert (
+        dev not in links1["links"] and links1["links"].get(new) == links0["links"][dev]
+    ), "%s: the index did not survive: before %s, after %s" % (
+        name,
+        links0["links"],
+        links1["links"],
+    )
+    bridge, device = OLD_ROWS[old]
+    bridge = [(new if r[0] == dev else r[0],) + r[1:] for r in bridge]
+    got = rows(links1["rows"])
+    assert got == (bridge, device), "%s: rows after the rename %s, expected %s" % (
+        name,
+        got,
+        (bridge, device),
+    )
+    assert [brow(r) for r in bread["answer"]] == bridge, "%s: bridge read %s" % (
+        name,
+        bread["answer"],
+    )
+    assert [drow(r) for r in vread["answer"]] == device, "%s: device read %s" % (
+        name,
+        vread["answer"],
+    )
+
+
+VX_STATIC_EXT = ("vxlan0", False, False, True, True)
+
+
+def test_static_replace_over_dynamic_row(logdir):
+    "A static replace over the dynamic row on the VXLAN port gives a static ext row; a read sent before it answers the row as it was."
+    name = "replace-static-over-extA"
+    _, (rec, bread) = run(
+        logdir,
+        name,
+        "extA",
+        [
+            [
+                "bread_then",
+                "bridge fdb replace %s dev vxlan0 master static vlan 100" % M,
+            ],
+            ["bread"],
+        ],
+    )
+    assert rec["rc"] == 0, "%s: %s" % (name, rec["stderr"])
+    assert [brow(r) for r in rec["answer"]] == [VX_EXT], "%s: read answer %s" % (
+        name,
+        rec["answer"],
+    )
+    ntf = [brow(r) for r in rec["ntf"] if r["kind"] == "bridge"]
+    assert ntf == [VX_STATIC_EXT], "%s: notifications %s" % (name, rec["ntf"])
+    assert rows(rec["rows"]) == ([VX_STATIC_EXT], [DEV_EXT_A]), "%s: rows %s" % (
+        name,
+        rows(rec["rows"]),
+    )
+    assert [brow(r) for r in bread["answer"]] == [VX_STATIC_EXT], "%s: read %s" % (
+        name,
+        bread["answer"],
+    )
+
+
+VXLAN0_ADD = "type vxlan dstport 4789 local 10.0.0.1 nolearning external"
+VXLAN0_PORT = [
+    ["cmd", "ip link set vxlan0 master br0 addrgenmode none"],
+    ["cmd", "bridge link set dev vxlan0 vlan_tunnel on"],
+    ["cmd", "bridge link set dev vxlan0 learning off"],
+    ["cmd", "bridge vlan add vid 100 dev vxlan0"],
+    ["cmd", "bridge vlan add vid 100 dev vxlan0 tunnel_info id 100"],
+    ["cmd", "ip link set vxlan0 up"],
+]
+
+
+def test_vxlan_device_made_at_a_deleted_index(logdir):
+    "A VXLAN device made with the index of one deleted gets that index and none of its rows."
+    name = "index-reused-stickyA"
+    _, recs = run(
+        logdir,
+        name,
+        "stickyA",
+        [
+            ["links"],
+            ["cmd", "ip link del vxlan0"],
+            ["cmd", "ip link add vxlan0 index {vxlan0} %s" % VXLAN0_ADD],
+        ]
+        + VXLAN0_PORT
+        + [["links"], ["bread"], ["vread"]],
+    )
+    links0, dele, add = recs[:3]
+    links1, bread, vread = recs[-3:]
+    for rec in recs[1 : 3 + len(VXLAN0_PORT)]:
+        assert rec["rc"] == 0, "%s %s: %s" % (name, rec["step"], rec["stderr"])
+    assert rows(dele["rows"]) == ([], []), "%s: rows after the delete %s" % (
+        name,
+        rows(dele["rows"]),
+    )
+    assert (
+        links1["links"]["vxlan0"] == links0["links"]["vxlan0"]
+    ), "%s: index %s, the deleted device had %s" % (
+        name,
+        links1["links"],
+        links0["links"],
+    )
+    assert rows(links1["rows"]) == ([], []), "%s: rows of the new device %s" % (
+        name,
+        rows(links1["rows"]),
+    )
+    assert [r.get("errno") for r in bread["answer"]] == [2], "%s: bridge read %s" % (
+        name,
+        bread["answer"],
+    )
+    assert [r.get("errno") for r in vread["answer"]] == [2], "%s: device read %s" % (
+        name,
+        vread["answer"],
+    )
+
+
+def test_vxlan_device_index_not_reused_by_itself(logdir):
+    "A device made without an index after a delete gets a new one, not the deleted device's."
+    name = "index-new-none"
+    _, recs = run(
+        logdir,
+        name,
+        "none",
+        [
+            ["links"],
+            ["cmd", "ip link del vxlan0"],
+            ["cmd", "ip link add vxlan9 %s" % VXLAN0_ADD],
+            ["links"],
+            ["cmd", "ip link del vxlan9"],
+            ["cmd", "ip link add vxlan8 %s" % VXLAN0_ADD],
+            ["links"],
+        ],
+    )
+    for rec in (recs[1], recs[2], recs[4], recs[5]):
+        assert rec["rc"] == 0, "%s %s: %s" % (name, rec["step"], rec["stderr"])
+    old = recs[0]["links"]["vxlan0"]
+    first = recs[3]["links"]["vxlan9"]
+    second = recs[6]["links"]["vxlan8"]
+    assert len({old, first, second}) == 3, "%s: indexes %s, %s, %s" % (
+        name,
+        old,
+        first,
+        second,
+    )
+
+
+@pytest.mark.parametrize("old", ["stickyA", "stickyNH10", "devB", "nobrStickyNH10"])
+def test_device_delete_by_unknown_group(logdir, old):
+    "A device-only delete naming a group that does not exist removes the row."
+    args = SELF if old.startswith("nobr") else []
+    name = "dev-del-nh99-%s" % old
+    _, (rec, again) = run(
+        logdir, name, old, [["dev_del", 99] + args, ["dev_del", 99] + args]
+    )
+    check(name, rec, 0, OLD_ROWS[old][0], [])
+    assert kinds(rec["ntf"]) == ["device"], "%s: %s" % (name, rec["ntf"])
+    check(name + " again", again, 2, OLD_ROWS[old][0], [])
+    assert again["ntf"] == []
+
+
+def test_device_delete_by_deleted_group(logdir):
+    "The row goes with its group, a delete naming the group finds nothing."
+    name = "dev-del-nh10-gone"
+    _, (gone, rec) = run(
+        logdir, name, "stickyNH10", [["cmd", "ip nexthop del id 10"], ["dev_del", 10]]
+    )
+    assert gone["rc"] == 0, gone["stderr"]
+    # neither the device row nor anything else is notified
+    assert gone["ntf"] == [], gone["ntf"]
+    assert rows(gone["rows"]) == ([VX_STICKY], [])
+    check(name, rec, 2, [VX_STICKY], [])
+
+
+# the rows another writer finds: the steps that make them
+FOUND = {
+    "none": [],
+    "local": OLD["local"],
+    "sticky": OLD["stickyA"],
+    "ext": OLD["extA"],
+    "group": OLD["stickyNH10"],
+    "learned": [["learn", M]],
+    "static": [["cmd", "bridge fdb add %s dev p1 master static vlan 100" % M]],
+    "dynamic": [["cmd", "bridge fdb add %s dev p1 master dynamic vlan 100" % M]],
+    "portlocal": [["cmd", "bridge fdb add %s dev p1 master local vlan 100" % M]],
+}
+
+STATES = (
+    "static",
+    "dynamic",
+    "local",
+    "static sticky",
+    "dynamic extern_learn",
+    "static extern_learn",
+    "static use",
+)
+
+# writes, deletes and flushes of the key, by iproute2 and by netlink
+WRITES = (
+    [
+        ["cmd", "bridge fdb %s %s dev %s master %s vlan 100" % (v, M, p, s)]
+        for v in ("add", "replace", "append")
+        for p in ("p1", "vxlan0")
+        for s in STATES
+    ]
+    + [
+        ["ext", "p1", state, notify, norefresh]
+        for state in (0x02, 0x40)  # reachable, noarp
+        for notify, norefresh in ((1, False), (3, False), (0, True), (None, True))
+    ]
+    + [
+        ["cmd", "bridge fdb " + c]
+        for c in (
+            "replace %s dev br0 self local vlan 100" % M,
+            "replace %s dev p1 master static" % M,
+            "replace %s dev vxlan0 dst 10.0.0.3 self master static vlan 100"
+            " src_vni 100" % M,
+            "del %s dev p1 master vlan 100" % M,
+            "del %s dev vxlan0 master vlan 100" % M,
+            "del %s dev br0 self vlan 100" % M,
+            "del %s dev p1 master" % M,
+            "flush dev br0",
+            "flush dev br0 vlan 100",
+            "flush dev br0 nopermanent",
+            "flush dev p1 master",
+            "flush dev vxlan0 master",
+            "flush dev vxlan0 self",
+        )
+    ]
+    + [
+        ["cmd", "ip link set %s fdb_flush" % c]
+        for c in ("p1 type bridge_slave", "vxlan0 type bridge_slave", "br0 type bridge")
+    ]
+    + [["learn", M, "h1"], ["learn", M, "h2"]]
+)
+
+# changes of the devices, each in a namespace of its own
+CHANGES = [
+    ["cmd", c]
+    for c in (
+        "ip link set p1 down",
+        "ip link set vxlan0 down",
+        "ip link set br0 down",
+        "bridge vlan del vid 100 dev p1",
+        "bridge vlan del vid 100 dev vxlan0",
+        "bridge vlan del vid 100 dev br0 self",
+        "ip link set p1 address %s" % M,
+        "ip link set br0 address %s" % M,
+        "ip link set p1 nomaster",
+        "ip link set vxlan0 nomaster",
+        "ip link del p1",
+        "ip link del vxlan0",
+        "ip link del br0",
+    )
+]
+
+WIPE = "; ".join(
+    "bridge fdb del %s dev %s%s" % (M, dev, vlan)
+    for dev in ("p1 master", "p2 master", "vxlan0 master", "br0 self")
+    for vlan in ("", " vlan 100")
+)
+
+
+def by_vlan(bridge_rows):
+    return {r["vlan"]: brow(r) for r in bridge_rows}
+
+
+def replay(name, before, rec):
+    """Whether rec changed a bridge row. Its notifications tell it."""
+    have = by_vlan(before["bridge"])
+    after = by_vlan(rec["rows"]["bridge"])
+    changed = have != after
+    for r in rec["ntf"]:
+        if r["kind"] != "bridge":
+            continue
+        if r["msg"] == "NEW":
+            have[r["vlan"]] = brow(r)
+        else:
+            have.pop(r["vlan"], None)
+    assert have == after, "%s: %s: before %s, notified %s, after %s" % (
+        name,
+        rec["step"],
+        before["bridge"],
+        rec["ntf"],
+        rec["rows"]["bridge"],
+    )
+    return changed
+
+
+@pytest.mark.parametrize("found", list(FOUND))
+def test_foreign_writes_are_notified(logdir, found):
+    "Each write, delete, flush and learn over one row, by its notifications."
+    make, steps = FOUND[found], []
+    for w in WRITES:
+        steps += [["cmd", WIPE]] + make + [["rows"], w]
+    name = "foreign-%s" % found
+    _, recs = run(logdir, name, "none", steps)
+    n, changed = len(make) + 3, 0
+    for i in range(len(WRITES)):
+        before, rec = recs[i * n + n - 2], recs[i * n + n - 1]
+        assert bool(before["rows"]["bridge"]) == bool(make), before
+        changed += replay(name, before["rows"], rec)
+    logger.info("%s: %d of %d steps changed the row", name, changed, len(WRITES))
+    assert changed > len(WRITES) // 4
+
+
+@pytest.mark.parametrize("found", list(FOUND))
+def test_device_changes_are_notified(logdir, found):
+    "Each change of a port, a VLAN or the bridge under one row."
+    changed = 0
+    for i, c in enumerate(CHANGES):
+        name = "devchange-%s-%d" % (found, i)
+        _, recs = run(logdir, name, "none", FOUND[found] + [["rows"], c])
+        assert recs[-1]["rc"] == 0, recs[-1]
+        changed += replay(name, recs[-2]["rows"], recs[-1])
+    logger.info("%s: %d of %d changes took the row", found, changed, len(CHANGES))
+    assert changed
+
+
+def test_ageing_is_notified(logdir):
+    "A learned row that ages out."
+    name = "foreign-ageing"
+    age = "ip link set br0 type bridge ageing_time 100"
+    _, recs = run(logdir, name, "none", [["learn", M], ["cmd", age], ["gone"]])
+    assert by_vlan(recs[0]["rows"]["bridge"]) == {
+        100: ("p1", False, False, False, False)
+    }
+    assert recs[-1]["rows"]["bridge"] == []
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main(["-s"] + sys.argv[1:]))
