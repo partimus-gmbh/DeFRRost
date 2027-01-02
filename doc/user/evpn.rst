@@ -4044,9 +4044,10 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    - ``state``: ``enforced`` when the last look at each device of the segment
      showed exactly the filters it needs, ``none`` when it needs none because its
      frames reach no VXLAN device, by the port or by a sub-interface of it,
-     ``in progress`` when something has changed or was not looked at yet,
-     ``not enforced``, and ``unknown``, when a device cannot be read or a filter
-     of somebody else is at one of the hooks.
+     ``in progress`` when something has changed, is not known or was not looked at
+     yet, ``not enforced``, also for a port in bypass whose frames reach a VXLAN
+     device, and ``unknown``, when a device cannot be read or a filter of
+     somebody else is at one of the hooks.
    - ``reason``: null for ``enforced``, else why, the one that gives the state
      first.
    - ``seenFrom`` and ``seenTo``: when the last look at the devices began and
@@ -4076,11 +4077,12 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    else ``all-active``. The MACs behind the network then go to one node.
    ``forwarders`` has an entry for each way they go: ``to`` is the node the frames
    are for, ``then`` the one that is next when that node leaves the segment,
-   ``vtep`` the node they go to now, ``nexthopGroup`` the group of these MACs and
-   ``macCount`` their number. ``answer`` is ``to``, ``then``, ``only-other`` when
-   neither of the two is in the segment and one other node is, or ``none``: frames
-   are flooded then, because nothing says which of the others forwards. Which
-   node a MAC is for is told with ``show bgp l2vpn evpn es-evi``.
+   ``vtep`` the node they are to go to now, ``nexthopGroup`` the group of these
+   MACs and ``macCount`` their number. ``vtepInUse`` is false, ``(wanted)`` in the
+   text, until the kernel's group has that node and no other. ``answer`` is
+   ``to``, ``then``, ``only-other`` when neither of the two is in the segment and
+   one other node is, or ``none``: frames are flooded then, because nothing says
+   which of the others forwards. Which node a MAC is for is told with ``show bgp l2vpn evpn es-evi``.
 
    ``nexthopGroup`` is the number of the kernel's nexthop group for the MACs of the
    segment, 0 while it has none, and ``nexthopGroupState`` says what became of it.
@@ -4153,10 +4155,11 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
 .. clicmd:: show evpn mac vni (1-16777215) mac X:X:X:X:X:X [json]
 
    Display one MAC address of a VNI. ``forwardingVtep`` is the node that the
-   frames for a MAC of a single-active Ethernet segment go to, and
-   ``forwardingReason`` why: that node says that it is the ``primary`` or the
-   ``backup`` of the VNI, it is the ``reporter`` of the MAC, or it is the
-   ``only-other`` one while the reporter has left the segment.
+   frames for a MAC of a single-active Ethernet segment are to go to.
+   ``forwardingVtepInUse`` is false, ``wanted`` in the text, until the kernel's
+   nexthop group has that node and no other. ``forwardingReason`` says why it is
+   that one: it says that it is the ``primary`` or the ``backup`` of the VNI, it
+   is the ``reporter`` of the MAC, or it is the ``only-other`` one while the reporter has left the segment.
 
    ``bgpRoute`` is the route without an IP address that BGP selected for the MAC: the
    ``vtep`` that sent it, its Ethernet segment ``esi`` if it has one, and its sequence

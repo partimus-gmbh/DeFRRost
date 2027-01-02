@@ -4109,7 +4109,8 @@ static bool told_nothing_wanted(void)
 	bypass.es.role.role = ZEVPN_ROLE_DF;
 	bypass.es.role.reason = ZEVPN_ROLE_BYPASS;
 	bypass.es.role.peer_count = 0;
-	ok = told_as(&bypass, "none: bypass port") && ok;
+	/* a port in bypass has no filter, and its frames reach a VXLAN device all the same */
+	ok = told_as(&bypass, "not-enforced: bypass port") && ok;
 	both.es.role = bypass.es.role;
 	both.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
 	both.devs[PORT - BR].kind = ZEVPN_DP_KIND_OTHER;
@@ -4141,7 +4142,8 @@ static bool told_on_top(void)
 {
 	struct scene tagged = scene_bare(), deep = scene_bare(), no_vxlan = scene_bare(),
 		     alone = scene_bare(), unplaced = scene_bare(), beside = scene_right(),
-		     other = scene_right(), two = scene_right();
+		     other = scene_right(), two = scene_right(), bypass = scene_bare(),
+		     gap = scene_bare(), nowhere = scene_bare(), vxlan = scene_bare();
 	bool ok;
 
 	tagged.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
@@ -4167,6 +4169,23 @@ static bool told_on_top(void)
 	/* the port's own filters are all there */
 	beside.devs[ACC - BR].lower = PORT;
 	ok = told_as(&beside, "not-enforced: on-top acc br") && ok;
+	bypass.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	bypass.devs[ACC - BR].lower = PORT;
+	bypass.es.role.reason = ZEVPN_ROLE_BYPASS;
+	ok = told_as(&bypass, "not-enforced: bypass port, on-top acc br") && ok;
+	/* the device beneath has no record: it can be one on the port */
+	gap.devs[PORT - BR].bridge = IFINDEX_INTERNAL;
+	gap.devs[ACC - BR].lower = BR + DEVS;
+	ok = told_as(&gap, "in-progress: not-known acc, not-bridged port") && ok;
+	/* wherever its frames come from, they reach no VXLAN device */
+	nowhere.devs[PORT - BR].bridge = nowhere.devs[ACC - BR].bridge = IFINDEX_INTERNAL;
+	nowhere.devs[ACC - BR].lower = BR + DEVS;
+	ok = told_as(&nowhere, "none: not-bridged port") && ok;
+	/* nobody can say that the bridge has no VXLAN device */
+	vxlan.devs[VX - BR].bridge = IFINDEX_INTERNAL;
+	vxlan.devs[VX_2 - BR].bridge = IFINDEX_INTERNAL;
+	vxlan.devs[VX_2 - BR].bridge_known = false;
+	ok = told_as(&vxlan, "in-progress: not-known vx2, no-vxlan br") && ok;
 	other.devs[ACC - BR].lower = VX;
 	ok = told_as(&other, "enforced") && ok;
 	two.devs[ACC - BR].lower = PORT;
@@ -4186,7 +4205,8 @@ static void world_make(struct zevpn_dp_dev devs[W_DEVS], const unsigned int at[9
 	static const enum zevpn_dp_kind kinds[] = { ZEVPN_DP_KIND_VXLAN_SINGLE,
 						    ZEVPN_DP_KIND_VXLAN_PER_VNI,
 						    ZEVPN_DP_KIND_VXLAN_UNKNOWN };
-	static const ifindex_t lowers[] = { IFINDEX_INTERNAL, W_PORT, W_SUB_2, W_VX };
+	/* the last one has no record */
+	static const ifindex_t lowers[] = { IFINDEX_INTERNAL, W_PORT, W_SUB_2, W_VX, W_DEVS + 1 };
 	static const ifindex_t placed[] = { W_PORT, W_VX, W_VX_2, W_SUB, W_SUB_2 };
 
 	for (unsigned int i = 0; i < W_DEVS; i++)
@@ -4202,7 +4222,7 @@ static void world_make(struct zevpn_dp_dev devs[W_DEVS], const unsigned int at[9
 	devs[W_VX - 1].kind = kinds[at[5]];
 	devs[W_VX_2 - 1].kind = kinds[at[6]];
 	devs[W_SUB - 1].lower = lowers[at[7]];
-	devs[W_SUB_2 - 1].lower = lowers[at[8]];
+	devs[W_SUB_2 - 1].lower = lowers[at[8] == 2 ? 4 : at[8]];
 }
 
 /* What the port's frames meet, by the model. */
@@ -4211,7 +4231,7 @@ struct world_says {
 	bool on_top;
 	bool overlay;
 	bool not_known;
-	/* a VXLAN device nobody can place, which the state does not wait for */
+	/* a VXLAN device nobody can place, which the state waits for if there is no other */
 	bool unplaced;
 };
 
@@ -4219,6 +4239,8 @@ static struct world_says world_model(const struct zevpn_dp_dev devs[W_DEVS],
 				     const unsigned int at[9])
 {
 	const bool sub_2 = at[8] == 1, sub = at[7] == 1 || (at[7] == 2 && sub_2);
+	/* nobody knows whether these stand on the port */
+	const bool gap_2 = at[8] == 2, gap = at[7] == 4 || (at[7] == 2 && gap_2);
 	const struct zevpn_dp_dev *port = &devs[W_PORT - 1];
 	struct world_says says = { .not_known = !port->bridge_known };
 
@@ -4236,7 +4258,9 @@ static struct world_says world_model(const struct zevpn_dp_dev devs[W_DEVS],
 					       (sub_2 && devs[W_SUB_2 - 1].bridge == dev->bridge));
 	}
 	says.not_known |= (sub && !devs[W_SUB - 1].bridge_known) ||
-			  (sub_2 && !devs[W_SUB_2 - 1].bridge_known);
+			  (sub_2 && !devs[W_SUB_2 - 1].bridge_known) ||
+			  (gap && (!devs[W_SUB - 1].bridge_known || devs[W_SUB - 1].bridge)) ||
+			  (gap_2 && (!devs[W_SUB_2 - 1].bridge_known || devs[W_SUB_2 - 1].bridge));
 	return says;
 }
 
@@ -4261,14 +4285,13 @@ static bool world_told(const struct zevpn_dp_view *view, const struct zevpn_dp_e
 	/* "none" is for a port whose frames reach no VXLAN device, and only once that is known */
 	return ok &&
 	       (verdict.state == ZEVPN_DP_NONE) ==
-		       (covered && !says->overlay && !says->not_known) &&
+		       (covered && !says->overlay && !says->not_known && !says->unplaced) &&
 	       (covered || verdict.state == ZEVPN_DP_NOT_ENFORCED || says->not_known);
 }
 
-
 static bool told_every_way(void)
 {
-	static const unsigned int counts[9] = { 4, 4, 4, 4, 4, 3, 3, 4, 2 };
+	static const unsigned int counts[9] = { 4, 4, 4, 4, 4, 3, 3, 5, 3 };
 	struct zebra_tc_look looks[W_DEVS] = {};
 	int64_t records[W_DEVS];
 	struct scene right = scene_bare();
@@ -4295,14 +4318,17 @@ static bool told_every_way(void)
 
 		world_make(devs, at);
 		says = world_model(devs, at);
-		for (int closed = 0; closed < 2; closed++) {
-			right.es.closed = closed;
+		for (int form = 0; form < 3; form++) {
+			right.es.closed = form == 1;
+			right.es.role.reason = form == 2 ? ZEVPN_ROLE_BYPASS : ZEVPN_ROLE_ELECTED;
 			if (world_told(&view, &right.es, &says))
 				continue;
 			ok = false;
 			printf("  places %u %u %u %u %u, kinds %u %u, beneath %u %u, %s\n", at[0],
 			       at[1], at[2], at[3], at[4], at[5], at[6], at[7], at[8],
-			       closed ? "closed" : "all-active");
+			       form == 2 ? "bypass"
+			       : form	 ? "closed"
+					 : "all-active");
 		}
 		for (i = 0; i < array_size(at) && ++at[i] == counts[i]; i++)
 			at[i] = 0;

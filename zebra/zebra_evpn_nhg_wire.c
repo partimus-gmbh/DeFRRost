@@ -318,6 +318,22 @@ uint32_t zebra_evpn_group_number(const struct zebra_evpn_es_group *group)
 		       : 0;
 }
 
+bool zebra_evpn_group_leads_to(const struct zebra_evpn_es_group *group,
+			       const struct ipaddr *vtep_ip)
+{
+	const struct zebra_evpn_l2_nh ref = { .vtep_ip = *vtep_ip };
+	const struct zebra_evpn_l2_nh *nh;
+	const struct znh_obj *obj;
+	const uint32_t *hops;
+
+	if (!group->nhg_id || !tables_get())
+		return false;
+	nh = peer_nhs_const_find(&nhs.peers, &ref);
+	obj = znh_find(&nhs.tables, group->nhg_id);
+	return nh && obj && obj->ours && znh_held_by(&nhs.tables, group->nhg_id, &hops) == 1 &&
+	       hops[0] == nh->nh_id;
+}
+
 void zebra_evpn_group_named(void *arg, uint32_t now, uint32_t was)
 {
 	if (!tables_get())

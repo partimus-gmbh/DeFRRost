@@ -864,6 +864,7 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 	enum evpn_es_answer answer;
 	const struct ipaddr *forwarder = mac->es_fwd ? zebra_evpn_es_fwd_to(mac->es_fwd, &answer)
 						     : NULL;
+	const bool in_use = forwarder && zebra_evpn_group_leads_to(&mac->es_fwd->group, forwarder);
 
 	zvrf = zebra_vrf_get_evpn();
 	prefix_mac2str(&mac->macaddr, buf1, sizeof(buf1));
@@ -903,6 +904,7 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 							forwarder);
 				json_object_string_add(json_mac, "forwardingReason",
 						       reason_names[mac_reason(mac, forwarder)]);
+				json_object_boolean_add(json_mac, "forwardingVtepInUse", in_use);
 			}
 		} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO))
 			json_object_string_add(json_mac, "type", "auto");
@@ -1011,8 +1013,9 @@ void zebra_evpn_print_mac(struct zebra_mac *mac, struct vty *vty, json_object *j
 				vty_out(vty, " Remote VTEP: %pIA",
 					&mac->fwd_info.r_vtep_ip);
 			if (forwarder)
-				vty_out(vty, " Forwarding VTEP: %pIA (%s)", forwarder,
-					reason_texts[mac_reason(mac, forwarder)]);
+				vty_out(vty, " Forwarding VTEP: %pIA (%s%s)", forwarder,
+					reason_texts[mac_reason(mac, forwarder)],
+					in_use ? "" : ", wanted");
 		} else if (CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO)) {
 			vty_out(vty, " Auto Mac ");
 		}
