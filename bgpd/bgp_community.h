@@ -81,8 +81,6 @@ extern void bgp_compute_aggregate_community_hash(
 						struct community *community);
 extern void bgp_remove_community_from_aggregate(struct bgp_aggregate *aggregate,
 						struct community *community);
-extern void bgp_remove_comm_from_aggregate_hash(struct bgp_aggregate *aggregate,
-						struct community *community);
 extern void bgp_aggr_community_remove(void *arg);
 
 /* This implies that when propagating routes into a VRF, the ACCEPT_OWN

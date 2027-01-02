@@ -124,6 +124,8 @@ extern void __wrap_bgp_path_info_add_with_caller(const char *name, struct bgp_de
 						 struct bgp_path_info *pi);
 extern void __real_bgp_path_info_add_with_caller(const char *name, struct bgp_dest *dest,
 						 struct bgp_path_info *pi);
+extern struct bgp_path_info *__wrap_bgp_path_info_lock(struct bgp_path_info *path);
+extern struct bgp_path_info *__real_bgp_path_info_lock(struct bgp_path_info *path);
 extern void __wrap_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
 				       const struct prefix_rd *new_rd);
 extern void __real_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,

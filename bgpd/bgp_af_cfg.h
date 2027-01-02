@@ -157,9 +157,9 @@ extern enum bgp_cfg_result bgp_af_aggregate_unset_rule(bool configured, struct b
  * bgp_af_aggregate_unset(): the rule with the aggregate of p in place,
  * BGP_CFG_REFUSED with its text when there is none. Else
  * bgp_upa_withdraw_all() when the aggregate has upa (a prefix the global
- * UPA wants is handed to it), bgp_aggregate_delete(), the count of the
- * aggregate set to 0, bgp_aggregate_install() with it, and the aggregate
- * taken out of the table and freed.
+ * UPA wants is handed to it), the aggregate taken out of the table,
+ * bgp_aggregate_delete(), its count set to 0, bgp_aggregate_install() with
+ * it, and it is freed.
  */
 extern enum bgp_cfg_result
 bgp_af_aggregate_set(struct bgp *bgp, afi_t afi, safi_t safi, const struct prefix *p,
