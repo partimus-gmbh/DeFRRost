@@ -10,6 +10,7 @@ import platform
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
@@ -111,11 +112,12 @@ def test_zebra_urib_import(request):
     assert result is None, result
 
     step("Add a new static route and verify it gets added")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf term
          ipv6 route fd4c:0e24:f4c7::/48 fd15:d0bf:ab23::2 table 10
-        """
+        """,
     )
 
     sync_json_file = "{}/r1/import_table_3.json".format(CWD)
@@ -125,11 +127,12 @@ def test_zebra_urib_import(request):
     assert result is None, '"r1" JSON output mismatches'
 
     step("Remove the static route and verify it gets removed")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf term
          no ipv6 route fd4c:0e24:f4c7::/48 fd15:d0bf:ab23::2 table 10
-        """
+        """,
     )
 
     expected = json.loads(open(import_json_file).read())
@@ -247,11 +250,12 @@ def test_zebra_mrib_import(request):
     assert result is None, result
 
     step("Add a new static route and verify it gets added")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf term
          ipv6 route fd4c:0e24:f4c7::/48 fd15:d0bf:ab23::2 table 10
-        """
+        """,
     )
 
     sync_json_file = "{}/r1/import_mrib_table_3.json".format(CWD)
@@ -261,11 +265,12 @@ def test_zebra_mrib_import(request):
     assert result is None, '"r1" JSON output mismatches'
 
     step("Remove the static route and verify it gets removed")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         conf term
          no ipv6 route fd4c:0e24:f4c7::/48 fd15:d0bf:ab23::2 table 10
-        """
+        """,
     )
 
     expected = json.loads(open(import_json_file).read())

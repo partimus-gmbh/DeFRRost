@@ -1,0 +1,84 @@
+if !STATICD
+PYTEST_IGNORE += --ignore=staticd/
+endif
+
+# frr-static's schema and the rules mgmtd runs on it
+if STATICD
+check_PROGRAMS += tests/staticd/test_static_model_rules
+endif
+tests_staticd_test_static_model_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_staticd_test_static_model_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_staticd_test_static_model_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_staticd_test_static_model_rules_SOURCES = \
+	tests/staticd/test_static_model_rules.c \
+	staticd/static_model_plan.c \
+	staticd/static_model_rules.c \
+	# end
+# the schemas the rules read, as mgmtd embeds them
+nodist_tests_staticd_test_static_model_rules_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
+	yang/frr-staticd.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/staticd/test_static_model_rules.py \
+	# end
+# the routes that are one BFD session agree on its settings, exhaustively over pairs
+if STATICD
+check_PROGRAMS += tests/staticd/test_static_model_bfd_session
+endif
+tests_staticd_test_static_model_bfd_session_CFLAGS = $(TESTS_CFLAGS)
+tests_staticd_test_static_model_bfd_session_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_staticd_test_static_model_bfd_session_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_staticd_test_static_model_bfd_session_SOURCES = \
+	tests/staticd/test_static_model_bfd_session.c \
+	staticd/static_model_plan.c \
+	staticd/static_model_rules.c \
+	# end
+nodist_tests_staticd_test_static_model_bfd_session_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
+	yang/frr-staticd.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/staticd/test_static_model_bfd_session.py \
+	# end
+# the plan of a route entry, exhaustively over small domains
+if STATICD
+check_PROGRAMS += tests/staticd/test_static_model_plan
+endif
+tests_staticd_test_static_model_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_staticd_test_static_model_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_staticd_test_static_model_plan_LDADD = $(ALL_TESTS_LDADD)
+tests_staticd_test_static_model_plan_SOURCES = \
+	tests/staticd/test_static_model_plan.c \
+	staticd/static_model_plan.c \
+	# end
+EXTRA_DIST += \
+	tests/staticd/test_static_model_plan.py \
+	# end
+# the publisher of static routes: its decisions, exhaustively within small bounds
+if STATICD
+check_PROGRAMS += tests/staticd/test_static_publisher
+endif
+tests_staticd_test_static_publisher_CFLAGS = $(TESTS_CFLAGS)
+tests_staticd_test_static_publisher_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_staticd_test_static_publisher_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_staticd_test_static_publisher_SOURCES = \
+	tests/staticd/test_static_publisher.c \
+	staticd/static_model_plan.c \
+	staticd/static_model_rules.c \
+	staticd/static_publisher.c \
+	staticd/static_publisher_conf.c \
+	# end
+nodist_tests_staticd_test_static_publisher_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
+	yang/frr-staticd.yang.c \
+	# end
+EXTRA_DIST += \
+	tests/staticd/test_static_publisher.py \
+	# end

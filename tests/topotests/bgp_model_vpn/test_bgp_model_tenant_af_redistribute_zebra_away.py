@@ -52,7 +52,8 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
-from lib.mgmt_edit import config, edit_ok
+from lib import static_model
+from lib.mgmt_edit import edit_ok
 from lib.topotest import router_json_cmp
 from tenant_af_lib import VRFS, bgp_has, commit_tenant, start, up
 from tenant_lib import BGP, wait_for
@@ -313,7 +314,7 @@ def static_route(router, route, add=True):
     line = "%sip route %s blackhole\n" % ("" if add else "no ", prefix)
     if vrf:
         line = "vrf %s\n%sexit-vrf\n" % (vrf, line)
-    config(router, "configure terminal\n" + line)
+    static_model.config(router, "configure terminal\n" + line)
 
 
 def kernel_table(vrf):

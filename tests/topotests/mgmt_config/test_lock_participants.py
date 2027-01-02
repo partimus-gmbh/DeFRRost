@@ -8,7 +8,7 @@ A commit with two backends, and commits against the first configuration
 of backends, in both directions.
 
 One commit reaches zebra and staticd: a native edit of the root with a
-description of r1-eth0 (zebra's) and a static route (staticd's), committed
+description of r1-eth0 (zebra's) and a static SID (staticd's), committed
 at once. The test hooks of the backends (`mgmt backend test hold-validate`
 and `hold-apply`, lib/mgmt_be_client.c) keep it where the test wants.
 
@@ -36,6 +36,7 @@ import pytest
 from lib.fe_session import NativeSession, transactions
 from lib.mgmt_apply_order import HOLD, RELEASE, apply_state, held, hook, wait
 from lib.mgmt_edit import config_subscribers, datastore
+from lib.static_sids import has_sid, sid_text, sids_text
 from lib.topogen import Topogen
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
@@ -44,7 +45,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 HOLD_VALIDATE = "mgmt backend test hold-validate"
 RELEASE_VALIDATE = "mgmt backend test release-validate"
-BASE = "10.60.0.0/24"
+BASE = "fcbb:bbbb:1:fe60::/64"
 ROUTING = "/frr-routing:routing"
 INTERFACES = "/frr-interface:lib"
 LOST_APPLYING = "STATICD: went away before it applied the changes"
@@ -59,8 +60,8 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"])
     tgen.start_router()
-    r1.vtysh_cmd("configure terminal\nip route %s blackhole" % BASE)
-    wait(lambda: None if BASE in routing(r1) else "no %s" % BASE, "the base route")
+    r1.vtysh_cmd("configure terminal\n" + sid_text(BASE))
+    wait(lambda: None if BASE in routing(r1) else "no %s" % BASE, "the base SID")
     yield tgen
     tgen.stop_topology()
 
@@ -84,22 +85,22 @@ def description(node, name="running"):
     return None
 
 
-def route_data(node, prefix):
-    "The routing tree of running with only the base route renamed to prefix."
+def sid_data(node, prefix):
+    "The routing tree of running with only the base SID renamed to prefix."
     tree = datastore(node, "running", ROUTING)
     proto = tree["frr-routing:routing"]["control-plane-protocols"][
         "control-plane-protocol"
     ][0]
-    routes = proto["frr-staticd:staticd"]["route-list"]
-    route = copy.deepcopy([r for r in routes if r["prefix"] == BASE][0])
-    route["prefix"] = prefix
-    proto["frr-staticd:staticd"]["route-list"] = [route]
+    sids = proto["frr-staticd:staticd"]["segment-routing"]["srv6"]["static-sids"]
+    entry = copy.deepcopy([e for e in sids["sid"] if e["sid"] == BASE][0])
+    entry["sid"] = prefix
+    sids["sid"] = [entry]
     return tree
 
 
 def both_backends(node, prefix, text):
-    "Data of one commit for zebra (the description text) and staticd (the route)."
-    data = route_data(node, prefix)
+    "Data of one commit for zebra (the description text) and staticd (the SID)."
+    data = sid_data(node, prefix)
     data["frr-interface:lib"] = {
         "interface": [{"name": "r1-eth0", "description": text}]
     }
@@ -164,23 +165,21 @@ def release_all(node):
 
 
 def back_to_base(node, prefixes):
-    "No transaction, the routes and the description of the test gone."
+    "No transaction, the SIDs and the description of the test gone."
     wait(
         lambda: None if transactions(node) == 0 else "a transaction runs",
         "a commit outlived the test",
     )
     lines = ["configure terminal", "interface r1-eth0", "no description", "exit"]
-    lines += ["no ip route %s blackhole" % prefix for prefix in prefixes]
-    node.vtysh_cmd("\n".join(lines))
+    node.vtysh_cmd("\n".join(lines) + "\n" + sids_text(prefixes, no=True))
     assert description(node) is None
     for prefix in prefixes:
         assert prefix not in routing(node)
 
 
-def zebra_route(node, prefix):
-    "A check for wait(): zebra has prefix (None)."
-    out = json.loads(node.vtysh_cmd("show ip route %s json" % prefix))
-    return None if prefix in out else "zebra has no %s" % prefix
+def staticd_sid(node, prefix):
+    "A check for wait(): staticd runs the static SID prefix (None)."
+    return None if has_sid(node, prefix) else "staticd has no %s" % prefix
 
 
 def test_loss_in_apply_waits_for_the_other_backend(tgen):
@@ -188,7 +187,7 @@ def test_loss_in_apply_waits_for_the_other_backend(tgen):
     commit is not answered until zebra applied, then running takes it and
     the answer notes that staticd went."""
     r1 = tgen.gears["r1"]
-    prefix = "10.61.0.0/24"
+    prefix = "fcbb:bbbb:1:fe61::/64"
     session = NativeSession(r1, "two-backends")
     try:
         for daemon in ("zebra", "staticd"):
@@ -213,7 +212,7 @@ def test_loss_in_apply_waits_for_the_other_backend(tgen):
         session.close()
         start(r1, ["staticd"])
         wait(lambda: first_config(r1, "staticd"), "staticd's first configuration")
-        wait(lambda: zebra_route(r1, prefix), "staticd's route after its start")
+        wait(lambda: staticd_sid(r1, prefix), "staticd's SID after its start")
     finally:
         session.stop()
         if "staticd" in r1.daemons_not_running():
@@ -226,7 +225,7 @@ def test_validated_backend_lost_while_other_validates(tgen):
     """staticd validated the commit, zebra keeps its validation, staticd
     goes: the commit goes on, and applies with zebra once zebra validated."""
     r1 = tgen.gears["r1"]
-    prefix = "10.62.0.0/24"
+    prefix = "fcbb:bbbb:1:fe62::/64"
     session = NativeSession(r1, "validated-lost")
     r1.vtysh_cmd("debug mgmt transaction")
     offset = len(mgmtd_log(r1))
@@ -260,7 +259,7 @@ def test_validated_backend_lost_while_other_validates(tgen):
         session.close()
         start(r1, ["staticd"])
         wait(lambda: first_config(r1, "staticd"), "staticd's first configuration")
-        wait(lambda: zebra_route(r1, prefix), "staticd's route after its start")
+        wait(lambda: staticd_sid(r1, prefix), "staticd's SID after its start")
     finally:
         r1.vtysh_cmd("no debug mgmt transaction")
         session.stop()
@@ -271,19 +270,19 @@ def test_validated_backend_lost_while_other_validates(tgen):
 
 
 def validate_answer(node, prefix):
-    """A native session locks the legacy candidate, stages the route and
+    """A native session locks the legacy candidate, stages the SID and
     validates it, then takes it out again: mgmtd's answer to the
     validation."""
     session = NativeSession(node, "validate")
     try:
         session.ok(session.lock("candidate", "legacy"), "lock", "lock the candidate")
-        staged = session.edit("merge", ROUTING, route_data(node, prefix))
-        session.ok(staged, "edit", "stage the route")
+        staged = session.edit("merge", ROUTING, sid_data(node, prefix))
+        session.ok(staged, "edit", "stage the SID")
         answer = session.wait_answer(session.commit("validate"), "the validation")
         session.ok(
-            session.edit("remove", route_xpath(node, prefix)),
+            session.edit("remove", sid_xpath(node, prefix)),
             "edit",
-            "take the route out of the candidate",
+            "take the SID out of the candidate",
         )
         session.close()
     finally:
@@ -291,35 +290,24 @@ def validate_answer(node, prefix):
     return answer
 
 
-def route_xpath(node, prefix):
+def sid_xpath(node, prefix):
     tree = datastore(node, "running", ROUTING)
     proto = tree["frr-routing:routing"]["control-plane-protocols"][
         "control-plane-protocol"
     ][0]
-    base = [
-        r for r in proto["frr-staticd:staticd"]["route-list"] if r["prefix"] == BASE
-    ][0]
     return (
         "%s/control-plane-protocols/control-plane-protocol"
         "[type='%s'][name='%s'][vrf='%s']/frr-staticd:staticd"
-        "/route-list[prefix='%s'][src-prefix='%s'][afi-safi='%s']"
-        % (
-            ROUTING,
-            proto["type"],
-            proto["name"],
-            proto["vrf"],
-            prefix,
-            base["src-prefix"],
-            base["afi-safi"],
-        )
+        "/segment-routing/srv6/static-sids/sid[sid='%s']"
+        % (ROUTING, proto["type"], proto["name"], proto["vrf"], prefix)
     )
 
 
 def committing_edit_answer(node, prefix):
-    "A native edit of running that adds the route, committed at once: the answer."
+    "A native edit of running that adds the SID, committed at once: the answer."
     session = NativeSession(node, "committing-edit")
     try:
-        req = session.edit("merge", "/", route_data(node, prefix), "running", True)
+        req = session.edit("merge", "/", sid_data(node, prefix), "running", True)
         answer = session.wait_answer(req, "the committing edit")
         session.close()
     finally:
@@ -333,7 +321,7 @@ def test_commits_refused_while_one_of_two_first_configs_runs(tgen):
     validate-only commit and a committing edit are refused as busy with
     the first configuration. Once zebra ended, the validation succeeds."""
     r1 = tgen.gears["r1"]
-    prefix = "10.63.0.0/24"
+    prefix = "fcbb:bbbb:1:fe63::/64"
     barrier = NativeSession(r1, "barrier")
     try:
         barrier.ok(barrier.lock("running", "legacy"), "lock", "lock running")
@@ -369,7 +357,7 @@ def test_commits_refused_while_one_of_two_first_configs_runs(tgen):
                 start(r1, [daemon])
         release_all(r1)
         back_to_base(r1, [prefix])
-    wait(lambda: zebra_route(r1, BASE), "the base route after the restarts")
+    wait(lambda: staticd_sid(r1, BASE), "the base SID after the restarts")
 
 
 def test_first_config_waits_for_validate_only_commit(tgen):
@@ -377,12 +365,12 @@ def test_first_config_waits_for_validate_only_commit(tgen):
     again meanwhile: its first configuration waits (mgmtd retries it) and
     comes once the validation ended."""
     r1 = tgen.gears["r1"]
-    prefix = "10.64.0.0/24"
+    prefix = "fcbb:bbbb:1:fe64::/64"
     session = NativeSession(r1, "validate-held")
     try:
         session.ok(session.lock("candidate", "legacy"), "lock", "lock the candidate")
-        staged = session.edit("merge", ROUTING, route_data(r1, prefix))
-        session.ok(staged, "edit", "stage the route")
+        staged = session.edit("merge", ROUTING, sid_data(r1, prefix))
+        session.ok(staged, "edit", "stage the SID")
         hook(r1, "staticd", HOLD_VALIDATE)
         validation = session.commit("validate")
         wait(lambda: kept(r1, "staticd", "validate"), "staticd keeps no validation")
@@ -403,9 +391,9 @@ def test_first_config_waits_for_validate_only_commit(tgen):
         session.ok(validation, "commit", "the validation after the release")
         wait(lambda: first_config(r1, "zebra"), "zebra's first configuration")
         session.ok(
-            session.edit("remove", route_xpath(r1, prefix)),
+            session.edit("remove", sid_xpath(r1, prefix)),
             "edit",
-            "take the route out of the candidate",
+            "take the SID out of the candidate",
         )
         session.close()
     finally:
@@ -414,4 +402,4 @@ def test_first_config_waits_for_validate_only_commit(tgen):
             start(r1, ["zebra"])
         release_all(r1)
         back_to_base(r1, [prefix])
-    wait(lambda: zebra_route(r1, BASE), "the base route after the restart")
+    wait(lambda: staticd_sid(r1, BASE), "the base SID after the restart")

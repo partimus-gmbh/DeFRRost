@@ -5,6 +5,7 @@
 import os
 import json
 import pytest
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 
@@ -65,7 +66,7 @@ def configure(name, command):
 
 
 def area_config(area, enable, suffix=""):
-    for router in (["r1", "r2"] if area == 1 else ["r4", "r2"]):
+    for router in ["r1", "r2"] if area == 1 else ["r4", "r2"]:
         configure(
             router,
             ("" if enable else "no ")
@@ -182,10 +183,11 @@ def test_nssa_remove_capabilities_and_asbr():
         )
 
     # Real static redistribution must continue to hold ASBR status on NSSA exit.
-    tgen.gears["r2"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.gears["r2"],
         "configure terminal\nipv6 route "
         + EXTERNAL
-        + " Null0\nrouter ospf6\nredistribute static"
+        + " Null0\nrouter ospf6\nredistribute static",
     )
     wait_state(set(), True)
     _, error = topotest.run_and_expect(external_present, None, count=30, wait=1)
@@ -199,10 +201,11 @@ def test_nssa_remove_capabilities_and_asbr():
     _, error = topotest.run_and_expect(external_present, None, count=30, wait=1)
     assert error is None, error
 
-    tgen.gears["r2"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.gears["r2"],
         "configure terminal\nno ipv6 route "
         + EXTERNAL
-        + " Null0\nrouter ospf6\nno redistribute static"
+        + " Null0\nrouter ospf6\nno redistribute static",
     )
     restored()
 

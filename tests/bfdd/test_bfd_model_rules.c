@@ -36,7 +36,7 @@
 #include "vty.h"
 #include "yang.h"
 
-#include "bfdd/bfd_key.h"
+#include "lib/bfd_key.h"
 #include "bfdd/bfd_model.h"
 
 static struct event_loop *master;

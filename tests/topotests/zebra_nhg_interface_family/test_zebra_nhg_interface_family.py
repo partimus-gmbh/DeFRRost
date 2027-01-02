@@ -29,6 +29,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -169,9 +170,10 @@ def _configure(router, families, remove=False):
     for family in families:
         command, route = ROUTES[family]
         for interface in INTERFACES:
-            router.vtysh_cmd(
+            static_model.vtysh_cmd(
+                router,
                 "configure terminal\n%s%s route %s %s\n"
-                % (prefix, command, route, interface)
+                % (prefix, command, route, interface),
             )
 
 

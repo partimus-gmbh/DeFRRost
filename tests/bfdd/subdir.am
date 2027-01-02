@@ -43,7 +43,6 @@ tests_bfdd_test_bfd_model_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bfdd_test_bfd_model_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_bfdd_test_bfd_model_rules_SOURCES = \
 	tests/bfdd/test_bfd_model_rules.c \
-	bfdd/bfd_key.c \
 	bfdd/bfd_model_rules.c \
 	bfdd/sbfd_reflector_range.c \
 	# end
@@ -120,7 +119,19 @@ tests_bfdd_test_bfd_plan_SOURCES = \
 	bfdd/bfd_plan.c \
 	bfdd/bfd_settings.c \
 	# end
+# the registrations bfdd holds for a client over its users of one session
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_client_regs
+endif
+tests_bfdd_test_bfd_client_regs_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_client_regs_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_client_regs_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_bfd_client_regs_SOURCES = \
+	tests/bfdd/test_bfd_client_regs.c \
+	bfdd/ptm_msg.c \
+	# end
 EXTRA_DIST += \
+	tests/bfdd/test_bfd_client_regs.py \
 	tests/bfdd/test_bfd_discr.py \
 	tests/bfdd/test_bfd_hold.py \
 	tests/bfdd/test_bfd_model_rules.py \

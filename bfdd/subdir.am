@@ -13,7 +13,6 @@ bfdd_libbfd_a_SOURCES = \
 	bfdd/bfd.c \
 	bfdd/bfd_discr.c \
 	bfdd/bfd_hold.c \
-	bfdd/bfd_key.c \
 	bfdd/bfd_model.c \
 	bfdd/bfd_model_state.c \
 	bfdd/bfd_model_rules.c \
@@ -50,7 +49,6 @@ noinst_HEADERS += \
 	bfdd/bfd_state.h \
 	bfdd/bfd.h \
 	bfdd/bfd_hold.h \
-	bfdd/bfd_key.h \
 	bfdd/bfd_timer.h \
 	bfdd/bfd_trace.h \
 	bfdd/dplane_keys.h \

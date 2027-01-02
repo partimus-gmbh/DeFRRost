@@ -20,6 +20,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step
@@ -28,7 +29,6 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.sharpd, pytest.mark.staticd]
 
 
 def build_topo(tgen):
-
     tgen.add_router("r1")
 
     switch = tgen.add_switch("s1")
@@ -60,36 +60,35 @@ def test_recursive_v6_nexthop_generation():
 
     step("Testing v6 nexthop resolution")
 
-    #assert False
+    # assert False
     router = tgen.gears["r1"]
 
     def _v6_converge_1_1_initial():
-        output = json.loads(
-            router.vtysh_cmd("show ipv6 route 1::1 json"))
+        output = json.loads(router.vtysh_cmd("show ipv6 route 1::1 json"))
 
         expected = {
-            "1::1/128":[
+            "1::1/128": [
                 {
-                    "prefix":"1::1/128",
-                    "prefixLen":128,
-                    "protocol":"static",
-                    "vrfName":"default",
-                    "selected":True,
-                    "destSelected":True,
-                    "distance":1,
-                    "metric":0,
-                    "installed":True,
-                    "table":254,
-                    "nexthops":[
+                    "prefix": "1::1/128",
+                    "prefixLen": 128,
+                    "protocol": "static",
+                    "vrfName": "default",
+                    "selected": True,
+                    "destSelected": True,
+                    "distance": 1,
+                    "metric": 0,
+                    "installed": True,
+                    "table": 254,
+                    "nexthops": [
                         {
-                            "fib":True,
-                            "ip":"fc00::2",
-                            "afi":"ipv6",
-                            "interfaceName":"r1-eth0",
-                            "active":True,
-                            "weight":1
+                            "fib": True,
+                            "ip": "fc00::2",
+                            "afi": "ipv6",
+                            "interfaceName": "r1-eth0",
+                            "active": True,
+                            "weight": 1,
                         }
-                    ]
+                    ],
                 }
             ]
         }
@@ -101,35 +100,36 @@ def test_recursive_v6_nexthop_generation():
     assert result is None, "Failed to install v6 1::1 route"
 
     router.vtysh_cmd("sharp install routes 2::2 nexthop 1::1 1")
-    router.vtysh_cmd("conf\nipv6 route 1::1/128 fc00::3\nno ipv6 route 1::1/128 fc00::2")
+    static_model.vtysh_cmd(
+        router, "conf\nipv6 route 1::1/128 fc00::3\nno ipv6 route 1::1/128 fc00::2"
+    )
 
     def _v6_converge_1_1_post():
-        output = json.loads(
-            router.vtysh_cmd("show ipv6 route 1::1 json"))
+        output = json.loads(router.vtysh_cmd("show ipv6 route 1::1 json"))
 
         expected = {
-            "1::1/128":[
+            "1::1/128": [
                 {
-                    "prefix":"1::1/128",
-                    "prefixLen":128,
-                    "protocol":"static",
-                    "vrfName":"default",
-                    "selected":True,
-                    "destSelected":True,
-                    "distance":1,
-                    "metric":0,
-                    "installed":True,
-                    "table":254,
-                    "nexthops":[
+                    "prefix": "1::1/128",
+                    "prefixLen": 128,
+                    "protocol": "static",
+                    "vrfName": "default",
+                    "selected": True,
+                    "destSelected": True,
+                    "distance": 1,
+                    "metric": 0,
+                    "installed": True,
+                    "table": 254,
+                    "nexthops": [
                         {
-                            "fib":True,
-                            "ip":"fc00::3",
-                            "afi":"ipv6",
-                            "interfaceName":"r1-eth0",
-                            "active":True,
-                            "weight":1
+                            "fib": True,
+                            "ip": "fc00::3",
+                            "afi": "ipv6",
+                            "interfaceName": "r1-eth0",
+                            "active": True,
+                            "weight": 1,
                         }
-                    ]
+                    ],
                 }
             ]
         }
@@ -143,32 +143,31 @@ def test_recursive_v6_nexthop_generation():
     router.vtysh_cmd("sharp install routes 2::2 nexthop 1::1 1")
 
     def _v6_change_2_2_post():
-        output = json.loads(
-            router.vtysh_cmd("show ipv6 route 2::2 json"))
+        output = json.loads(router.vtysh_cmd("show ipv6 route 2::2 json"))
 
         expected = {
-            "2::2/128":[
+            "2::2/128": [
                 {
-                    "prefix":"2::2/128",
-                    "prefixLen":128,
-                    "protocol":"sharp",
-                    "vrfName":"default",
-                    "selected":True,
-                    "destSelected":True,
-                    "distance":150,
-                    "metric":0,
-                    "installed":True,
-                    "table":254,
-                    "nexthops":[
+                    "prefix": "2::2/128",
+                    "prefixLen": 128,
+                    "protocol": "sharp",
+                    "vrfName": "default",
+                    "selected": True,
+                    "destSelected": True,
+                    "distance": 150,
+                    "metric": 0,
+                    "installed": True,
+                    "table": 254,
+                    "nexthops": [
                         {
-                            "fib":True,
-                            "ip":"fc00::3",
-                            "afi":"ipv6",
-                            "interfaceName":"r1-eth0",
-                            "active":True,
-                            "weight":1
+                            "fib": True,
+                            "ip": "fc00::3",
+                            "afi": "ipv6",
+                            "interfaceName": "r1-eth0",
+                            "active": True,
+                            "weight": 1,
                         }
-                    ]
+                    ],
                 }
             ]
         }

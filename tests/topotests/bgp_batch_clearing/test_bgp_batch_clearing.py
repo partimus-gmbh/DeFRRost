@@ -169,11 +169,13 @@ def _build_static_routes_config(path, total_routes=100000):
         addr = ipaddress.ip_address(base_int + i)
         ordered.append(f"{addr}/32")
 
+    # the routes as the YANG section of the file: vtysh -f merges it
+    routes = [{"prefix": prefix, "blackhole": {}} for prefix in ordered]
+    l3vpn = {"name": "default", "frr-static:static-routes": {"route": routes}}
     with open(path, "w", encoding="utf-8") as cfg:
-        cfg.write("configure terminal\n")
-        for prefix in ordered:
-            cfg.write(f"ip route {prefix} blackhole\n")
-        cfg.write("end\n")
+        cfg.write("yang-config json\n")
+        json.dump({"frr-services:services": {"l3vpn": [l3vpn]}}, cfg)
+        cfg.write("\n")
 
 
 def _bgp_neighbor_cleared(router, neighbor):

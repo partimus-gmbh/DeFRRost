@@ -55,6 +55,7 @@ pytestmark = [pytest.mark.pimd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
+from lib import static_model
 from lib import topotest
 from lib.common_config import (
     create_address_on_interface,
@@ -356,13 +357,14 @@ def test_nocache_ecmp_prefer_kernel_ingress(request):
     assert result is True, "{}: baseline (S,G) failed: {}".format(tc_name, result)
 
     step("Install equal-cost ECMP static route via receiver LAN on l1")
-    l1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        l1,
         f"""
         conf t
            router pim
               ecmp
            ip route {SOURCE_PREFIX} {L1_RECV_NH}
-    """
+    """,
     )
     result = verify_static_route_ecmp(l1, SOURCE_PREFIX, num_nhs=2)
     assert result is True, "{}: ECMP static route not installed: {}".format(
@@ -401,13 +403,14 @@ def test_nocache_ecmp_prefer_kernel_ingress(request):
     )
 
     step("Remove ECMP static route and PIM ECMP configuration")
-    l1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        l1,
         f"""
         conf t
            no ip route {SOURCE_PREFIX} {L1_RECV_NH}
            router pim
               no ecmp
-    """
+    """,
     )
 
     write_test_footer(tc_name)
@@ -438,19 +441,21 @@ def test_nocache_non_connected_passive_edge_forwarding(request):
 
     step("Configure static mroutes on passive router and edge fhr")
     r_passive = tgen.gears["r_passive"]
-    r_passive.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r_passive,
         f"""
         conf t
            interface {R_PASSIVE_TO_FOREIGN}
               ip mroute {R_PASSIVE_TO_FHR} {group} {FOREIGN_SOURCE}
-    """
+    """,
     )
-    fhr.vtysh_cmd(
+    static_model.vtysh_cmd(
+        fhr,
         f"""
         conf t
            interface {FHR_TO_PASSIVE}
               ip mroute {FHR_TO_LOCAL} {group} {FOREIGN_SOURCE}
-    """
+    """,
     )
 
     expected = {group: {FOREIGN_SOURCE: {"oil": {FHR_TO_LOCAL: "*"}}}}
@@ -482,19 +487,21 @@ def test_nocache_non_connected_passive_edge_forwarding(request):
     )
 
     step("Remove static mroute configuration")
-    r_passive.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r_passive,
         f"""
         conf t
            interface {R_PASSIVE_TO_FOREIGN}
               no ip mroute {R_PASSIVE_TO_FHR} {group} {FOREIGN_SOURCE}
-    """
+    """,
     )
-    fhr.vtysh_cmd(
+    static_model.vtysh_cmd(
+        fhr,
         f"""
         conf t
            interface {FHR_TO_PASSIVE}
               no ip mroute {FHR_TO_LOCAL} {group} {FOREIGN_SOURCE}
-    """
+    """,
     )
 
     write_test_footer(tc_name)
@@ -519,12 +526,13 @@ def test_static_mroute_forward_with_traffic(request):
     group = GROUP_STATIC
 
     step("Configure static mroute on FHR ingress interface")
-    fhr.vtysh_cmd(
+    static_model.vtysh_cmd(
+        fhr,
         f"""
         conf t
            interface {FHR_TO_SRC}
               ip mroute {FHR_TO_LOCAL} {group} {SOURCE}
-    """
+    """,
     )
 
     expected = {group: {SOURCE: {"oil": {FHR_TO_LOCAL: "*"}}}}
@@ -542,12 +550,13 @@ def test_static_mroute_forward_with_traffic(request):
     )
 
     step("Remove static mroute configuration")
-    fhr.vtysh_cmd(
+    static_model.vtysh_cmd(
+        fhr,
         f"""
         conf t
            interface {FHR_TO_SRC}
               no ip mroute {FHR_TO_LOCAL} {group} {SOURCE}
-    """
+    """,
     )
 
     write_test_footer(tc_name)
@@ -626,7 +635,8 @@ def test_wrongvif_prefer_kernel_ingress(request):
     # Install after baseline so join/FHR RPF is already stuck on the parent.
     # static-group creates a (*,G) ifchannel on the alternate ingress without
     # a matching (S,G) ifchannel.
-    fhr.vtysh_cmd(
+    static_model.vtysh_cmd(
+        fhr,
         f"""
         conf t
            interface {FHR_TO_TUNNEL}
@@ -636,7 +646,7 @@ def test_wrongvif_prefer_kernel_ingress(request):
               ip igmp
               ip igmp static-group {group}
            ip route {WRONGVIF_SRC_PREFIX} {source} {FHR_TO_TUNNEL}
-    """
+    """,
     )
 
     step("Confirm overlapping connected /16 is present on parent and alternate")
@@ -704,7 +714,8 @@ def test_wrongvif_prefer_kernel_ingress(request):
     )
 
     step("Remove overlapping secondary / alternate-path configuration")
-    fhr.vtysh_cmd(
+    static_model.vtysh_cmd(
+        fhr,
         f"""
         conf t
            no ip route {WRONGVIF_SRC_PREFIX} {source} {FHR_TO_TUNNEL}
@@ -715,7 +726,7 @@ def test_wrongvif_prefer_kernel_ingress(request):
               no ip address {WRONGVIF_TUNNEL_ADDR}
            interface {FHR_TO_SRC}
               no ip address {WRONGVIF_PARENT_SEC}
-    """
+    """,
     )
     h_src.run(f"ip route del {WRONGVIF_TUNNEL_GW}/32 || true")
     delete_address_on_interface(tgen, "h_src", "h_src-eth1", f"{source}/16")

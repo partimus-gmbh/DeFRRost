@@ -14,9 +14,9 @@ state the one before left.
 - Neither zebra nor staticd writes configuration of its own under what it
   subscribed: zebra has no `affinity-map`, staticd no `vrf`.
 - mgmtd restarts alone and `vtysh -b -d mgmtd` loads a file that gives a
-  prefix staticd holds as blackhole a gateway next hop: the load is
-  applied, staticd has the gateway alone.
-- Files that omit the static routes or zebra's `vni` of a VRF: once loaded after a restart of mgmtd, staticd and zebra no
+  static SID staticd holds with behavior uN the behavior uDT6: the load is
+  applied, staticd has uDT6 alone.
+- Files that omit the static SIDs or zebra's `vni` of a VRF: once loaded after a restart of mgmtd, staticd and zebra no
   longer hold them.
 - A file that omits the block of r1-eth0, which the kernel has: zebra takes
   it as its first configuration, r1-eth0 stays and loses the address.
@@ -45,6 +45,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.static_sids import sid, sid_behavior, sid_header, sid_lines
 from startup_lib import (
     BOUND,
     FRR_CONF,
@@ -69,31 +70,34 @@ from startup_lib import (
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
-P_MIX = "10.1.7.0/24"
-P_GONE = "10.1.6.0/24"
-P_KEEP = "10.1.5.0/24"
-P_TEXT = "10.1.4.0/24"
-P_NEW = "10.1.3.0/24"
-P_FINAL = "10.1.2.0/24"
-GATEWAY = "192.0.2.1"
+P_MIX = sid(7)
+P_GONE = sid(6)
+P_KEEP = sid(5)
+P_TEXT = sid(4)
+P_NEW = sid(3)
+P_FINAL = sid(2)
+UN = "uN"
+UDT6 = "uDT6 vrf default"
 IFACE = "interface r1-eth0\n ip address 192.0.2.2/24\nexit\n"
 RED_VNI = 4200
 RED_OFF = "vrf red\n vni %d\nexit-vrf\n" % RED_VNI
 
 
 def statics(*lines):
-    return "".join("ip route %s\n" % line for line in lines)
+    "The text of static SIDs, each line a prefix and its behavior."
+    sids = [
+        "sid %s locator MAIN behavior %s" % tuple(line.split(" ", 1)) for line in lines
+    ]
+    return "\n".join(sid_header() + sids + ["exit", "exit", "exit"]) + "\n"
 
 
-OLD = IFACE + RED_OFF + statics(P_MIX + " Null0", P_GONE + " Null0")
-GATEWAY_FOR_BLACKHOLE = (
-    IFACE + RED_OFF + statics(P_MIX + " " + GATEWAY, P_GONE + " Null0")
-)
-WITHOUT_ROUTES = IFACE + RED_OFF
+OLD = IFACE + RED_OFF + statics(P_MIX + " " + UN, P_GONE + " " + UN)
+GATEWAY_FOR_BLACKHOLE = IFACE + RED_OFF + statics(P_MIX + " " + UDT6, P_GONE + " " + UN)
+WITHOUT_SIDS = IFACE + RED_OFF
 WITHOUT_RED = IFACE
-KEEP = IFACE + RED_OFF + statics(P_KEEP + " Null0")
+KEEP = IFACE + RED_OFF + statics(P_KEEP + " " + UN)
 REFUSED = (
-    statics(P_TEXT + " Null0")
+    statics(P_TEXT + " " + UN)
     + """!
 yang-config json
 {
@@ -103,7 +107,7 @@ yang-config json
 }
 """
 )
-FINAL = IFACE + statics(P_FINAL + " Null0")
+FINAL = IFACE + statics(P_FINAL + " " + UN)
 
 STARTED = []
 
@@ -121,22 +125,18 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def nexthops(router, prefix):
-    "The next hops of zebra's route to prefix: gateways, or 'blackhole'."
-    out = json.loads(router.vtysh_cmd("show ip route %s json" % prefix) or "{}")
-    got = []
-    for entry in out.get(prefix, []):
-        for nh in entry.get("nexthops", []):
-            got.append(nh.get("ip") or ("blackhole" if nh.get("blackhole") else nh))
-    return sorted(got)
+def behaviors(router, prefix):
+    "The behavior of staticd's static SID prefix as a list, empty without it."
+    behavior = sid_behavior(router, prefix)
+    return [behavior] if behavior else []
 
 
-def routes_ok(router, want):
-    "zebra's routes to the prefixes of want ({prefix: next hops}), within 30 s."
+def sids_ok(router, want):
+    "staticd's static SIDs of want ({prefix: behaviors}), within 30 s."
 
     def check():
-        got = {prefix: nexthops(router, prefix) for prefix in want}
-        return None if got == want else "routes %s, want %s" % (got, want)
+        got = {prefix: behaviors(router, prefix) for prefix in want}
+        return None if got == want else "SIDs %s, want %s" % (got, want)
 
     ok, why = topotest.run_and_expect(check, None, count=60, wait=0.5)
     assert ok, why
@@ -225,11 +225,11 @@ def test_first_load(tgen):
     load_ok(r1, OLD, "vtysh -b")
     wait_first_config(r1)
     assert startup_config(r1) == LOADED
-    routes_ok(r1, {P_MIX: ["blackhole"], P_GONE: ["blackhole"]})
+    sids_ok(r1, {P_MIX: ["uN"], P_GONE: ["uN"]})
     red_vni_ok(r1, RED_VNI)
 
 
-def test_gateway_for_a_blackhole_route(tgen):
+def test_other_behavior_for_a_sid(tgen):
     "staticd validates the load against what mgmtd sends it, not what it held."
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
@@ -237,18 +237,18 @@ def test_gateway_for_a_blackhole_route(tgen):
     restart_mgmtd(r1)
     wait_connected(r1, ["zebra", "staticd"])
     load_ok(r1, GATEWAY_FOR_BLACKHOLE, "vtysh -b -d mgmtd")
-    routes_ok(r1, {P_MIX: [GATEWAY], P_GONE: ["blackhole"]})
+    sids_ok(r1, {P_MIX: ["uDT6"], P_GONE: ["uN"]})
     in_sync_ok(r1)
 
 
-def test_omitted_routes_go(tgen):
+def test_omitted_sids_go(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     restart_mgmtd(r1)
     wait_connected(r1, ["zebra", "staticd"])
-    load_ok(r1, WITHOUT_ROUTES, "vtysh -b -d mgmtd")
-    routes_ok(r1, {P_MIX: [], P_GONE: []})
+    load_ok(r1, WITHOUT_SIDS, "vtysh -b -d mgmtd")
+    sids_ok(r1, {P_MIX: [], P_GONE: []})
     in_sync_ok(r1)
 
 
@@ -304,7 +304,7 @@ def test_refused_load_keeps_backends(tgen):
     r1 = tgen.gears["r1"]
     # at run time, while in sync: applied
     load_ok(r1, KEEP, "vtysh -f " + FRR_CONF)
-    routes_ok(r1, {P_KEEP: ["blackhole"]})
+    sids_ok(r1, {P_KEEP: ["uN"]})
     red_vni_ok(r1, RED_VNI)
 
     restart_mgmtd(r1)
@@ -316,7 +316,7 @@ def test_refused_load_keeps_backends(tgen):
     )
     assert ok, why
     not_in_sync_ok(r1)
-    routes_ok(r1, {P_KEEP: ["blackhole"], P_TEXT: []})
+    sids_ok(r1, {P_KEEP: ["uN"], P_TEXT: []})
     red_vni_ok(r1, RED_VNI)
 
 
@@ -343,9 +343,13 @@ def test_manual_edit_applies_nothing(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
-    run_ok(r1, "vtysh -c 'configure terminal' -c 'ip route %s Null0'" % P_NEW)
+    run_ok(
+        r1,
+        "vtysh -c 'configure terminal' %s"
+        % " ".join("-c '%s'" % line for line in sid_lines(P_NEW)),
+    )
     not_in_sync_ok(r1)
-    routes_ok(r1, {P_KEEP: ["blackhole"], P_NEW: []})
+    sids_ok(r1, {P_KEEP: ["uN"], P_NEW: []})
     red_vni_ok(r1, RED_VNI)
 
 
@@ -356,12 +360,12 @@ def test_later_load_brings_into_sync(tgen):
     load_ok(r1, FINAL, "vtysh -b -d mgmtd")
     in_sync_ok(r1)
     # running: the text of the refused file, the command and the file
-    routes_ok(
+    sids_ok(
         r1,
         {
-            P_FINAL: ["blackhole"],
-            P_NEW: ["blackhole"],
-            P_TEXT: ["blackhole"],
+            P_FINAL: ["uN"],
+            P_NEW: ["uN"],
+            P_TEXT: ["uN"],
             P_KEEP: [],
             P_MIX: [],
         },

@@ -44,6 +44,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -587,7 +588,8 @@ def test_recursive_route():
         pytest.skip(tgen.errors)
 
     logger.info("Enabling recursive static route")
-    tgen.gears["r1"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.gears["r1"],
         "configure terminal\nvrf vrf1\nip route 172.31.0.30/32 172.31.0.20\n",
         isjson=False,
     )
@@ -613,7 +615,8 @@ def test_recursive_route():
     tgen.gears["r1"].vtysh_cmd("show bgp vrf vrf1 nexthop detail", isjson=False)
 
     logger.info("Disabling recursive static route")
-    tgen.gears["r1"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.gears["r1"],
         "configure terminal\nvrf vrf1\nno ip route 172.31.0.30/32 172.31.0.20\n",
         isjson=False,
     )
@@ -983,8 +986,9 @@ def test_network_command():
     logger.info(
         "Use network command for statically routed network 192.168.3.0/24 in vrf"
     )
-    tgen.gears["r1"].vtysh_cmd(
-        "configure terminal\nvrf vrf1\n" "ip route 192.168.3.0/24 192.0.2.11\n"
+    static_model.vtysh_cmd(
+        tgen.gears["r1"],
+        "configure terminal\nvrf vrf1\n" "ip route 192.168.3.0/24 192.0.2.11\n",
     )
     tgen.gears["r1"].vtysh_cmd(
         "configure terminal\nrouter bgp 65500 vrf vrf1\naddress-family ipv4 unicast\n"

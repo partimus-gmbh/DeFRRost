@@ -10,6 +10,7 @@ from functools import partial
 
 import pytest
 
+from lib import static_model
 from lib import topotest
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topogen import Topogen
@@ -214,10 +215,11 @@ def _enable_dynamic_adjacency_pacing(r1):
 
 
 def _add_routes(r1):
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         "configure terminal\n"
         + "".join("ip route {} null0\n".format(prefix) for prefix in TEST_PREFIXES)
-        + "end"
+        + "end",
     )
 
 

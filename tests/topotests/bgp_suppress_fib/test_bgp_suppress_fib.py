@@ -16,6 +16,7 @@ import time
 import json
 import pytest
 from functools import partial
+from lib import static_model
 from lib.topolog import logger
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -157,7 +158,7 @@ def test_bgp_better_admin_won():
         pytest.skip(tgen.errors)
 
     r2 = tgen.gears["r2"]
-    r2.vtysh_cmd("conf\nip route 40.0.0.0/8 10.0.0.10")
+    static_model.vtysh_cmd(r2, "conf\nip route 40.0.0.0/8 10.0.0.10")
 
     json_file = "{}/r2/v4_override.json".format(CWD)
     expected = json.loads(open(json_file).read())
@@ -184,7 +185,7 @@ def test_bgp_better_admin_won():
     assertmsg = '"r3" route to 40.0.0.0 should have been lost'
     assert result is None, assertmsg
 
-    r2.vtysh_cmd("conf\nno ip route 40.0.0.0/8 10.0.0.10")
+    static_model.vtysh_cmd(r2, "conf\nno ip route 40.0.0.0/8 10.0.0.10")
 
     json_file = "{}/r3/v4_route.json".format(CWD)
     expected = json.loads(open(json_file).read())
@@ -230,8 +231,7 @@ def test_bgp_allow_as_in():
             }
         },
     )
-    config_file = "{}/r2/bgpd.allowas_in.conf".format(CWD)
-    r2.run("vtysh -f {}".format(config_file))
+    static_model.lines_ok(r2, ["ip route 192.168.1.1/32 10.0.0.10"])
     bgp_merge(
         r2,
         {
@@ -280,7 +280,7 @@ def test_bgp_allow_as_in():
     assertmsg = '"r1" 192.168.1.1/32 route should have arrived'
     assert result is None, assertmsg
 
-    r2.vtysh_cmd("conf\nno ip route 192.168.1.1/32 10.0.0.10")
+    static_model.vtysh_cmd(r2, "conf\nno ip route 192.168.1.1/32 10.0.0.10")
 
     json_file = "{}/r2/no_bgp_ipv4_allowas.json".format(CWD)
     expected = json.loads(open(json_file).read())

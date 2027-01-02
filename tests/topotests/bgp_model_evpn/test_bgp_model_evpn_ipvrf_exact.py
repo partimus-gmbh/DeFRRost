@@ -30,6 +30,7 @@ import os
 import sys
 
 import pytest
+from lib import static_model
 from lib import topotest
 from lib.mgmt_edit import config, edit_ok, edits_ok
 from lib.topogen import Topogen
@@ -695,7 +696,7 @@ def test_gateway_ip_and_readvertise_moves(tgen):
     nothing of RED's subnet at r2; unset."""
     r1 = tgen.gears["r1"]
     route = "%s/24 %s" % (STATIC_NET, RED_GW)
-    config(r1, "configure terminal\nvrf RED\nip route %s\n" % route)
+    static_model.config(r1, "configure terminal\nvrf RED\nip route %s\n" % route)
     put(r1, services(red(bgp=WITH_STATIC)))
     expect(rt5_gateway(tgen, STATIC_NET, RED_AUTO, None), "RED's static route")
 
@@ -716,7 +717,7 @@ def test_gateway_ip_and_readvertise_moves(tgen):
     counted(lines, RED_AUTO, rt5(STATIC_NET), (1, 0))
     counted(lines, RED_AUTO, rt5(RED_NET), (0, 0))
 
-    config(r1, "configure terminal\nvrf RED\nno ip route %s\n" % route)
+    static_model.config(r1, "configure terminal\nvrf RED\nno ip route %s\n" % route)
     put(r1, services(red()))
     expect(rt5_rds(tgen, STATIC_NET, []), "RED's static route stays at r2")
     expect(state_has(r1, "advertise ipv4 unicast"), "gateway-ip unset")

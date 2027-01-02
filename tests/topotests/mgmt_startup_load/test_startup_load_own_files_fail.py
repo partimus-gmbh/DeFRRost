@@ -30,13 +30,13 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib.static_sids import sid, sid_appears, sid_stays_absent, sid_text
 from startup_lib import (
     OWN_FILES,
-    ROUTE,
     in_sync_ok,
     not_in_sync_ok,
     restart_mgmtd,
-    route_ok,
+    sid_ok,
     startup_config,
     wait_first_config,
 )
@@ -45,8 +45,8 @@ pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
 MGMTD_CONF = "/etc/frr/mgmtd.conf"
 STATICD_CONF = "/etc/frr/staticd.conf"
-P_OTHER = "10.1.3.0/24"
-OTHER = "ip route %s Null0\n" % P_OTHER
+P_OTHER = sid(3)
+OTHER = sid_text(P_OTHER)
 
 
 def own_conf():
@@ -67,10 +67,6 @@ def tgen(request):
     tgen.stop_topology()
 
 
-def has_route(router, prefix):
-    return prefix in router.vtysh_cmd("show ip route %s json" % prefix, isjson=True)
-
-
 def kept_ok(router):
     "zebra and staticd keep what they hold, not in sync."
     ok, why = topotest.run_and_expect(
@@ -78,8 +74,8 @@ def kept_ok(router):
     )
     assert ok, why
     not_in_sync_ok(router)
-    route_ok(router)
-    assert not has_route(router, P_OTHER), "staticd took a part of the files"
+    sid_ok(router)
+    assert sid_stays_absent(router, P_OTHER), "staticd took a part of the files"
 
 
 def put_back(router):
@@ -88,7 +84,7 @@ def put_back(router):
     write_daemon_file(router, MGMTD_CONF, own_conf())
     restart_mgmtd(router)
     in_sync_ok(router)
-    route_ok(router)
+    sid_ok(router)
 
 
 def test_own_files(tgen):
@@ -98,7 +94,7 @@ def test_own_files(tgen):
     wait_first_config(r1, timeout=20)
     assert startup_config(r1) == OWN_FILES
     in_sync_ok(r1)
-    route_ok(r1)
+    sid_ok(r1)
 
 
 def test_unreadable_file(tgen):
@@ -168,8 +164,8 @@ def test_exit_at_the_end(tgen):
         write_daemon_file(r1, STATICD_CONF, OTHER + "exit\n!\n")
         restart_mgmtd(r1)
         in_sync_ok(r1)
-        route_ok(r1)
-        assert has_route(r1, P_OTHER), "staticd did not get staticd.conf"
+        sid_ok(r1)
+        assert sid_appears(r1, P_OTHER), "staticd did not get staticd.conf"
     finally:
         put_back(r1)
 

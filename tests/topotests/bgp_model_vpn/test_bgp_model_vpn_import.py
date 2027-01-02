@@ -56,6 +56,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import static_model
 from lib.bgp_restart_peers import sessions_before, wait_sessions_back
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused, edits_ok
 from lib.topogen import Topogen
@@ -539,8 +540,7 @@ def r2_unicast(r2, present):
     """r2's IPv4 unicast with r1 and its network NET_R2 (a blackhole route),
     configured or removed."""
     no = "" if present else "no "
-    out = r2.vtysh_cmd("configure terminal\n%sip route %s blackhole" % (no, NET_R2))
-    assert "% " not in out, "r2 refused its route %s: %s" % (NET_R2, out)
+    static_model.lines_ok(r2, ["%sip route %s blackhole" % (no, NET_R2)])
     if present:
         edit_ok(
             r2,

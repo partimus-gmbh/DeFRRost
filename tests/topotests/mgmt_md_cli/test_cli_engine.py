@@ -202,7 +202,7 @@ def test_no_session(tgen):
         r1,
         [
             "configure terminal",
-            "ip route 198.51.100.0/24 blackhole",
+            "affinity-map legacy bit-position 7",
             "end",
             "/!md-cli",
             "pwd",
@@ -210,18 +210,18 @@ def test_no_session(tgen):
         ],
     )
     assert status == 0 and not rejections(out), out
-    route = json.loads(r1.vtysh_cmd("show ip route 198.51.100.0/24 json"))
-    assert "198.51.100.0/24" in route, route
+    running = r1.vtysh_cmd("show running-config")
+    assert "affinity-map legacy bit-position 7" in running, running
 
-    fname = topotest.get_file("no ip route 198.51.100.0/24 blackhole\n")
+    fname = topotest.get_file("no affinity-map legacy\n")
     try:
         r1.cmd_raises("chmod 0644 " + fname)
         status, out, err = r1.net.cmd_status("vtysh -f " + fname, warn=False)
         assert status == 0, out + err
     finally:
         os.unlink(fname)
-    route = json.loads(r1.vtysh_cmd("show ip route 198.51.100.0/24 json"))
-    assert "198.51.100.0/24" not in route, route
+    running = r1.vtysh_cmd("show running-config")
+    assert "affinity-map legacy" not in running, running
 
     fname = topotest.get_file("/!md-cli\npwd\n")
     try:
@@ -397,8 +397,8 @@ def test_saved_and_restored(tgen):
         lambda: engines(r1), ["md-cli", "legacy-cli"], count=30, wait=1
     )
     assert result == ["md-cli", "legacy-cli"], result
-    route = json.loads(r1.vtysh_cmd("show ip route 192.0.2.0/24 json"))
-    assert "192.0.2.0/24" in route, route
+    running = r1.vtysh_cmd("show running-config")
+    assert "affinity-map base bit-position 1" in running, running
     res = terminal(r1, [{"send": "pwd"}])
     assert "\n/\n" in res[0], res[0]
     set_engines(r1, None)

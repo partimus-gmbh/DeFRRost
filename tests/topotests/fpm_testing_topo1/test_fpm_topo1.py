@@ -28,6 +28,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen, logger
 
@@ -510,13 +511,14 @@ def test_fpm_resolved_via_recursive_routes():
     connected_prefix = "192.168.44.0/24"
     prefixes = ["10.200.10.0/24", "10.200.20.0/24", "10.200.30.0/24"]
 
-    router.vtysh_cmd(
+    static_model.vtysh_cmd(
+        router,
         """
         configure terminal
         ip route 10.200.10.0/24 192.168.44.2
         ip route 10.200.20.0/24 10.200.10.1
         ip route 10.200.30.0/24 10.200.20.1
-        """
+        """,
     )
 
     route_nhg_ids = {}
@@ -645,13 +647,14 @@ def test_fpm_resolved_via_recursive_routes():
             ), f"FPM entry for {nhg_id} has wrong prefix {entry['prefix']}"
 
     # Cleanup
-    router.vtysh_cmd(
+    static_model.vtysh_cmd(
+        router,
         """
         configure terminal
         no ip route 10.200.10.0/24 192.168.44.2
         no ip route 10.200.20.0/24 10.200.10.1
         no ip route 10.200.30.0/24 10.200.20.1
-        """
+        """,
     )
 
 

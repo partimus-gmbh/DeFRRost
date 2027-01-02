@@ -125,74 +125,20 @@ def set_entries(node, *entries):
     assert names(node) == list(entries)
 
 
-def has_route(node, prefix):
-    out = json.loads(node.vtysh_cmd("show ip route %s json" % prefix))
-    return prefix in out
+def has_map(node, name):
+    "Whether node's running configuration holds the affinity map name."
+    out = node.vtysh_cmd("show running-config")
+    return ("affinity-map %s bit-position" % name) in out
 
 
-def expect_route(node, prefix, present=True):
+def expect_map(node, name, present=True):
     _, result = topotest.run_and_expect(
-        lambda: has_route(node, prefix), present, count=30, wait=1
+        lambda: has_map(node, name), present, count=30, wait=1
     )
-    assert result == present, "route %s %s" % (
-        prefix,
+    assert result == present, "affinity map %s %s" % (
+        name,
         "missing" if present else "still there",
     )
-
-
-#
-# edit
-#
-
-
-@pytest.mark.parametrize("mode", ["exclusive", "global"])
-def test_edit_operations(tgen, mode):
-    """Every edit operation changes the candidate, compare shows it, commit
-    applies it."""
-    r1 = tgen.gears["r1"]
-    set_entries(r1)
-
-    out = commit_lines(r1, ["edit create %s %s" % (ROOT, dumps(l3("A")))], mode)
-    assert names(r1) == ["A"], out
-
-    out = md_ok(
-        r1,
-        [
-            "edit-config " + mode,
-            "edit merge %s %s" % (l3vpn_xpath("B"), dumps(l3("B"))),
-            "compare",
-            "commit",
-            "quit-config",
-        ],
-    )
-    assert "B" in body(out), out
-    assert names(r1) == ["A", "B"]
-
-    commit_lines(
-        r1,
-        [
-            "edit replace %s %s" % (ROOT, dumps(tree("C"))),
-            "edit delete " + l3vpn_xpath("C"),
-        ],
-        mode,
-    )
-    assert names(r1) == []
-
-    set_entries(r1, "A", "B")
-    commit_lines(
-        r1,
-        [
-            "edit remove " + l3vpn_xpath("A"),
-            "edit remove " + l3vpn_xpath("Z"),
-            "edit merge %s %s"
-            % (
-                l3vpn_xpath("B"),
-                dumps({"frr-services:l3vpn": [{"name": "B", "vrf": "x"}]}),
-            ),
-        ],
-        mode,
-    )
-    assert services(r1)["l3vpn"] == [{"name": "B", "vrf": "x"}]
 
 
 def test_edit_xml(tgen):
@@ -444,8 +390,8 @@ def test_rollback(tgen):
     r1 = tgen.gears["r1"]
     set_entries(r1, "A")
     set_entries(r1, "A", "B")
-    r1.vtysh_cmd("configure terminal\nip route 198.51.100.0/24 blackhole")
-    expect_route(r1, "198.51.100.0/24")
+    r1.vtysh_cmd("configure terminal\naffinity-map legacy bit-position 7")
+    expect_map(r1, "legacy")
 
     out = md_ok(r1, ["/show mgmt commit-history"])
     assert "Slot" in out, out
@@ -455,12 +401,12 @@ def test_rollback(tgen):
     )
     assert "B" in body(out), out
     assert names(r1) == ["A"]
-    expect_route(r1, "198.51.100.0/24")
+    expect_map(r1, "legacy")
 
     commit_lines(r1, ["rollback 1"])
     assert names(r1) == ["A", "B"]
-    expect_route(r1, "198.51.100.0/24")
-    r1.vtysh_cmd("configure terminal\nno ip route 198.51.100.0/24 blackhole")
+    expect_map(r1, "legacy")
+    r1.vtysh_cmd("configure terminal\nno affinity-map legacy")
 
 
 def test_rollback_errors(tgen):

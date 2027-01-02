@@ -130,6 +130,7 @@ static struct frr_signal_t mgmt_signals[] = {
 
 #ifdef HAVE_STATICD
 extern const struct frr_yang_module_info frr_staticd_cli_info;
+#include "staticd/static_model_rules.h"
 #endif
 
 /*
@@ -236,6 +237,7 @@ static const struct frr_yang_module_info *const mgmt_yang_modules[] = {
 	&ietf_srv6_types_info,
 
 #ifdef HAVE_STATICD
+	&frr_static_cli_info,
 	&frr_staticd_cli_info,
 #endif
 #ifdef HAVE_MGMTD_TESTC

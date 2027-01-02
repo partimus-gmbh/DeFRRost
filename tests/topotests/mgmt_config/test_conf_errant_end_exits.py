@@ -56,10 +56,7 @@ FAILED mgmt_config/test_config.py::test_zebra_early_exit_redir - AssertionError:
 FAILED mgmt_config/test_config.py::test_zebra_early_end_redir - AssertionError: zebra second conf missing
 
 """
-import ipaddress
-import logging
 import os
-import re
 from pathlib import Path
 
 import pytest
@@ -71,20 +68,18 @@ pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
 
 
 @retry(retry_timeout=15, initial_wait=1)
-def check_kernel(r1, prefix, expected=True):
-    net = ipaddress.ip_network(prefix)
-    if net.version == 6:
-        kernel = r1.cmd_nostatus("ip -6 route show", warn=not expected)
-    else:
-        kernel = r1.cmd_nostatus("ip -4 route show", warn=not expected)
-
-    logging.debug("checking kernel routing table:\n%0.1920s", kernel)
-    route = f"{str(net)}(?: nhid [0-9]+)?.*proto (static|196)"
-    m = re.search(route, kernel)
-    if expected and not m:
-        return f"Failed to find \n'{route}'\n in \n'{kernel:.1920}'"
-    elif not expected and m:
-        return f"Failed found \n'{route}'\n in \n'{kernel:.1920}'"
+def check_map(r1, prefix, expected=True):
+    """The affinity map a test file names after prefix (A.B.0.0/24 is the
+    map mA-B) is in mgmtd's running configuration (None), else why not."""
+    a, b = prefix.split(".")[:2]
+    line = "affinity-map m%s-%s bit-position %d" % (a, b, int(a) * 10 + int(b))
+    if a == "12":
+        line = "affinity-map m12 bit-position 12"
+    showrun = r1.cmd_nostatus("vtysh -c 'show running'")
+    if expected and line not in showrun:
+        return f"Missing '{line}' in show running:\n{showrun}"
+    if not expected and line in showrun:
+        return f"Unexpected '{line}' in show running:\n{showrun}"
     return None
 
 
@@ -189,14 +184,14 @@ def cleanup_config(r1, tempdir, logpath):
     logbuf = save_log_snippet(logpath, logbuf, "/dev/null")
 
 
-def test_staticd_startup(r1):
+def test_mgmtd_startup(r1):
     r1.cmd_nostatus(
         "vtysh -c 'debug mgmt client frontend' "
         "-c 'debug mgmt client backend' "
         "-c 'debug mgmt backend frontend datastore transaction'"
     )
-    step("Verifying routes are present on r1")
-    result = check_kernel(r1, "12.0.0.0/24", retry_timeout=3.0)
+    step("Verifying the affinity map of mgmtd.conf is present on r1")
+    result = check_map(r1, "12.0.0.0/24", retry_timeout=3.0)
     assert result is None
 
 
@@ -209,8 +204,8 @@ def test_mgmtd_one_exit_file(r1, confdir, tempdir, logpath):
     logbuf = save_log_snippet(logpath, logbuf, tempdir / mapname(conf))
     print(output)
 
-    result1 = check_kernel(r1, "20.1.0.0/24")
-    result2 = check_kernel(r1, "20.2.0.0/24")
+    result1 = check_map(r1, "20.1.0.0/24")
+    result2 = check_map(r1, "20.2.0.0/24")
 
     assert result1 is None, "vtysh -f didn't work before exit"
     assert result2 is not None, "vtysh < worked after exit, unexpected"
@@ -225,8 +220,8 @@ def test_mgmtd_one_exit_redir(r1, confdir, tempdir, logpath):
     logbuf = save_log_snippet(logpath, logbuf, tempdir / mapname(conf))
     print(output)
 
-    result1 = check_kernel(r1, "21.1.0.0/24")
-    result2 = check_kernel(r1, "21.2.0.0/24")
+    result1 = check_map(r1, "21.1.0.0/24")
+    result2 = check_map(r1, "21.2.0.0/24")
 
     assert result1 is None, "vtysh < didn't work before exit"
     assert result2 is not None, "vtysh < worked after exit, unexpected"
@@ -241,9 +236,9 @@ def test_mgmtd_early_exit_file(r1, confdir, tempdir, logpath):
     logbuf = save_log_snippet(logpath, logbuf, tempdir / mapname(conf))
     print(output)
 
-    result1 = check_kernel(r1, "13.1.0.0/24")
-    result2 = check_kernel(r1, "13.2.0.0/24")
-    result3 = check_kernel(r1, "13.3.0.0/24")
+    result1 = check_map(r1, "13.1.0.0/24")
+    result2 = check_map(r1, "13.2.0.0/24")
+    result3 = check_map(r1, "13.3.0.0/24")
 
     assert result1 is None, "vtysh -f didn't work before exit"
     assert result2 is not None, "vtysh -f worked after 1 exit, unexpected"
@@ -259,9 +254,9 @@ def test_mgmtd_early_exit_redir(r1, confdir, tempdir, logpath):
     logbuf = save_log_snippet(logpath, logbuf, tempdir / mapname(conf))
     print(output)
 
-    result1 = check_kernel(r1, "14.1.0.0/24")
-    result2 = check_kernel(r1, "14.2.0.0/24")
-    result3 = check_kernel(r1, "14.3.0.0/24")
+    result1 = check_map(r1, "14.1.0.0/24")
+    result2 = check_map(r1, "14.2.0.0/24")
+    result3 = check_map(r1, "14.3.0.0/24")
 
     assert result1 is None, "vtysh < didn't work before exit"
     assert result2 is not None, "vtysh < worked after 1 exits, unexpected"
@@ -277,9 +272,9 @@ def test_mgmtd_early_end_file(r1, confdir, tempdir, logpath):
     logbuf = save_log_snippet(logpath, logbuf, tempdir / mapname(conf))
     print(output)
 
-    result1 = check_kernel(r1, "15.1.0.0/24")
-    result2 = check_kernel(r1, "15.2.0.0/24")
-    result3 = check_kernel(r1, "15.3.0.0/24")
+    result1 = check_map(r1, "15.1.0.0/24")
+    result2 = check_map(r1, "15.2.0.0/24")
+    result3 = check_map(r1, "15.3.0.0/24")
 
     assert result1 is None, "vtysh -f didn't work before end"
     assert result2 is None, "vtysh -f didn't work after 1 end"
@@ -295,9 +290,9 @@ def test_mgmtd_early_end_redir(r1, confdir, tempdir, logpath):
     logbuf = save_log_snippet(logpath, logbuf, tempdir / mapname(conf))
     print(output)
 
-    result1 = check_kernel(r1, "16.1.0.0/24")
-    result2 = check_kernel(r1, "16.2.0.0/24")
-    result3 = check_kernel(r1, "16.3.0.0/24")
+    result1 = check_map(r1, "16.1.0.0/24")
+    result2 = check_map(r1, "16.2.0.0/24")
+    result3 = check_map(r1, "16.3.0.0/24")
 
     assert result1 is None, "vtysh < didn't work before end"
     assert result2 is not None, "vtysh < worked after 1 end, unexpected"

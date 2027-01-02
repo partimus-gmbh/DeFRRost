@@ -40,6 +40,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
@@ -229,12 +230,13 @@ def test_bgp_maximum_prefix_peer_group():
     assert result is None, "BGP session failed to establish initially"
 
     step("Add 2 more static routes on r3 (total 3 routes)")
-    r3.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r3,
         """
         configure terminal
         ip route 10.3.2.0/24 Null0
         ip route 10.3.3.0/24 Null0
-        """
+        """,
     )
 
     step("Verify r1 has 3 routes in BGP table from r3")
@@ -529,13 +531,14 @@ def test_bgp_maximum_prefix_labeled_unicast():
     ), "Labeled-unicast session failed to recover after increasing maximum-prefix"
 
     step("Add 3 more static routes on r4 (total 6 routes, above the limit of 5)")
-    r4.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r4,
         """
         configure terminal
         ip route 10.4.4.0/24 Null0
         ip route 10.4.5.0/24 Null0
         ip route 10.4.6.0/24 Null0
-        """
+        """,
     )
 
     step("Verify session goes down due to prefix count exceeded")

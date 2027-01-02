@@ -33,9 +33,9 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from startup_lib import (
     LOADED,
-    ROUTE,
+    SID,
     held_ok,
-    route_ok,
+    sid_ok,
     run_ok,
     startup_config,
     wait_first_config,
@@ -43,13 +43,13 @@ from startup_lib import (
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
-PROPOSED = "10.1.8.0/24"
+PROPOSED = "fcbb:bbbb:1:fe08::/64"
 BUSY = "held by mgmtd for the initial configuration of a backend"
 # staticd's error when a second transaction comes while one is open
 SECOND_TXN = "was in progress"
 
 # A frontend session that locks the candidate, merges data at the root
-# into it, validates it by a validate-only commit and takes the route out
+# into it, validates it by a validate-only commit and takes the SID out
 # of the candidate again. It prints VALID or REFUSED and mgmtd's reason.
 VALIDATE = r"""
 import socket, sys
@@ -57,7 +57,7 @@ import socket, sys
 sys.path.insert(0, sys.argv[1])
 from lib import fe_client as fe
 
-route, data = sys.argv[2:4]
+xpath, data = sys.argv[2:4]
 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 sock.connect("/var/run/frr/mgmtd_fe.sock")
 sess = fe.Session(sock)
@@ -69,7 +69,7 @@ try:
     print("VALID")
 except fe.NativeMessageError as error:
     print("REFUSED %s" % error.errstr.decode("utf-8", "replace"))
-sess.edit("remove", route, candidate=True)
+sess.edit("remove", xpath, candidate=True)
 sess.close()
 """
 
@@ -88,33 +88,26 @@ def tgen(request):
 
 
 def proposal(router):
-    """The routing tree of running with the route of the configuration
-    renamed to PROPOSED, written to a file, and the xpath of that route.
-    It concerns staticd only."""
+    """The routing tree of running with the static SID of the configuration
+    renamed to PROPOSED, written to a file, and the xpath of that SID. It
+    concerns staticd only."""
     tree = datastore(router, "running", "/frr-routing:routing")
     proto = tree["frr-routing:routing"]["control-plane-protocols"][
         "control-plane-protocol"
     ][0]
-    routes = proto["frr-staticd:staticd"]["route-list"]
-    assert [r["prefix"] for r in routes] == [ROUTE], routes
-    route = copy.deepcopy(routes[0])
-    route["prefix"] = PROPOSED
-    proto["frr-staticd:staticd"]["route-list"] = [route]
-    path = os.path.join(router.gearlogdir, "proposed-route.json")
+    sids = proto["frr-staticd:staticd"]["segment-routing"]["srv6"]["static-sids"]
+    assert [e["sid"] for e in sids["sid"]] == [SID], sids
+    entry = copy.deepcopy(sids["sid"][0])
+    entry["sid"] = PROPOSED
+    sids["sid"] = [entry]
+    path = os.path.join(router.gearlogdir, "proposed-sid.json")
     with open(path, "w", encoding="utf-8") as out:
         json.dump(tree, out)
     xpath = (
         "/frr-routing:routing/control-plane-protocols/control-plane-protocol"
         "[type='%s'][name='%s'][vrf='%s']/frr-staticd:staticd"
-        "/route-list[prefix='%s'][src-prefix='%s'][afi-safi='%s']"
-        % (
-            proto["type"],
-            proto["name"],
-            proto["vrf"],
-            PROPOSED,
-            route["src-prefix"],
-            route["afi-safi"],
-        )
+        "/segment-routing/srv6/static-sids/sid[sid='%s']"
+        % (proto["type"], proto["name"], proto["vrf"], PROPOSED)
     )
     return path, xpath
 
@@ -163,7 +156,7 @@ def test_validate_while_a_first_config_is_applied(tgen):
     answer = validate(r1, data, xpath)
     assert answer == "VALID", answer
     assert SECOND_TXN not in staticd_log(r1)
-    route_ok(r1)
+    sid_ok(r1)
     assert PROPOSED not in json.dumps(
         datastore(r1, "candidate", "/frr-routing:routing")
     )

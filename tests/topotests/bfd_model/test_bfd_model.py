@@ -37,6 +37,7 @@ import json
 import os
 
 import pytest
+from lib import static_model
 from lib.md_cli import md_ok
 from lib import key_chain_config
 from lib.mgmt_edit import config, config_loads_ok, datastore, refused, vtysh_lines
@@ -414,15 +415,15 @@ def test_client_and_entry_share_the_session(tgen, entry_first):
     if entry_first:
         configure(r1, [SHOP + " detect-multiplier 7"])
         session(r1, PEER, entry)
-        config(r1, "configure terminal\n%s\n" % ROUTE)
+        static_model.config(r1, "configure terminal\n%s\n" % ROUTE)
     else:
-        config(r1, "configure terminal\n%s\n" % ROUTE)
+        static_model.config(r1, "configure terminal\n%s\n" % ROUTE)
         session(r1, PEER, client)
         configure(r1, [SHOP + " detect-multiplier 7"])
     session(r1, PEER, entry)
     configure(r1, ["delete " + SHOP])
     session(r1, PEER, client)
-    config(r1, "configure terminal\nno %s\n" % ROUTE)
+    static_model.config(r1, "configure terminal\nno %s\n" % ROUTE)
     assert wait_no_session(r1, PEER) is None
 
 
@@ -440,7 +441,7 @@ def test_client_without_flags_takes_the_profile(tgen):
             PROFILE + " transmit-interval 800",
         ],
     )
-    config(r1, "configure terminal\n%s profile P\n" % ROUTE)
+    static_model.config(r1, "configure terminal\n%s profile P\n" % ROUTE)
     want = {
         "type": "dynamic",
         "profile": "P",
@@ -449,38 +450,38 @@ def test_client_without_flags_takes_the_profile(tgen):
         "transmit-interval": 800,
     }
     session(r1, PEER, want)
-    config(r1, "configure terminal\nno ip route 10.9.9.0/24 %s\n" % PEER)
+    static_model.config(r1, "configure terminal\nno ip route 10.9.9.0/24 %s\n" % PEER)
     assert wait_no_session(r1, PEER) is None
     clear(r1)
 
 
 def test_static_route_names_a_profile_of_frr_bfd(tgen):
-    """A static route's BFD names a profile that frr-bfd does not hold: it
-    is taken, and the session runs on the defaults until the profile
-    exists, then on its values, and on the defaults again once the profile
-    is deleted. A name that no profile of frr-bfd can have is refused."""
+    """A static route's BFD names a profile of frr-bfd: a route that names
+    a profile frr-bfd does not hold is refused, and so is a name that no
+    profile of frr-bfd can have. With the profile made first, the session
+    runs on its values."""
     r1 = tgen.gears["r1"]
     clear(r1)
-    config(r1, "configure terminal\n%s profile P\n" % ROUTE)
-    defaults = {
+    result = static_model.configure(r1, ["%s profile P" % ROUTE])
+    assert result is not True and 'Invalid leafref value "P"' in result, result
+    assert wait_no_session(r1, PEER) is None
+
+    configure(r1, [PROFILE + " detect-multiplier 5"])
+    static_model.lines_ok(r1, ["%s profile P" % ROUTE])
+    want = {
         "type": "dynamic",
-        "detect-multiplier": 3,
+        "profile": "P",
+        "detect-multiplier": 5,
         "receive-interval": 300,
         "transmit-interval": 300,
     }
-    session(r1, PEER, defaults)
-    configure(r1, [PROFILE + " detect-multiplier 5"])
-    session(r1, PEER, dict(defaults, profile="P", **{"detect-multiplier": 5}))
-    configure(r1, ["delete " + PROFILE])
-    session(r1, PEER, defaults)
-    config(r1, "configure terminal\nno ip route 10.9.9.0/24 %s\n" % PEER)
+    session(r1, PEER, want)
+    static_model.lines_ok(r1, ["no ip route 10.9.9.0/24 %s" % PEER])
     assert wait_no_session(r1, PEER) is None
 
     # 64 bytes: one more than a profile name of frr-bfd has
-    status, out = vtysh_lines(
-        r1, ["configure terminal", "%s profile %s" % (ROUTE, "P" * 64)]
-    )
-    refused(r1, "a profile name of 64 bytes", status, out, "length")
+    result = static_model.configure(r1, ["%s profile %s" % (ROUTE, "P" * 64)])
+    assert result is not True and "length" in result, result
     assert wait_no_session(r1, PEER) is None
     clear(r1)
 
@@ -520,7 +521,7 @@ def test_entry_says_another_entry_holds_its_session(tgen):
         "ip link add r1-other type dummy && ip link set r1-other up && "
         "ip address add 10.0.2.1/24 dev r1-other"
     )
-    config(r1, "configure terminal\n%s\n" % ROUTE)
+    static_model.config(r1, "configure terminal\n%s\n" % ROUTE)
     session(r1, PEER, {"type": "dynamic"})
     configure(r1, [SHOP])
     assert wait_entries(r1, {"r1-eth0": (True, None)}) is None
@@ -535,7 +536,7 @@ def test_entry_says_another_entry_holds_its_session(tgen):
 
     configure(r1, ["delete " + SHOP])
     assert wait_entries(r1, {"r1-other": (True, None)}) is None
-    config(r1, "configure terminal\nno %s\n" % ROUTE)
+    static_model.config(r1, "configure terminal\nno %s\n" % ROUTE)
     clear(r1)
     r1.cmd_raises("ip link del r1-other")
 

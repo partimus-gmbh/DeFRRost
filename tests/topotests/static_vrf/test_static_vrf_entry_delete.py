@@ -5,14 +5,14 @@
 #
 
 """
-A commit that deletes a whole staticd control-plane-protocol entry takes
-away every route of the entry and leaves staticd able to take them again.
+A commit that deletes the static routes of an l3vpn takes away every
+route of the l3vpn and leaves staticd able to take them again.
 
-The entries hold routes of each table staticd keeps: IPv4 unicast with
+The l3vpns hold routes of each table staticd keeps: IPv4 unicast with
 routes that branch the table, IPv4 multicast (ip mroute), IPv6 unicast
 with source-specific routes, in the default VRF, in VRF red and in a VRF
-that does not exist in the kernel. Each entry is deleted by one native edit
-of mgmtd. staticd keeps running, zebra loses the routes of the entry and
+that does not exist in the kernel. The routes of each are deleted by one
+native edit of mgmtd. staticd keeps running, zebra loses those routes and
 keeps the others, the VRF that comes up later gets none of the routes it
 had, and the same configuration applied again brings every route back
 and goes the same way.
@@ -21,8 +21,9 @@ and goes the same way.
 import os
 
 import pytest
+from lib import static_model
 from lib.common_config import retry
-from lib.mgmt_edit import config, native_edit_ok
+from lib.mgmt_edit import edits_ok, native_edit_ok
 from lib.topogen import Topogen
 from lib.topotest import platform_has_vrf
 
@@ -30,12 +31,11 @@ pytestmark = [pytest.mark.staticd, pytest.mark.mgmtd]
 
 CWD = os.path.dirname(os.path.realpath(__file__))
 
-ENTRY = (
-    "/frr-routing:routing/control-plane-protocols/control-plane-protocol"
-    "[type='frr-staticd:staticd'][name='staticd'][vrf='%s']"
-)
+ENTRY = "/frr-services:services/l3vpn[name='%s']/frr-static:static-routes"
+# the static routes of the configuration, as test_entry_delete() found them
+LOADED = {}
 
-# (show command, prefixes): the routes of each entry as zebra shows them.
+# (show command, prefixes): the routes of each l3vpn as zebra shows them.
 # zebra's JSON keys a source-specific route by its source prefix.
 DEFAULT = [
     ("show ip route static json", ["10.0.1.0/24", "10.0.2.0/24", "10.1.0.0/16"]),
@@ -101,9 +101,10 @@ def staticd_runs(r1):
 
 
 def test_entry_delete(tgen):
-    "Deleting an entry takes its routes away and leaves staticd running."
+    "Deleting the routes of an l3vpn takes them away, staticd stays."
     r1 = tgen.gears["r1"]
     check_routes(r1, DEFAULT + RED, True)
+    LOADED.update(static_model.running(r1))
 
     native_edit_ok(r1, "delete", ENTRY % "default")
     staticd_runs(r1)
@@ -118,10 +119,12 @@ def test_entry_delete(tgen):
 
 def test_vrf_up_gets_no_deleted_route(tgen):
     """The VRF that did not exist comes up: a route configured now reaches
-    it, the routes of its deleted entry do not."""
+    it, the routes deleted before do not."""
     r1 = tgen.gears["r1"]
     r1.net.add_l3vrf("gone", 30)
-    config(r1, "configure terminal\nip route 10.3.9.0/24 blackhole vrf gone\n")
+    static_model.config(
+        r1, "configure terminal\nip route 10.3.9.0/24 blackhole vrf gone\n"
+    )
     check_routes(r1, [("show ip route vrf gone static json", ["10.3.9.0/24"])], True)
     check_routes(r1, GONE, False)
     staticd_runs(r1)
@@ -130,15 +133,13 @@ def test_vrf_up_gets_no_deleted_route(tgen):
 def test_entries_again(tgen):
     "The same configuration applied again brings every route back."
     r1 = tgen.gears["r1"]
-    with open(os.path.join(CWD, "r1/entry_delete.conf"), encoding="utf-8") as conf:
-        lines = [line for line in conf if line.startswith(("ip ", "ipv6 "))]
-    config(r1, "configure terminal\n" + "".join(lines))
+    edits_ok(r1, static_model.edits(static_model.running(r1), LOADED))
     check_routes(r1, DEFAULT + RED + GONE, True)
     staticd_runs(r1)
 
 
 def test_entry_delete_again(tgen):
-    "The entries made again go as the first ones did."
+    "The routes made again go as the first ones did."
     r1 = tgen.gears["r1"]
     for vrf in ("default", "red", "gone"):
         native_edit_ok(r1, "delete", ENTRY % vrf)

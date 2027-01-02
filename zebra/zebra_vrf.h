@@ -223,15 +223,12 @@ zvrf_other_table_compare_func(const struct other_route_table *a,
 			      const struct other_route_table *b)
 {
 	if (a->afi != b->afi)
-		return a->afi - b->afi;
+		return numcmp(a->afi, b->afi);
 
 	if (a->safi != b->safi)
-		return a->safi - b->safi;
+		return numcmp(a->safi, b->safi);
 
-	if (a->table_id != b->table_id)
-		return a->table_id - b->table_id;
-
-	return 0;
+	return numcmp(a->table_id, b->table_id);
 }
 
 DECLARE_RBTREE_UNIQ(otable, struct other_route_table, next,

@@ -31,8 +31,9 @@ import re
 import sys
 
 import pytest
+from lib import static_model
 from lib import topotest
-from lib.mgmt_edit import config, edit_ok, edits_ok
+from lib.mgmt_edit import edit_ok, edits_ok
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -160,8 +161,8 @@ def services(
 
 
 def put(r1, tree):
-    "The services tree becomes tree."
-    edit_ok(r1, "replace", ROOT, tree)
+    "The services tree becomes tree, r1's static routes kept."
+    edit_ok(r1, "replace", ROOT, static_model.with_routes(r1, tree))
 
 
 def add_bridge_vni(router, vni, vrf=None, address=None):
@@ -896,7 +897,7 @@ VIA_GW_NET = "10.30.9.0/24"
 
 def r2_static(r2, net, present):
     "r2's static route of net over GW_IP, or none."
-    config(
+    static_model.config(
         r2,
         "configure terminal\n%sip route %s %s\n"
         % ("" if present else "no ", net, GW_IP),
@@ -1398,7 +1399,9 @@ def anycast_vtep(tgen, on):
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     if on:
         r1.cmd_raises("ip addr add %s/32 dev lo" % ANYCAST)
-        config(r2, "configure terminal\nip route %s/32 192.168.1.1\n" % ANYCAST)
+        static_model.config(
+            r2, "configure terminal\nip route %s/32 192.168.1.1\n" % ANYCAST
+        )
         tunnel_source(r1, ANYCAST)
         r1.cmd_raises(
             "ip link add link br4000 name br4000-v0 type macvlan mode private"
@@ -1410,8 +1413,7 @@ def anycast_vtep(tgen, on):
     tunnel_source(r1, LO["r1"])
     r1.cmd("ip addr del %s/32 dev lo" % ANYCAST)
     route = "ip route %s/32 192.168.1.1" % ANYCAST
-    if route in r2.vtysh_cmd("show running-config"):
-        config(r2, "configure terminal\nno %s\n" % route)
+    static_model.config(r2, "configure terminal\nno %s\n" % route)
 
 
 def svi_mac(r1):

@@ -24,6 +24,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib import topotest
@@ -341,7 +342,9 @@ def test_zebra_rnh_no_route_deletion(request):
 
     # Create a static route 12.12.12.12/32 via 11.11.11.11
     logger.info("Creating static route 12.12.12.12/32 via 11.11.11.11")
-    r1.vtysh_cmd("configure terminal\nip route 12.12.12.12/32 11.11.11.11\nexit")
+    static_model.vtysh_cmd(
+        r1, "configure terminal\nip route 12.12.12.12/32 11.11.11.11\nexit"
+    )
 
     # Expected JSON for the static route being present in RIB
     expected_route = {

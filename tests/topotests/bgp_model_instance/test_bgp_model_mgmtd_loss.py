@@ -25,10 +25,9 @@ import signal
 import subprocess
 
 import pytest
-from lib import topotest
+from lib import static_model, topotest
 from lib.mgmt_edit import (
     backend_init_held,
-    config,
     config_loads_ok,
     edit_ok,
     edits_ok,
@@ -511,9 +510,9 @@ def test_bgpd_ends_when_mgmtd_ends(tgen):
         assert wait_local_as(r1, 65001) is None
         assert pid_of(r1, "zebra") == zebra.pid
         assert pid_of(r1, "staticd") == staticd.pid
-        config(r1, "configure terminal\n%s\n" % route)
+        static_model.lines_ok(r1, [route])
         assert wait_static(r1, prefix, True) is None
-        config(r1, "configure terminal\nno %s\n" % route)
+        static_model.lines_ok(r1, ["no " + route])
         assert wait_static(r1, prefix, False) is None
         all_run(r1)
     finally:

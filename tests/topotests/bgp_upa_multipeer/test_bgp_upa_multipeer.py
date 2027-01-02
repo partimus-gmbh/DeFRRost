@@ -104,6 +104,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step, kill_router_daemons, start_router_daemons
@@ -902,7 +903,7 @@ def test_upa_only_update_rule():
 
     # Step 1: Add a non-UPA static route on R1
     step("Step 6.1: Configure non-UPA static route 192.168.100.0/24 on R1")
-    r1.vtysh_cmd("configure terminal\nip route 192.168.100.0/24 Null0")
+    static_model.vtysh_cmd(r1, "configure terminal\nip route 192.168.100.0/24 Null0")
     networks(r1, ["192.168.100.0/24"])
 
     # Step 2: Verify R2 receives the static route (baseline check)
@@ -982,7 +983,7 @@ def test_upa_only_update_rule():
     step("Step 6.6: Cleanup - restore original state")
 
     # Remove static route
-    r1.vtysh_cmd("configure terminal\nno ip route 192.168.100.0/24 Null0")
+    static_model.vtysh_cmd(r1, "configure terminal\nno ip route 192.168.100.0/24 Null0")
     networks(r1, ["192.168.100.0/24"], present=False)
 
     # Restore constituents on R5

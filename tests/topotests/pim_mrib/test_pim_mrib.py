@@ -15,6 +15,7 @@ from functools import partial
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import static_model
 from lib import topotest
 from lib.common_config import create_interface_in_kernel
 from lib.topogen import Topogen, get_topogen
@@ -151,12 +152,13 @@ def test_pim_mrib_override(request):
 
     # Install a MRIB route that has a shorter prefix length and lower cost.
     # In MRIB-than-URIB mode, it should use this route
-    tgen.routers()["r4"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.routers()["r4"],
         """
         conf term
          ip mroute 10.0.0.0/16 10.0.3.3 25
         exit
-        """
+        """,
     )
 
     step("Verify rp-info using MRIB nexthop")
@@ -400,12 +402,13 @@ def test_pim_mrib_mrib_mode_no_route(request):
         pytest.skip("skipped because of router(s) failure")
 
     # Remove the MRIB route, in mrib-only mode, it should switch to no path for the RP
-    tgen.routers()["r4"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.routers()["r4"],
         """
         conf term
          no ip mroute 10.0.0.0/16 10.0.3.3 25
         exit
-        """
+        """,
     )
 
     step("Verify rp-info with Unknown next hop")
@@ -501,12 +504,13 @@ def test_pim_mrib_rpf_lookup_source_list_add_mroute(request):
         pytest.skip("skipped because of router(s) failure")
 
     # Add a MRIB route through r4-eth1 that is better distance but worse prefix
-    tgen.routers()["r4"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.routers()["r4"],
         """
         conf term
          ip mroute 10.0.0.0/16 10.0.3.3 25
         exit
-        """
+        """,
     )
 
     step("Verify rp-info with MRIB next hop")
@@ -803,12 +807,13 @@ def test_pim_mrib_rpf_lookup_source_list_del_mroute(request):
         pytest.skip("skipped because of router(s) failure")
 
     # Remove the MRIB route, both should switch to URIB
-    tgen.routers()["r4"].vtysh_cmd(
+    static_model.vtysh_cmd(
+        tgen.routers()["r4"],
         """
         conf term
          no ip mroute 10.0.0.0/16 10.0.3.3 25
         exit
-        """
+        """,
     )
 
     step("Verify rp-info with URIB next hop for both sources")
@@ -892,12 +897,13 @@ def test_pim_mrib_rpf_lookup_group_list(request):
         )
 
         step("Add MRIB route through alternate path")
-        tgen.routers()["r4"].vtysh_cmd(
+        static_model.vtysh_cmd(
+            tgen.routers()["r4"],
             """
             conf term
              ip mroute 10.0.0.0/16 10.0.3.3 25
             exit
-            """
+            """,
         )
 
         step("Verify upstream iif with alternate next hop")
@@ -1013,14 +1019,15 @@ def test_pim_mrib_rpf_lookup_group_list(request):
         )
 
         step("Delete MRIB route")
-        tgen.routers()["r4"].vtysh_cmd(
+        static_model.vtysh_cmd(
+            tgen.routers()["r4"],
             """
             conf term
              no ip mroute 10.0.0.0/16 10.0.3.3 25
             exit
             """.format(
                 GROUP1, GROUP2
-            )
+            ),
         )
 
         step("Verify upstream iif of group1 is Unknown, group2 is URIB")
@@ -1088,12 +1095,13 @@ def test_pim_mrib_rpf_lookup_source_group_lists(request):
         )
 
         step("Add MRIB route through alternate path")
-        tgen.routers()["r4"].vtysh_cmd(
+        static_model.vtysh_cmd(
+            tgen.routers()["r4"],
             """
             conf term
              ip mroute 10.0.0.0/16 10.0.3.3 25
             exit
-            """
+            """,
         )
 
         step("Verify upstream iif with alternate next hop")
@@ -1209,14 +1217,15 @@ def test_pim_mrib_rpf_lookup_source_group_lists(request):
         )
 
         step("Delete MRIB route")
-        tgen.routers()["r4"].vtysh_cmd(
+        static_model.vtysh_cmd(
+            tgen.routers()["r4"],
             """
             conf term
              no ip mroute 10.0.0.0/16 10.0.3.3 25
             exit
             """.format(
                 GROUP1, GROUP2
-            )
+            ),
         )
 
         step("Verify upstream iif of group1 is Unknown, group2 is URIB")

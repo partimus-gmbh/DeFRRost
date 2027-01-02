@@ -71,8 +71,16 @@ struct bfd_session_params {
 	struct bfd_session_arg args;
 	/** Contains the session state. */
 	struct bfd_session_status bss;
+	/**
+	 * The registration changed since the user's last report: the state
+	 * the user heard last, the previous state of its next report.
+	 */
+	bool changed;
+	enum bfd_session_state heard;
 	/** Protocol implementation status update callback. */
 	bsp_status_update updatecb;
+	/** Called after the session's registration changed, optional. */
+	bsp_identity_change identitycb;
 	/** Protocol implementation custom data pointer. */
 	void *arg;
 
@@ -136,7 +144,8 @@ static const struct in6_addr i6a_zero;
  * Prototypes
  */
 
-static void bfd_source_cache_get(struct bfd_session_params *session);
+static const struct bfd_source_cache *bfd_source_cache_get(struct bfd_session_params *session,
+							   const struct bfd_session_arg *args);
 static void bfd_source_cache_put(struct bfd_session_params *session);
 
 /*
@@ -506,6 +515,44 @@ static bool _bfd_sess_valid(const struct bfd_session_params *bsp)
 	return true;
 }
 
+/*
+ * Whether two argument sets are one registration: the fields bfdd keys the
+ * registration's session on, as the zapi header (the VRF id) and
+ * bfd_session_arg_encode() send them. A multi-hop registration carries no
+ * interface. Profile, timers, hops and the C bit are settings of the
+ * registration.
+ */
+static bool bfd_session_arg_same_registration(const struct bfd_session_arg *a,
+					      const struct bfd_session_arg *b)
+{
+	if (a->vrf_id != b->vrf_id || a->family != b->family || !a->mhop != !b->mhop)
+		return false;
+	if (memcmp(&a->dst, &b->dst, sizeof(a->dst)) || memcmp(&a->src, &b->src, sizeof(a->src)))
+		return false;
+	if (a->mhop)
+		return true;
+	return a->ifnamelen == b->ifnamelen && memcmp(a->ifname, b->ifname, a->ifnamelen) == 0;
+}
+
+/*
+ * bfdd holds one registration of the client per session: whether another
+ * installed user sends exactly the registration of bsp, so that it is still
+ * held. Users whose registrations differ are not counted together, even
+ * where bfdd would find one session for both.
+ */
+static bool _bfd_sess_held_by_other(const struct bfd_session_params *bsp)
+{
+	const struct bfd_session_params *other;
+
+	TAILQ_FOREACH (other, &bsglobal.bsplist, entry) {
+		if (other == bsp || !other->installed)
+			continue;
+		if (bfd_session_arg_same_registration(&other->args, &bsp->args))
+			return true;
+	}
+	return false;
+}
+
 static void _bfd_sess_send(struct event *t)
 {
 	struct bfd_session_params *bsp = EVENT_ARG(t);
@@ -514,6 +561,13 @@ static void _bfd_sess_send(struct event *t)
 	/* Validate configuration before trying to send bogus data. */
 	if (!_bfd_sess_valid(bsp))
 		return;
+
+	/* Nothing goes out at shutdown: an uninstalled session is released here. */
+	if (bsglobal.shutting_down) {
+		if (bsp->lastev == BSE_UNINSTALL)
+			bsp->installed = false;
+		return;
+	}
 
 	if (bsp->lastev == BSE_INSTALL) {
 		bsp->args.command = bsp->installed ? ZEBRA_BFD_DEST_UPDATE
@@ -524,6 +578,12 @@ static void _bfd_sess_send(struct event *t)
 	/* If not installed and asked for uninstall, do nothing. */
 	if (!bsp->installed && bsp->args.command == ZEBRA_BFD_DEST_DEREGISTER)
 		return;
+
+	/* The registration is the client's: it ends with its last user. */
+	if (bsp->args.command == ZEBRA_BFD_DEST_DEREGISTER && _bfd_sess_held_by_other(bsp)) {
+		bsp->installed = false;
+		return;
+	}
 
 	rv = zclient_bfd_command(bsglobal.zc, &bsp->args);
 	/* Command was sent successfully. */
@@ -569,6 +629,11 @@ static void _bfd_sess_remove(struct bfd_session_params *bsp)
 	event_execute(bsglobal.tm, _bfd_sess_send, bsp, 0, NULL);
 }
 
+void bfd_sess_set_identity_cb(struct bfd_session_params *bsp, bsp_identity_change identitycb)
+{
+	bsp->identitycb = identitycb;
+}
+
 void bfd_sess_free(struct bfd_session_params **bsp)
 {
 	if (*bsp == NULL)
@@ -586,103 +651,123 @@ void bfd_sess_free(struct bfd_session_params **bsp)
 	XFREE(MTYPE_BFD_INFO, (*bsp));
 }
 
-static bool bfd_sess_address_changed(const struct bfd_session_params *bsp,
-				     uint32_t family,
-				     const struct in6_addr *src,
-				     const struct in6_addr *dst)
+/*
+ * Takes args as the session's arguments. A change of the registration
+ * (bfd_session_arg_same_registration()) ends the old one first, forgets
+ * the state bfdd reported for it and tells the user, after installing the
+ * session again where reinstall asks for it and the user had asked for an
+ * install. The state the user heard last stays the previous state of its
+ * next report. Settings are only taken: the next install sends them.
+ */
+static void bfd_sess_args_set(struct bfd_session_params *bsp, const struct bfd_session_arg *args,
+			      bool reinstall)
 {
-	size_t addrlen;
+	bool requested = bfd_sess_install_requested(bsp);
+	bool same = bfd_session_arg_same_registration(&bsp->args, args);
 
-	if (bsp->args.family != family)
-		return true;
+	if (!same)
+		_bfd_sess_remove(bsp);
+	bsp->args = *args;
+	if (same)
+		return;
+	if (!bsp->changed) {
+		bsp->changed = true;
+		bsp->heard = bsp->bss.state;
+	}
+	bsp->bss.state = BSS_UNKNOWN;
+	bsp->bss.previous_state = BSS_UNKNOWN;
+	if (reinstall && requested)
+		bfd_sess_install(bsp);
+	if (bsp->identitycb)
+		bsp->identitycb(bsp, bsp->arg);
+}
 
-	addrlen = (family == AF_INET) ? sizeof(struct in_addr)
-				      : sizeof(struct in6_addr);
-	if ((src == NULL && memcmp(&bsp->args.src, &i6a_zero, addrlen))
-	    || (src && memcmp(src, &bsp->args.src, addrlen))
-	    || memcmp(dst, &bsp->args.dst, addrlen))
-		return true;
+/*
+ * The source of an automatic session is the source of its destination's
+ * cache entry, none while the entry is unresolved: the session joins the
+ * entry of args' VRF and destination and takes its source into args. A
+ * session that is not automatic leaves its entry and keeps its source.
+ */
+static void bfd_sess_source_take(struct bfd_session_params *bsp, struct bfd_session_arg *args)
+{
+	const struct bfd_source_cache *source;
 
-	return false;
+	if (!bsp->auto_source) {
+		bfd_source_cache_put(bsp);
+		return;
+	}
+	source = bfd_source_cache_get(bsp, args);
+	memset(&args->src, 0, sizeof(args->src));
+	if (!source || !source->valid)
+		return;
+	switch (args->family) {
+	case AF_INET:
+		memcpy(&args->src, &source->source.u.prefix4, sizeof(struct in_addr));
+		break;
+	case AF_INET6:
+		memcpy(&args->src, &source->source.u.prefix6, sizeof(struct in6_addr));
+		break;
+	}
+}
+
+/* A user's change of the session's arguments: the automatic source follows them. */
+static void bfd_sess_args_change(struct bfd_session_params *bsp, struct bfd_session_arg *args)
+{
+	bfd_sess_source_take(bsp, args);
+	bfd_sess_args_set(bsp, args, false);
 }
 
 void bfd_sess_set_ipv4_addrs(struct bfd_session_params *bsp,
 			     const struct in_addr *src,
 			     const struct in_addr *dst)
 {
-	if (!bfd_sess_address_changed(bsp, AF_INET, (struct in6_addr *)src,
-				      (struct in6_addr *)dst))
-		return;
+	struct bfd_session_arg args = bsp->args;
 
-	/* If already installed, remove the old setting. */
-	_bfd_sess_remove(bsp);
-	/* Address changed so we must reapply auto source. */
-	bfd_source_cache_put(bsp);
-
-	bsp->args.family = AF_INET;
+	args.family = AF_INET;
 
 	/* Clean memory, set zero value and avoid static analyser warnings. */
-	memset(&bsp->args.src, 0, sizeof(bsp->args.src));
-	memset(&bsp->args.dst, 0, sizeof(bsp->args.dst));
+	memset(&args.src, 0, sizeof(args.src));
+	memset(&args.dst, 0, sizeof(args.dst));
 
 	/* Copy the equivalent of IPv4 to arguments structure. */
 	if (src)
-		memcpy(&bsp->args.src, src, sizeof(struct in_addr));
+		memcpy(&args.src, src, sizeof(struct in_addr));
 
 	assert(dst);
-	memcpy(&bsp->args.dst, dst, sizeof(struct in_addr));
-
-	if (bsp->auto_source)
-		bfd_source_cache_get(bsp);
+	memcpy(&args.dst, dst, sizeof(struct in_addr));
+	bfd_sess_args_change(bsp, &args);
 }
 
 void bfd_sess_set_ipv6_addrs(struct bfd_session_params *bsp,
 			     const struct in6_addr *src,
 			     const struct in6_addr *dst)
 {
-	if (!bfd_sess_address_changed(bsp, AF_INET6, src, dst))
-		return;
+	struct bfd_session_arg args = bsp->args;
 
-	/* If already installed, remove the old setting. */
-	_bfd_sess_remove(bsp);
-	/* Address changed so we must reapply auto source. */
-	bfd_source_cache_put(bsp);
-
-	bsp->args.family = AF_INET6;
+	args.family = AF_INET6;
 
 	/* Clean memory, set zero value and avoid static analyser warnings. */
-	memset(&bsp->args.src, 0, sizeof(bsp->args.src));
+	memset(&args.src, 0, sizeof(args.src));
 
 	if (src)
-		bsp->args.src = *src;
+		args.src = *src;
 
 	assert(dst);
-	bsp->args.dst = *dst;
-
-	if (bsp->auto_source)
-		bfd_source_cache_get(bsp);
+	args.dst = *dst;
+	bfd_sess_args_change(bsp, &args);
 }
 
 void bfd_sess_set_interface(struct bfd_session_params *bsp, const char *ifname)
 {
-	if ((ifname == NULL && bsp->args.ifnamelen == 0)
-	    || (ifname && strcmp(bsp->args.ifname, ifname) == 0))
-		return;
+	struct bfd_session_arg args = bsp->args;
 
-	/* If already installed, remove the old setting. */
-	_bfd_sess_remove(bsp);
-
-	if (ifname == NULL) {
-		bsp->args.ifname[0] = 0;
-		bsp->args.ifnamelen = 0;
-		return;
-	}
-
-	if (strlcpy(bsp->args.ifname, ifname, sizeof(bsp->args.ifname))
-	    > sizeof(bsp->args.ifname))
+	memset(args.ifname, 0, sizeof(args.ifname));
+	if (ifname && strlcpy(args.ifname, ifname, sizeof(args.ifname)) >= sizeof(args.ifname))
 		zlog_warn("%s: interface name truncated: %s", __func__, ifname);
+	args.ifnamelen = strlen(args.ifname);
 
-	bsp->args.ifnamelen = strlen(bsp->args.ifname);
+	/* a multi-hop registration carries no interface: then a setting */
+	bfd_sess_args_change(bsp, &args);
 }
 
 void bfd_sess_set_profile(struct bfd_session_params *bsp, const char *profile)
@@ -702,32 +787,21 @@ void bfd_sess_set_profile(struct bfd_session_params *bsp, const char *profile)
 
 void bfd_sess_set_vrf(struct bfd_session_params *bsp, vrf_id_t vrf_id)
 {
-	if (bsp->args.vrf_id == vrf_id)
-		return;
+	struct bfd_session_arg args = bsp->args;
 
-	/* If already installed, remove the old setting. */
-	_bfd_sess_remove(bsp);
-	/* Address changed so we must reapply auto source. */
-	bfd_source_cache_put(bsp);
-
-	bsp->args.vrf_id = vrf_id;
-
-	if (bsp->auto_source)
-		bfd_source_cache_get(bsp);
+	args.vrf_id = vrf_id;
+	bfd_sess_args_change(bsp, &args);
 }
 
 void bfd_sess_set_hop_count(struct bfd_session_params *bsp, uint8_t hops)
 {
-	if (bsp->args.hops == hops)
-		return;
+	struct bfd_session_arg args = bsp->args;
 
-	/* If already installed, remove the old setting. */
-	_bfd_sess_remove(bsp);
-
-	bsp->args.hops = hops;
-	bsp->args.mhop = (hops > 1);
+	/* a change between two multi-hop counts is a setting */
+	args.hops = hops;
+	args.mhop = (hops > 1);
+	bfd_sess_args_change(bsp, &args);
 }
-
 
 void bfd_sess_set_cbit(struct bfd_session_params *bsp, bool enable)
 {
@@ -757,14 +831,13 @@ void bfd_sess_set_timers_set(struct bfd_session_params *bsp, uint8_t detection_m
 
 void bfd_sess_set_auto_source(struct bfd_session_params *bsp, bool enable)
 {
+	struct bfd_session_arg args = bsp->args;
+
 	if (bsp->auto_source == enable)
 		return;
 
 	bsp->auto_source = enable;
-	if (enable)
-		bfd_source_cache_get(bsp);
-	else
-		bfd_source_cache_put(bsp);
+	bfd_sess_args_change(bsp, &args);
 }
 
 void bfd_sess_install(struct bfd_session_params *bsp)
@@ -955,9 +1028,37 @@ int zclient_bfd_session_replay(ZAPI_CALLBACK_ARGS)
 	return 0;
 }
 
+/* What becomes of a state bfdd reports for a session. */
+struct bfd_report_effect {
+	/* the user gets the report */
+	bool deliver;
+	/* the report's previous state */
+	enum bfd_session_state previous;
+};
+
+/*
+ * A state bfdd reports for a session lib holds in state current. The user
+ * heard current last, or, when the registration changed since its last
+ * report (changed), heard: the state it heard before the first change.
+ * That is the report's previous state, across changes of the registration
+ * too, so a user sees the transitions bfdd reports for its session whatever
+ * the registration it is sent with. The report reaches the user when it is
+ * new to lib or to the user.
+ */
+static struct bfd_report_effect bfd_report_decide(enum bfd_session_state current, bool changed,
+						  enum bfd_session_state heard, int reported)
+{
+	struct bfd_report_effect effect;
+
+	effect.previous = changed ? heard : current;
+	effect.deliver = (int)current != reported || (int)effect.previous != reported;
+	return effect;
+}
+
 int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS)
 {
 	struct bfd_session_params *bsp, *bspn;
+	struct bfd_report_effect effect;
 	size_t sessions_updated = 0;
 	struct interface *ifp;
 	int remote_cbit = false;
@@ -1044,12 +1145,13 @@ int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS)
 		    && memcmp(&sp.u, &i6a_zero, addrlen) != 0
 		    && memcmp(&bsp->args.src, &sp.u, addrlen) != 0)
 			continue;
-		/* No session state change. */
-		if ((int)bsp->bss.state == state)
+		effect = bfd_report_decide(bsp->bss.state, bsp->changed, bsp->heard, state);
+		if (!effect.deliver)
 			continue;
 
+		bsp->changed = false;
 		bsp->bss.last_event = now;
-		bsp->bss.previous_state = bsp->bss.state;
+		bsp->bss.previous_state = effect.previous;
 		bsp->bss.state = state;
 		bsp->bss.remote_cbit = remote_cbit;
 		bsp->updatecb(bsp, &bsp->bss, bsp->arg);
@@ -1160,37 +1262,6 @@ bool bfd_protocol_integration_shutting_down(void)
  * | source address  |
  * +-----------------+
  */
-static bool
-bfd_source_cache_session_match(const struct bfd_source_cache *source,
-			       const struct bfd_session_params *session)
-{
-	const struct in_addr *address;
-	const struct in6_addr *address_v6;
-
-	if (session->args.vrf_id != source->vrf_id)
-		return false;
-	if (session->args.family != source->address.family)
-		return false;
-
-	switch (session->args.family) {
-	case AF_INET:
-		address = (const struct in_addr *)&session->args.dst;
-		if (address->s_addr != source->address.u.prefix4.s_addr)
-			return false;
-		break;
-	case AF_INET6:
-		address_v6 = &session->args.dst;
-		if (memcmp(address_v6, &source->address.u.prefix6,
-			   sizeof(struct in6_addr)))
-			return false;
-		break;
-	default:
-		return false;
-	}
-
-	return true;
-}
-
 static struct bfd_source_cache *
 bfd_source_cache_find(vrf_id_t vrf_id, const struct prefix *prefix)
 {
@@ -1208,49 +1279,47 @@ bfd_source_cache_find(vrf_id_t vrf_id, const struct prefix *prefix)
 	return NULL;
 }
 
-static void bfd_source_cache_get(struct bfd_session_params *session)
+/*
+ * Joins session to the cache entry of the destination and VRF of args (a
+ * new entry is unresolved) and returns it, NULL without a destination.
+ */
+static const struct bfd_source_cache *bfd_source_cache_get(struct bfd_session_params *session,
+							   const struct bfd_session_arg *args)
 {
 	struct bfd_source_cache *source;
 	struct prefix target = {};
 
-	switch (session->args.family) {
+	switch (args->family) {
 	case AF_INET:
 		target.family = AF_INET;
 		target.prefixlen = IPV4_MAX_BITLEN;
-		memcpy(&target.u.prefix4, &session->args.dst,
-		       sizeof(struct in_addr));
+		memcpy(&target.u.prefix4, &args->dst, sizeof(struct in_addr));
 		break;
 	case AF_INET6:
 		target.family = AF_INET6;
 		target.prefixlen = IPV6_MAX_BITLEN;
-		memcpy(&target.u.prefix6, &session->args.dst,
-		       sizeof(struct in6_addr));
+		memcpy(&target.u.prefix6, &args->dst, sizeof(struct in6_addr));
 		break;
 	default:
-		return;
-	}
-
-	source = bfd_source_cache_find(session->args.vrf_id, &target);
-	if (source) {
-		if (session->source_cache == source)
-			return;
-
 		bfd_source_cache_put(session);
-		session->source_cache = source;
-		source->refcount++;
-		return;
+		return NULL;
 	}
 
-	source = XCALLOC(MTYPE_BFD_SOURCE, sizeof(*source));
-	prefix_copy(&source->address, &target);
-	source->vrf_id = session->args.vrf_id;
-	SLIST_INSERT_HEAD(&bsglobal.source_list, source, entry);
+	source = bfd_source_cache_find(args->vrf_id, &target);
+	if (source && session->source_cache == source)
+		return source;
+
+	if (!source) {
+		source = XCALLOC(MTYPE_BFD_SOURCE, sizeof(*source));
+		prefix_copy(&source->address, &target);
+		source->vrf_id = args->vrf_id;
+		SLIST_INSERT_HEAD(&bsglobal.source_list, source, entry);
+	}
 
 	bfd_source_cache_put(session);
 	session->source_cache = source;
-	source->refcount = 1;
-
-	return;
+	source->refcount++;
+	return source;
 }
 
 static void bfd_source_cache_put(struct bfd_session_params *session)
@@ -1269,64 +1338,29 @@ static void bfd_source_cache_put(struct bfd_session_params *session)
 	XFREE(MTYPE_BFD_SOURCE, session->source_cache);
 }
 
-/** Updates BFD running session if source address has changed. */
-static void
-bfd_source_cache_update_session(const struct bfd_source_cache *source,
-				struct bfd_session_params *session)
+/*
+ * The entry's resolution changed: each of its sessions takes the new source
+ * (none when lost), and lib installs again those that were to be installed.
+ */
+static void bfd_source_cache_update_sessions(const struct bfd_source_cache *source)
 {
-	const struct in_addr *address;
-	const struct in6_addr *address_v6;
+	struct bfd_session_params *session, *next;
 
-	switch (session->args.family) {
-	case AF_INET:
-		address = (const struct in_addr *)&session->args.src;
-		if (memcmp(address, &source->source.u.prefix4,
-			   sizeof(struct in_addr)) == 0)
-			return;
+	TAILQ_FOREACH_SAFE (session, &bsglobal.bsplist, entry, next) {
+		struct bfd_session_arg args;
 
-		_bfd_sess_remove(session);
-		memcpy(&session->args.src, &source->source.u.prefix4,
-		       sizeof(struct in_addr));
-		break;
-	case AF_INET6:
-		address_v6 = &session->args.src;
-		if (memcmp(address_v6, &source->source.u.prefix6,
-			   sizeof(struct in6_addr)) == 0)
-			return;
-
-		_bfd_sess_remove(session);
-		memcpy(&session->args.src, &source->source.u.prefix6,
-		       sizeof(struct in6_addr));
-		break;
-	default:
-		return;
-	}
-
-	bfd_sess_install(session);
-}
-
-static void
-bfd_source_cache_update_sessions(const struct bfd_source_cache *source)
-{
-	struct bfd_session_params *session;
-
-	if (!source->valid)
-		return;
-
-	TAILQ_FOREACH (session, &bsglobal.bsplist, entry) {
-		if (!session->auto_source)
+		if (session->source_cache != source)
 			continue;
-		if (!bfd_source_cache_session_match(source, session))
-			continue;
-
-		bfd_source_cache_update_session(source, session);
+		args = session->args;
+		bfd_sess_source_take(session, &args);
+		bfd_sess_args_set(session, &args, true);
 	}
 }
 
 /**
  * Try to translate next hop information into source address.
  *
- * \returns `true` if source changed otherwise `false`.
+ * \returns `true` if the source changed or was lost, otherwise `false`.
  */
 static bool bfd_source_cache_update(struct bfd_source_cache *source,
 				    const struct zapi_route *route)
@@ -1366,9 +1400,12 @@ static bool bfd_source_cache_update(struct bfd_source_cache *source,
 		}
 	}
 
+	/* no usable address: a resolution that was is lost */
+	if (!source->valid)
+		return false;
 	memset(&source->source, 0, sizeof(source->source));
 	source->valid = false;
-	return false;
+	return true;
 }
 
 int bfd_nht_update(const struct prefix *match, const struct zapi_route *route)

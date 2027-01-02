@@ -12,7 +12,6 @@ Test static route functionality
 import datetime
 import ipaddress
 import math
-import os
 import re
 
 import pytest
@@ -20,6 +19,7 @@ from lib.topogen import TopoRouter, Topogen
 from lib.topolog import logger
 from lib.common_config import retry, step
 from lib.topotest import platform_has_vrf
+from lib import static_model
 
 pytestmark = [pytest.mark.mgmtd, pytest.mark.staticd]
 
@@ -142,7 +142,6 @@ def do_config_inner(
     do_sadr=False,
     via=None,
     vrf=None,
-    use_cli=False,
 ):
     optype = "adding" if add else "removing"
     iptype = "IPv6" if do_ipv6 else "IPv4"
@@ -190,36 +189,21 @@ def do_config_inner(
     logger.debug("{} {} static {} routes{}".format(optype, count, iptype, vrfdbg))
 
     #
-    # Generate config file in a retrievable place
+    # Apply the routes to frr-static
     #
 
-    config_file = os.path.join(
-        r1.logdir, r1.name, "{}-routes-{}.conf".format(iptype.lower(), optype)
-    )
-    with open(config_file, "w") as f:
-        if use_cli:
-            f.write("configure terminal\n")
-        if vrf:
-            f.write("vrf {}\n".format(vrf))
-
-        for net, srcnet in zip(
-            get_ip_networks(super_prefix, count), get_src_networks(src_prefix, count)
-        ):
-            if add:
-                f.write("ip route {}{} {}\n".format(net, srcnet, via))
-            else:
-                f.write("no ip route {}{} {}\n".format(net, srcnet, via))
-
-    #
-    # Load config file.
-    #
-
-    if use_cli:
-        load_command = 'vtysh < "{}"'.format(config_file)
-    else:
-        load_command = 'vtysh -f "{}"'.format(config_file)
+    vrfopt = " vrf {}".format(vrf) if vrf else ""
+    lines = []
+    for net, srcnet in zip(
+        get_ip_networks(super_prefix, count), get_src_networks(src_prefix, count)
+    ):
+        lines.append(
+            "{}ip route {}{} {}{}".format(
+                "" if add else "no ", net, srcnet, via, vrfopt
+            )
+        )
     tstamp = datetime.datetime.now()
-    output = r1.cmd_raises(load_command)
+    static_model.lines_ok(r1, lines)
     delta = (datetime.datetime.now() - tstamp).total_seconds()
 
     #
@@ -244,7 +228,7 @@ def do_config(*args, **kwargs):
     do_config_inner(*args, do_ipv6=True, do_sadr=True, **kwargs)
 
 
-def guts(tgen, vrf, use_cli):
+def guts(tgen, vrf):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
@@ -252,33 +236,25 @@ def guts(tgen, vrf, use_cli):
 
     count = 10
     step(f"add {count} via gateway", reset=True)
-    do_config(r1, count, True, vrf=vrf, use_cli=use_cli)
+    do_config(r1, count, True, vrf=vrf)
     step(f"remove {count} via gateway")
-    do_config(r1, count, False, vrf=vrf, use_cli=use_cli)
+    do_config(r1, count, False, vrf=vrf)
 
     via = f"lo-{vrf}" if vrf else "lo"
     step("add via loopback")
-    do_config(r1, 1, True, via=via, vrf=vrf, use_cli=use_cli)
+    do_config(r1, 1, True, via=via, vrf=vrf)
     step("remove via loopback")
-    do_config(r1, 1, False, via=via, vrf=vrf, use_cli=use_cli)
+    do_config(r1, 1, False, via=via, vrf=vrf)
 
     step("add via blackhole")
-    do_config(r1, 1, True, via="blackhole", vrf=vrf, use_cli=use_cli)
+    do_config(r1, 1, True, via="blackhole", vrf=vrf)
     step("remove via blackhole")
-    do_config(r1, 1, False, via="blackhole", vrf=vrf, use_cli=use_cli)
+    do_config(r1, 1, False, via="blackhole", vrf=vrf)
 
 
-def test_static_cli(tgen):
-    guts(tgen, "", True)
+def test_static(tgen):
+    guts(tgen, "")
 
 
-def test_static_file(tgen):
-    guts(tgen, "", False)
-
-
-def test_static_vrf_cli(tgen):
-    guts(tgen, "red", True)
-
-
-def test_static_vrf_file(tgen):
-    guts(tgen, "red", False)
+def test_static_vrf(tgen):
+    guts(tgen, "red")

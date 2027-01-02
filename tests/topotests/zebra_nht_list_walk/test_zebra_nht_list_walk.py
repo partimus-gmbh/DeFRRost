@@ -37,6 +37,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -144,11 +145,12 @@ def test_covering_route_resolves_all_nexthops():
     r1 = tgen.gears["r1"]
 
     logger.info("Adding 10.9.0.0/16")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         """
         configure terminal
          ip route 10.9.0.0/16 192.168.1.2
-        """
+        """,
     )
 
     expected_route = {

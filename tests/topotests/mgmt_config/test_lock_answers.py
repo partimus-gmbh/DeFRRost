@@ -44,6 +44,7 @@ from lib.mgmt_edit import (
     mgmtd_asan_reports,
     mgmtd_sound,
 )
+from lib.static_sids import sid_lines, sid_text
 from lib.topogen import Topogen
 from lib.topolog import logger
 
@@ -53,7 +54,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 HOLD_VALIDATE = "mgmt backend test hold-validate"
 RELEASE_VALIDATE = "mgmt backend test release-validate"
-BASE = "10.60.0.0/24"
+BASE = "fcbb:bbbb:1:fe60::/64"
 ROUTING = "/frr-routing:routing"
 INIT = "held by mgmtd for the initial configuration of a backend"
 INIT_COMMIT = (
@@ -211,8 +212,8 @@ def tgen(request):
     r1 = tgen.gears["r1"]
     r1.load_frr_config(os.path.join(CWD, "r1/frr.conf"), daemons=["zebra", "staticd"])
     tgen.start_router()
-    r1.vtysh_cmd("configure terminal\nip route %s blackhole" % BASE)
-    wait(lambda: None if BASE in running(r1) else "no %s" % BASE, "the base route")
+    r1.vtysh_cmd("configure terminal\n" + sid_text(BASE))
+    wait(lambda: None if BASE in running(r1) else "no %s" % BASE, "the base SID")
     yield tgen
     tgen.stop_topology()
 
@@ -229,17 +230,17 @@ def running(router):
 
 
 def proposal(router, prefix):
-    """A file with the routing tree of running with the base route renamed
-    to prefix alone: a merge of it at the root adds that route, which
+    """A file with the routing tree of running with the base SID renamed
+    to prefix alone: a merge of it at the root adds that SID, which
     concerns staticd only."""
     tree = datastore(router, "running", ROUTING)
     proto = tree["frr-routing:routing"]["control-plane-protocols"][
         "control-plane-protocol"
     ][0]
-    routes = proto["frr-staticd:staticd"]["route-list"]
-    route = copy.deepcopy([r for r in routes if r["prefix"] == BASE][0])
-    route["prefix"] = prefix
-    proto["frr-staticd:staticd"]["route-list"] = [route]
+    sids = proto["frr-staticd:staticd"]["segment-routing"]["srv6"]["static-sids"]
+    entry = copy.deepcopy([e for e in sids["sid"] if e["sid"] == BASE][0])
+    entry["sid"] = prefix
+    sids["sid"] = [entry]
     path = os.path.join(router.gearlogdir, "lock-%s.json" % prefix.split("/")[0])
     with open(path, "w", encoding="utf-8") as out:
         json.dump(tree, out)
@@ -281,9 +282,8 @@ class HeldCommit:
                 "vtysh",
                 "-c",
                 "configure terminal",
-                "-c",
-                "ip route %s blackhole" % prefix,
-            ],
+            ]
+            + [word for line in sid_lines(prefix) for word in ("-c", line)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -381,7 +381,7 @@ def test_answers_during_another_sessions_commit(tgen):
     part, commit nothing and make no edit: the refusals name the commit's
     transaction, or the vty session that holds the legacy parts."""
     r1 = tgen.gears["r1"]
-    commit = HeldCommit(r1, "10.61.0.0/24")
+    commit = HeldCommit(r1, "fcbb:bbbb:1:fe61::/64")
     b = Client(r1)
     try:
         vty = lock_holder(r1, "candidate")
@@ -402,7 +402,7 @@ def test_answers_during_another_sessions_commit(tgen):
             "commit validate legacy 0",
             "source/target datastore is locked by another transaction txn-id: %d" % t,
         )
-        data = proposal(r1, "10.62.0.0/24")
+        data = proposal(r1, "fcbb:bbbb:1:fe62::/64")
         b.refused(
             "edit merge / %s running" % data,
             "datastores are locked by another transaction txn-id: %d" % t,
@@ -426,7 +426,7 @@ def test_answers_during_the_sessions_own_commit(tgen):
     lock nothing more and commit nothing else: the refusals name its own
     transaction."""
     r1 = tgen.gears["r1"]
-    prefix = "10.63.0.0/24"
+    prefix = "fcbb:bbbb:1:fe63::/64"
     data = proposal(r1, prefix)
     a = Client(r1)
     try:
@@ -488,7 +488,7 @@ def test_first_configurations_exclude_commits(tgen):
     r1 = tgen.gears["r1"]
     restart_held(r1, ["zebra", "staticd"])
     a = Client(r1)
-    data = proposal(r1, "10.64.0.0/24")
+    data = proposal(r1, "fcbb:bbbb:1:fe64::/64")
     try:
         for done in (None, "zebra"):
             if done:
@@ -530,7 +530,7 @@ def test_commit_holds_back_a_first_configuration(tgen):
     """While a commit for staticd runs, zebra's first configuration waits,
     it comes when the commit ends."""
     r1 = tgen.gears["r1"]
-    commit = HeldCommit(r1, "10.65.0.0/24")
+    commit = HeldCommit(r1, "fcbb:bbbb:1:fe65::/64")
     try:
         r1.net.killRouterDaemons(["zebra"])
         error = r1.net.startRouterDaemons(["zebra"], replay_config=False)
@@ -574,7 +574,7 @@ def test_session_end_frees_its_locks(tgen):
         "the parts after the session went",
     )
 
-    prefix = "10.66.0.0/24"
+    prefix = "fcbb:bbbb:1:fe66::/64"
     data = proposal(r1, prefix)
     a, b = Client(r1), Client(r1)
     try:
@@ -608,7 +608,7 @@ def test_mgmtd_ends_with_locks_held(tgen):
     r1 = tgen.gears["r1"]
     a, b = Client(r1), Client(r1)
     a.ok("lock running md")
-    data = proposal(r1, "10.67.0.0/24")
+    data = proposal(r1, "fcbb:bbbb:1:fe67::/64")
     b.ok("lock candidate legacy")
     b.ok("lock running legacy")
     b.ok("edit merge / %s candidate" % data)

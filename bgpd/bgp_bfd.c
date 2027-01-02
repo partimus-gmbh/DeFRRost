@@ -108,78 +108,92 @@ void bgp_bfd_strict_hold_release(struct peer *peer)
 		BGP_EVENT_ADD(connection, TCP_connection_open);
 }
 
-static void bfd_session_status_update(struct bfd_session_params *bsp,
-				      const struct bfd_session_status *bss,
-				      void *arg)
+enum bgp_bfd_action bgp_bfd_decide(const struct bgp_bfd_report *report)
 {
-	struct peer *peer = arg;
-
-	if (BGP_DEBUG(bfd, BFD_LIB))
-		zlog_debug("%s: neighbor %s vrf %s(%u) bfd state %s -> %s",
-			   __func__, peer->conf_if ? peer->conf_if : peer->host,
-			   bfd_sess_vrf(bsp), bfd_sess_vrf_id(bsp),
-			   bfd_get_status_str(bss->previous_state),
-			   bfd_get_status_str(bss->state));
+	bool from_up = report->previous == BSS_UP;
 
 	/*
-	 * Handle Admin Down from peer separately.
-	 * When BFD receives Admin Down from peer, we should NOT tear down
-	 * the BGP session. The peer is administratively shutting down BFD,
-	 * but the BGP session should remain up.
+	 * Admin Down from the peer: it shuts BFD down administratively, the BGP
+	 * session stays.
 	 */
-	if (bss->state == BSS_ADMIN_DOWN && bss->previous_state == BSS_UP) {
-		if (BGP_DEBUG(bfd, BFD_LIB))
-			zlog_debug("%s: BFD received Admin Down from peer %s - BGP session maintained",
-				   __func__, peer->host);
-		/* Don't tear down BGP session, just log the event */
-		return;
-	}
+	if (report->state == BSS_ADMIN_DOWN)
+		return BGP_BFD_KEEP;
 
-	if (bss->state == BSS_DOWN && bss->previous_state == BSS_UP) {
-		if (CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_MODE)
-		    && bfd_sess_cbit(bsp) && !bss->remote_cbit) {
-			if (BGP_DEBUG(bfd, BFD_LIB))
-				zlog_debug(
-					"%s BFD DOWN message ignored in the process of graceful restart when C bit is cleared",
-					peer->host);
-			return;
-		}
-
-		/* Once the BFD session is UP, and later BGP session is UP,
-		 * BFD notices that peer->su_local changed, and BFD session goes down.
-		 * We should trigger BGP session reset if BFD session is UP
-		 * only when BGP session is UP already.
-		 * Otherwise, we end up resetting BGP session when BFD session is UP,
-		 * when the source address is changed, e.g. 0.0.0.0 -> 10.0.0.1.
+	if (report->state == BSS_DOWN && from_up) {
+		/*
+		 * Graceful restart: the peer's BFD is not independent of its
+		 * control plane (C bit clear) and goes Down while that restarts.
 		 */
-		if (peer_established(peer->connection) && bss->last_event > peer->uptime) {
-			if (!peer_cfg_holdtime(peer)) {
-				event_add_timer(bm->master, bgp_bfd_strict_holdtime_expire, peer,
-						peer->bfd_config->hold_time,
-						&peer->bfd_config->t_hold_timer);
-			} else {
-				peer_set_last_reset(peer, PEER_DOWN_BFD_DOWN);
-				/* rfc9384 */
-				if (BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status))
-					bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE,
-							BGP_NOTIFY_CEASE_BFD_DOWN);
+		if (report->nsf && report->cbit && !report->remote_cbit)
+			return BGP_BFD_KEEP;
 
-				BGP_EVENT_ADD(peer->connection, BGP_Stop);
-			}
-		}
+		/*
+		 * Only a Down of a BGP session that is up and came up before it:
+		 * BFD that went Up before BGP and then followed the session's
+		 * local address (0.0.0.0 -> 10.0.0.1) must not reset BGP.
+		 */
+		if (!report->established || !report->after_uptime)
+			return BGP_BFD_KEEP;
+
+		return report->holdtime_zero ? BGP_BFD_HOLD : BGP_BFD_RESET;
 	}
 
-	if (bss->state == BSS_UP && bss->previous_state != BSS_UP &&
-	    !peer_established(peer->connection)) {
-		if (!BGP_PEER_START_SUPPRESSED(peer)) {
-			bgp_fsm_nht_update(peer->connection, peer, true);
+	if (report->state == BSS_UP && !from_up && !report->established &&
+	    !report->start_suppressed)
+		return report->strict_held ? BGP_BFD_RELEASE : BGP_BFD_START;
 
-			/* Held connections sit in Active, BGP_Start is ignored there. */
-			if (CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD))
-				bgp_bfd_strict_hold_release(peer);
-			else
-				BGP_EVENT_ADD(peer->connection, BGP_Start);
-		}
+	return BGP_BFD_KEEP;
+}
+
+static void bfd_session_status_update(struct bfd_session_params *bsp,
+				      const struct bfd_session_status *bss, void *arg)
+{
+	struct peer *peer = arg;
+	struct bgp_bfd_report report = {
+		.state = bss->state,
+		.previous = bss->previous_state,
+		.nsf = CHECK_FLAG(peer->sflags, PEER_STATUS_NSF_MODE),
+		.cbit = bfd_sess_cbit(bsp),
+		.remote_cbit = bss->remote_cbit,
+		.established = peer_established(peer->connection),
+		.after_uptime = bss->last_event > peer->uptime,
+		.holdtime_zero = !peer_cfg_holdtime(peer),
+		.start_suppressed = BGP_PEER_START_SUPPRESSED(peer),
+		.strict_held = CHECK_FLAG(peer->sflags, PEER_STATUS_BFD_STRICT_HOLD),
+	};
+	enum bgp_bfd_action action = bgp_bfd_decide(&report);
+
+
+	if (BGP_DEBUG(bfd, BFD_LIB))
+		zlog_debug("%s: neighbor %s vrf %s(%u) bfd state %s -> %s", __func__,
+			   peer->conf_if ? peer->conf_if : peer->host, bfd_sess_vrf(bsp),
+			   bfd_sess_vrf_id(bsp), bfd_get_status_str(bss->previous_state),
+			   bfd_get_status_str(bss->state));
+
+	switch (action) {
+	case BGP_BFD_KEEP:
+		break;
+	case BGP_BFD_HOLD:
+		event_add_timer(bm->master, bgp_bfd_strict_holdtime_expire, peer,
+				peer->bfd_config->hold_time, &peer->bfd_config->t_hold_timer);
+		break;
+	case BGP_BFD_RESET:
+		peer_set_last_reset(peer, PEER_DOWN_BFD_DOWN);
+		/* rfc9384 */
+		if (BGP_IS_VALID_STATE_FOR_NOTIF(peer->connection->status))
+			bgp_notify_send(peer->connection, BGP_NOTIFY_CEASE,
+					BGP_NOTIFY_CEASE_BFD_DOWN);
+		BGP_EVENT_ADD(peer->connection, BGP_Stop);
+		break;
+	case BGP_BFD_START:
+		bgp_fsm_nht_update(peer->connection, peer, true);
+		BGP_EVENT_ADD(peer->connection, BGP_Start);
+		break;
+	case BGP_BFD_RELEASE:
+		bgp_fsm_nht_update(peer->connection, peer, true);
+		/* Held connections sit in Active, BGP_Start is ignored there. */
+		bgp_bfd_strict_hold_release(peer);
+		break;
 	}
 }
 

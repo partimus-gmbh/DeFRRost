@@ -21,6 +21,12 @@ staticd_libstatic_a_SOURCES = \
 	staticd/static_nb.c \
 	staticd/static_nb_config.c \
 	staticd/static_srv6.c \
+	staticd/static_model.c \
+	staticd/static_model_plan.c \
+	staticd/static_model_rules.c \
+	staticd/static_publish.c \
+	staticd/static_publisher.c \
+	staticd/static_publisher_conf.c \
 	# end
 
 noinst_HEADERS += \
@@ -33,6 +39,11 @@ noinst_HEADERS += \
 	staticd/static_vrf.h \
 	staticd/static_nb.h \
 	staticd/static_srv6.h \
+	staticd/static_model.h \
+	staticd/static_model_plan.h \
+	staticd/static_model_rules.h \
+	staticd/static_publish.h \
+	staticd/static_publisher.h \
 	# end
 
 clippy_scan += \
@@ -45,5 +56,6 @@ staticd_staticd_LDADD = staticd/libstatic.a lib/libfrr.la $(LIBCAP) $(LIBYANG_LI
 nodist_staticd_staticd_SOURCES = \
 	yang/frr-bfd.yang.c \
 	yang/frr-services.yang.c \
+	yang/frr-static.yang.c \
 	yang/frr-staticd.yang.c \
 	# end

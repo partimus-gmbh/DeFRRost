@@ -22,6 +22,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
+from lib import static_model
 from lib import topotest
 from lib.common_config import step
 from lib.topogen import Topogen, get_topogen
@@ -258,11 +259,12 @@ def test_frr_owned_nhg_replace_is_reverted():
     replacement_ip = "192.168.1.31"
 
     step("Create FRR-owned static route")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         f"""
         configure terminal
          ip route {prefix} {original_ip}
-        """
+        """,
     )
 
     def _get_frr_owned_nhg():
@@ -318,7 +320,9 @@ def test_frr_owned_nhg_replace_is_reverted():
             )
             return False
 
-        group_json = r1.vtysh_cmd(f"show nexthop-group rib {group_id} json", isjson=True)
+        group_json = r1.vtysh_cmd(
+            f"show nexthop-group rib {group_id} json", isjson=True
+        )
         group = group_json.get(str(group_id))
         if not group or group.get("depends") != [singleton_id]:
             logger.info(
@@ -338,11 +342,12 @@ def test_frr_owned_nhg_replace_is_reverted():
     assert success, "FRR-owned NHG replace was not reverted by zebra"
 
     step("Remove FRR-owned static route")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         f"""
         configure terminal
          no ip route {prefix} {original_ip}
-        """
+        """,
     )
 
 
@@ -357,11 +362,12 @@ def test_frr_owned_nhg_delete_is_recreated():
     gateway = "192.168.1.32"
 
     step("Create FRR-owned static route for delete test")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         f"""
         configure terminal
          ip route {prefix} {gateway}
-        """
+        """,
     )
 
     def _get_frr_owned_nhg():
@@ -417,11 +423,12 @@ def test_frr_owned_nhg_delete_is_recreated():
     assert success, "FRR-owned NHG delete was not recreated by zebra"
 
     step("Remove FRR-owned static route")
-    r1.vtysh_cmd(
+    static_model.vtysh_cmd(
+        r1,
         f"""
         configure terminal
          no ip route {prefix} {gateway}
-        """
+        """,
     )
 
 

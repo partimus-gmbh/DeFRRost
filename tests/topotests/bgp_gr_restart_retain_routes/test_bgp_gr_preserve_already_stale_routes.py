@@ -26,7 +26,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import static_model, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.common_config import step, kill_router_daemons, start_router_daemons
 from lib.topolog import logger
@@ -69,18 +69,17 @@ def teardown_module(mod):
 
 
 def _add_static_routes(router, count, base="10.0"):
-    """Add 'count' /32 static routes via vtysh on 'router'.
+    """Add 'count' /32 static routes on 'router', in one commit.
 
     Routes are 10.0.0.0/32, 10.0.0.1/32, ..., 10.0.0.255/32,
     10.0.1.0/32, 10.0.1.1/32, ... etc.
     """
-    cfg = "configure terminal\n"
+    lines = []
     for i in range(count):
         third = i // 256
         fourth = i % 256
-        cfg += f"ip route {base}.{third}.{fourth}/32 Null0\n"
-    cfg += "end\n"
-    router.vtysh_cmd(cfg)
+        lines.append(f"ip route {base}.{third}.{fourth}/32 Null0")
+    static_model.lines_ok(router, lines)
 
 
 def _verify_single_peer_established(r6, peer_ip):

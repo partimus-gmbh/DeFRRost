@@ -55,7 +55,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import static_model, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.common_config import shutdown_bringup_interface_in_kernel, step
@@ -167,11 +167,11 @@ def test_nhg_delete_race_with_kernel_cleanup():
     err_before = _count_zebra_log(tgen, "Failed to uninstall Nexthop ID")
 
     step("Remove all static routes (NHG refcnt -> 0, KEEP_AROUND timer starts)")
-    cfg_lines = ["conf"]
+    cfg_lines = []
     for i in range(10):
         cfg_lines.append("no ip route 10.0.{}.0/24 192.168.1.2".format(i))
         cfg_lines.append("no ip route 10.0.{}.0/24 192.168.2.2".format(i))
-    r1.vtysh_cmd("\n".join(cfg_lines))
+    static_model.lines_ok(r1, cfg_lines)
 
     step("Bring interfaces down at ~1s (kernel GCs NHG, races with timer expiry)")
 
