@@ -98,6 +98,7 @@ frr_northbound*
 /bgpd/test_rmap_set_words
 /bgpd/test_unencodable_withdraw
 /bgpd/test_bgp_nhc_nexthop
+/bgpd/test_bgp_nhg_wait
 /bgpd/test_bgp_evpn_imet_receive
 /bgpd/test_bgp_evpn_bd_import
 /bgpd/test_bgp_evpn_import_order

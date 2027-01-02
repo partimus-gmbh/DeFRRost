@@ -4203,14 +4203,14 @@ static void check_segment_peers(const char *name, const char *want)
 	check(name, got, want);
 }
 
-/* The segments are configured: that of ep_segment() at its port, another one at bond-new */
-static void segments_configured(void)
+/* These entries of the list of segments are the configuration */
+static void segments_commit(const char *entries)
 {
-	static const char json[] =
-		"{\"frr-services:services\":{\"ethernet-segment\":["
-		"{\"name\":\"s1\",\"esi\":\"00:01:02:03:04:05:06:07:08:09\",\"interface\":\"host-port\"},"
-		"{\"name\":\"s2\",\"esi\":\"00:09:08:07:06:05:04:03:02:01\",\"interface\":\"bond-new\"}]}}";
 	struct lyd_node *tree = NULL;
+	char json[512];
+
+	snprintfrr(json, sizeof(json), "{\"frr-services:services\":{\"ethernet-segment\":[%s]}}",
+		   entries);
 
 	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_ONLY | LYD_PARSE_STRICT, 0,
 			       &tree) ||
@@ -4220,6 +4220,14 @@ static void segments_configured(void)
 	}
 	zebra_evpn_es_conf_commit(tree);
 	lyd_free_all(tree);
+}
+
+/* The segments are configured: that of ep_segment() at its port, another one at bond-new */
+static void segments_configured(void)
+{
+	segments_commit(
+		"{\"name\":\"s1\",\"esi\":\"00:01:02:03:04:05:06:07:08:09\",\"interface\":\"host-port\"},"
+		"{\"name\":\"s2\",\"esi\":\"00:09:08:07:06:05:04:03:02:01\",\"interface\":\"bond-new\"}");
 }
 
 /* The segment's bond is down and gets another name, also one that has a segment of its own */
@@ -4256,6 +4264,76 @@ static void segment_rename_rows(void)
 		   rename_to_segment ? "open, 0 peers | closed, 0 peers" : "open, 0 peers");
 	snprintfrr(port_told, sizeof(port_told), "%d", port_told_of);
 	check_port("renamed bond: the device was told by its number", "740");
+}
+
+#define SHOWN_ESI "00:01:02:03:04:05:06:07:08:09"
+
+/* What a show of the segments says, with one space for several and one line for all */
+static const char *segments_shown(esi_t *esi, bool json)
+{
+	struct vty *vty = vty_new();
+	static char got[1024];
+	size_t n = 0;
+	char *shown;
+
+	vty->type = VTY_TERM;
+	vty->node = ENABLE_NODE;
+	if (esi)
+		zebra_evpn_es_show_esi(vty, json, esi);
+	else
+		zebra_evpn_es_show(vty, json);
+	shown = buffer_getstr(vty->obuf);
+	for (const char *c = shown; *c && n + 1 < sizeof(got); c++) {
+		if (!isspace((unsigned char)*c))
+			got[n++] = *c;
+		else if (n && got[n - 1] != ' ')
+			got[n++] = ' ';
+	}
+	got[n] = '\0';
+	XFREE(MTYPE_TMP, shown);
+	vty_close(vty);
+	return got;
+}
+
+/* The row of the segment in the list of all, behind its ESI */
+static const char *segment_row(void)
+{
+	const char *row = strstr(segments_shown(NULL, false), SHOWN_ESI " ");
+
+	return row ? row + strlen(SHOWN_ESI " ") : "none";
+}
+
+/* An entry whose segment is not attached, alone and with a peer that has the segment */
+static void segment_shown_rows(void)
+{
+	struct ipaddr peer = { .ipa_type = IPADDR_V4 };
+	esi_t esi;
+
+	str_to_esi(SHOWN_ESI, &esi);
+	inet_pton(AF_INET, "192.0.2.99", &peer.ipaddr_v4);
+	vxlan_new("vx101", 101, 11, false);
+	declare(BD("bd1", "101"));
+	kernel_reads_end();
+
+	check("segment shown: nobody has it", segments_shown(&esi, false),
+	      "ESI " SHOWN_ESI " does not exist ");
+	segments_commit("{\"name\":\"s1\",\"esi\":\"" SHOWN_ESI "\"}");
+	check("segment shown: an entry without an interface", segments_shown(&esi, false),
+	      "ESI: " SHOWN_ESI " Name: s1 Attachment: no-attachment ");
+	check("segment shown: the same as JSON", segments_shown(&esi, true),
+	      "{ \"esi\":\"" SHOWN_ESI "\", \"name\":\"s1\", "
+	      "\"attachmentState\":\"no-attachment\" } ");
+	check("segment shown: its row", segment_row(), "- - no-attachment s1 ");
+
+	zebra_evpn_remote_es_add(&esi, &peer, ZAPI_ES_VTEP_FLAG_NEXT_HOP, 0, 0, 1);
+	check("segment shown: its row, a peer has the segment", segment_row(),
+	      "R - no-attachment s1 192.0.2.99 ");
+	segments_commit("{\"name\":\"s1\",\"esi\":\"" SHOWN_ESI "\",\"interface\":\"bond-none\"}");
+	check("segment shown: its row, a peer has it and its interface is missing", segment_row(),
+	      "R bond-none interface-missing s1 192.0.2.99 ");
+	segments_commit("");
+	check("segment shown: the row of a peer's segment without an entry", segment_row(),
+	      "R - - - 192.0.2.99 ");
 }
 
 /* EVPN moved, the VRF it was in is still there, and so is bgpd's instance in it. */
@@ -4632,6 +4710,7 @@ int main(int argc, char **argv)
 	in_child("renamed bond: ran to the end", segment_rename_rows);
 	rename_to_segment = true;
 	in_child("renamed bond: ran to the end", segment_rename_rows);
+	in_child("segment shown: ran to the end", segment_shown_rows);
 	in_child("other VRF: ran to the end", intake_moved_rows);
 	in_child("session: ran to the end", ep_session_rows);
 	in_child("many: ran to the end", ep_many_rows);

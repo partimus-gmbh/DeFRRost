@@ -93,9 +93,9 @@ void bgp_addpath_init_bgp_data(struct bgp_addpath_bgp_data *d)
  * peer count for an (afi, safi, type) combination transitions from zero to
  * non-zero, and destroyed by the matching bgp_addpath_flush_type() when the
  * count drops back to zero.  Some configurations keep that count >= 1 even
- * after every peer has been deleted (e.g. an L3VNI VRF advertising
+ * after every peer has been deleted (e.g. a VRF advertising
  * "ipv4/ipv6 unicast gateway-ip" keeps the BGP_ADDPATH_ALL count at 1 via
- * advertise_type5_routes_multipath()), so bgp_addpath_flush_type() never
+ * bgp_evpn_type5_gateway_set()), so bgp_addpath_flush_type() never
  * fires.  Call this from bgp_free() to release those leftover allocators.
  *
  * It is safe to skip the per-path id drain here because every bgp_path_info
@@ -349,8 +349,13 @@ void bgp_addpath_type_changed(struct bgp *bgp)
 		}
 	}
 
+	/*
+	 * The type 5 routes of a tenant that exports each path are told apart by
+	 * the IDs of the paths. The setting alone counts, so the IDs are there when
+	 * the L3VNI comes, whose add asks for all routes, and stay when it goes.
+	 */
 	FOREACH_AFI_SAFI (afi, safi) {
-		if (advertise_type5_routes_multipath(bgp, afi, safi) && safi == SAFI_UNICAST) {
+		if (bgp_evpn_type5_gateway_set(bgp, afi, safi)) {
 			peer_count[afi][safi][BGP_ADDPATH_ALL] += 1;
 			bgp->tx_addpath.total_peercount[afi][safi] += 1;
 		}

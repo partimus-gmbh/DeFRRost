@@ -65,6 +65,8 @@ EVENTS = [
     "no default-originate",
     "a prefix of zebra",
     "no prefix of zebra",
+    "another export route target",
+    "another primary IP",
     "the role moves",
     "the role is back",
 ]
@@ -77,6 +79,21 @@ for mode in MODES:
         for what in AT_ONCE
     ]
     CHECKS += ["%s: %s" % (mode, what) for what in IN_A_HOLD]
+CHECKS += [
+    "routes without a path: %s%s" % (setting, when)
+    for setting in (
+        "another export route target",
+        "another primary IP",
+        "another primary MAC",
+        "another router MAC",
+        "no primary IP and MAC",
+        "the primary IP and MAC again",
+    )
+    for when in ("", ", in a hold")
+] + [
+    "a prefix of two bridge domains: the audit counts its route once",
+    "a prefix of two bridge domains: the last one takes the route along",
+]
 CHECKS += ["%s: %s" % (mode, what) for mode in MODES for what in RELEASE]
 CHECKS += [
     "gateway IP, deferred: a path has its route at once, and none once it goes",
@@ -132,6 +149,9 @@ CHECKS += [
     )
 ]
 CHECKS += [
+    "gateway IP: the mode before the L3VNI, each path has its number",
+    "gateway IP: the mode behind the L3VNI, each path has its number",
+    "default-originate and a default route of a neighbor in both modes",
     "gateway IP: a reaped route that is still held is not taken back",
     "gateway IP: a walk writes a route again that has another label",
     "gateway IP, deferred: the metric of a next hop makes no route again",

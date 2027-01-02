@@ -173,6 +173,8 @@ DECLARE_RBTREE_UNIQ(bgp_nexthop_cache, struct bgp_nexthop_cache, entry,
 struct tip_addr {
 	struct ipaddr addr;
 	int refcnt;
+	/* an EVPN route of a neighbor had it as next hop and was dropped (bgp_nexthop_self()) */
+	bool dropped;
 };
 
 /* Forward declaration(s). */

@@ -2385,7 +2385,7 @@ static void segment_number_cases(void)
 	      copy_in(red, &host) && !copy_uses_group(&host) && copy_in(red, &second) &&
 		      !copy_uses_group(&second) && !paths_of_vtep(false) && !told_groups);
 
-	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1999 });
+	bgp_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1999 });
 	drain_all();
 	check("zebra names the numbers: each host goes by the group of its segment",
 	      uses_active_group(&host) && uses_active_group(&second));

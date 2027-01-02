@@ -2875,17 +2875,23 @@ static struct mevpn_bd *mevpn_tenant_next(const struct mevpn_ipvrf *ip, struct m
 	return bd && !strcmp(bd->tenant, ip->tenant) ? bd : NULL;
 }
 
+/* The first bridge domain of the tenant of ip that has the subnet p, or NULL. */
+static struct mevpn_bd *mevpn_tenant_with_subnet(const struct mevpn_ipvrf *ip,
+						 const struct prefix *p)
+{
+	struct mevpn_bd *bd;
+
+	for (bd = mevpn_tenant_first(ip); bd; bd = mevpn_tenant_next(ip, bd))
+		if (mevpn_subnet_idx(bd, p) >= 0)
+			return bd;
+	return NULL;
+}
+
 bool bgp_model_evpn_ipvrf_has_subnet(const struct bgp *bgp_vrf, const struct prefix *p)
 {
 	const struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
-	struct mevpn_bd *bd;
 
-	if (!ip)
-		return false;
-	for (bd = mevpn_tenant_first(ip); bd; bd = mevpn_tenant_next(ip, bd))
-		if (mevpn_subnet_idx(bd, p) >= 0)
-			return true;
-	return false;
+	return ip && mevpn_tenant_with_subnet(ip, p);
 }
 
 void bgp_model_evpn_ipvrf_subnets(struct bgp *bgp_vrf,
@@ -2901,7 +2907,8 @@ void bgp_model_evpn_ipvrf_subnets(struct bgp *bgp_vrf,
 		return;
 	for (bd = mevpn_tenant_first(ip); bd; bd = mevpn_tenant_next(ip, bd))
 		darr_foreach_p (bd->subnets, subnet)
-			func(bgp_vrf, &subnet->p, arg);
+			if (mevpn_tenant_with_subnet(ip, &subnet->p) == bd)
+				func(bgp_vrf, &subnet->p, arg);
 }
 
 void bgp_model_evpn_zebra_connected(void)

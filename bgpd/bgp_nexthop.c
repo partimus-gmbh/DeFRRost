@@ -30,6 +30,7 @@
 #include "bgpd/bgp_damp.h"
 #include "bgpd/bgp_fsm.h"
 #include "bgpd/bgp_vty.h"
+#include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_bfd.h"
@@ -134,6 +135,7 @@ static void *bgp_tip_hash_alloc(void *p)
 
 	addr = XMALLOC(MTYPE_TIP_ADDR, sizeof(struct tip_addr));
 	addr->refcnt = 0;
+	addr->dropped = false;
 	addr->addr = *val;
 
 	return addr;
@@ -172,6 +174,7 @@ void bgp_tip_hash_init(struct bgp *bgp)
 
 void bgp_tip_hash_destroy(struct bgp *bgp)
 {
+	event_cancel(&bgp->t_tip_gone);
 	hash_clean_and_free(&bgp->tip_hash, bgp_tip_hash_free);
 }
 
@@ -201,6 +204,11 @@ bool bgp_tip_add(struct bgp *bgp, struct ipaddr *tip)
 	return tip_added;
 }
 
+/*
+ * One use of the tunnel address ends. With the last one it is another node's:
+ * the routes that were dropped for it are wanted again, behind what the caller
+ * is in the middle of.
+ */
 void bgp_tip_del(struct bgp *bgp, struct ipaddr *tip)
 {
 	struct tip_addr tmp;
@@ -216,6 +224,9 @@ void bgp_tip_del(struct bgp *bgp, struct ipaddr *tip)
 	addr->refcnt--;
 
 	if (addr->refcnt == 0) {
+		if (addr->dropped && !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
+			event_add_event(bm->master, bgp_evpn_own_address_gone, bgp, 0,
+					&bgp->t_tip_gone);
 		hash_release(bgp->tip_hash, addr);
 		XFREE(MTYPE_TIP_ADDR, addr);
 	}
@@ -705,8 +716,10 @@ bool bgp_nexthop_self(struct bgp *bgp, afi_t afi, uint8_t type,
 		}
 
 		tip = hash_lookup(bgp->tip_hash, &tmp_tip);
-		if (tip)
+		if (tip) {
+			tip->dropped = tip->dropped || afi == AFI_L2VPN;
 			return true;
+		}
 	}
 
 	return false;

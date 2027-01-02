@@ -303,17 +303,48 @@ def test_every_invalid_segment_is_refused_and_counted(tmp_path, monkeypatch, cap
     assert err[-1] == "%s: segments skipped: 3" % path
 
 
-def test_a_valid_segment_with_the_esi_of_a_skipped_one_is_kept(
-    tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("ports", [("bönd1", "bond1"), ("bond1", "bönd1")])
+@pytest.mark.parametrize("options", [[], [OPTION]])
+def test_an_esi_at_two_interfaces_is_refused_also_if_one_would_be_skipped(
+    ports, options, tmp_path, monkeypatch, capsys
 ):
     path = tmp_path / "frr.conf"
-    path.write_text(block("bönd1", *PAIR) + block("bond1", *PAIR), encoding="utf-8")
-    status, out, err = run_file(monkeypatch, capsys, path, OPTION)
-    assert status == 0
-    assert conffile.split_section(out)[1][es.TOP][es.LIST] == [
-        {"name": "bond1", "esi": ESI, "interface": "bond1"}
-    ]
-    assert err[-1] == "%s: segments skipped: 1" % path
+    path.write_text("".join(block(name, *PAIR) for name in ports), encoding="utf-8")
+    status, out, err = run_file(monkeypatch, capsys, path, *options)
+    assert (status, out) == (1, "")
+    for at, name, other in ((2, ports[0], 7), (7, ports[1], 2)):
+        (two,) = [n for n in ports if n != name]
+        reason = es.TWO_PORTS % ("interface " + two, ESI, other)
+        assert "%s:%d: evpn mh es-id 1: %s" % (path, at, reason) in err
+    # and without the option that an entry cannot hold the one
+    assert len([line for line in err if es.WHY_ASCII in line]) == (not options)
+
+
+@pytest.mark.parametrize("options", [[], [OPTION]])
+def test_an_entry_with_the_esi_of_a_segment_that_would_be_skipped_is_refused(
+    options, tmp_path, monkeypatch, capsys
+):
+    held = {"name": "x", "esi": ESI, "interface": "bond1"}
+    path = tmp_path / "frr.conf"
+    path.write_text(with_entries(block("bönd1", *PAIR), held), encoding="utf-8")
+    status, out, err = run_file(monkeypatch, capsys, path, *options)
+    assert (status, out) == (1, "")
+    reason = es.IN_SECTION % ("x", "ESI", "interface")
+    assert "%s:2: evpn mh es-id 1: %s" % (path, reason) in err
+
+
+BGP_REFUSED = "router bgp 65001\n no such command\nexit\n!\n"
+
+
+@pytest.mark.parametrize("name, lines, at, why", INVALID)
+def test_a_refusal_of_bgp_hides_none_of_a_segment(name, lines, at, why):
+    alone = refused(BGP_REFUSED)
+    assert alone
+    both = refused(BGP_REFUSED + block(name, *lines))
+    assert both[: len(alone)] == alone
+    ((lineno, reason),) = both[len(alone) :]
+    assert lineno == at + BGP_REFUSED.count("\n")
+    assert why in reason
 
 
 @pytest.mark.parametrize("options", [[], [OPTION]])

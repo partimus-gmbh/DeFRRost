@@ -3429,9 +3429,25 @@ static void zebra_evpn_es_conf_json(json_object *json, const struct zebra_es_con
 }
 
 /*
- * The entries of the configuration that no segment stands for: not attached,
- * and no peer has them. With json each is an object of the array json.
+ * An entry of the configuration that no segment stands for: not attached, and no
+ * peer has it. Into the object json, or as text with all there is to say of it.
  */
+static void zebra_evpn_es_show_conf(struct vty *vty, json_object *json,
+				    const struct zebra_es_conf *entry)
+{
+	char esi_buf[ESI_STR_LEN];
+
+	esi_to_str(&entry->esi, esi_buf, sizeof(esi_buf));
+	if (json) {
+		json_object_string_add(json, "esi", esi_buf);
+		zebra_evpn_es_conf_json(json, entry);
+	} else {
+		vty_out(vty, "ESI: %s\n Name: %s\n Attachment: %s\n\n", esi_buf, entry->name,
+			zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)));
+	}
+}
+
+/* All of these entries. With json each is an object of the array json. */
 static void zebra_evpn_es_show_unattached(struct vty *vty, json_object *json, bool detail)
 {
 	const struct zebra_es_conf *entries;
@@ -3440,24 +3456,22 @@ static void zebra_evpn_es_show_unattached(struct vty *vty, json_object *json, bo
 
 	for (size_t i = 0; i < n; i++) {
 		const struct zebra_es_conf *entry = &entries[i];
-		const char *state = zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry));
-		json_object *row;
+		json_object *row = NULL;
 
 		if (zebra_evpn_es_find(&entry->esi))
 			continue;
-		esi_to_str(&entry->esi, esi_buf, sizeof(esi_buf));
 		if (json) {
 			row = json_object_new_object();
-			json_object_string_add(row, "esi", esi_buf);
-			zebra_evpn_es_conf_json(row, entry);
 			json_object_array_add(json, row);
-		} else if (detail) {
-			vty_out(vty, "ESI: %s\n Name: %s\n Attachment: %s\n\n", esi_buf,
-				entry->name, state);
-		} else {
-			vty_out(vty, "%-30s %-4s %-21s %-17s %s\n", esi_buf, "-",
-				entry->ifname[0] ? entry->ifname : "-", state, entry->name);
 		}
+		if (json || detail) {
+			zebra_evpn_es_show_conf(vty, row, entry);
+			continue;
+		}
+		vty_out(vty, "%-30s %-4s %-21s %-17s %s\n",
+			esi_to_str(&entry->esi, esi_buf, sizeof(esi_buf)), "-",
+			entry->ifname[0] ? entry->ifname : "-",
+			zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry)), entry->name);
 	}
 }
 
@@ -3468,7 +3482,7 @@ static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 	const struct zebra_es_conf *entry = zebra_evpn_es_conf_find(&es->esi);
 	char type_str[5];
 	char vtep_str[ES_VTEP_LIST_STR_SZ];
-	const char *state_str;
+	const char *state_str, *ifname = "-";
 
 	if (json_array) {
 		json_object *json = NULL;
@@ -3518,17 +3532,25 @@ static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 		if (es->flags & ZEBRA_EVPNES_BYPASS)
 			strlcat(type_str, "B", sizeof(type_str));
 
-		/* State column: up/down for local ES, "-" for remote-only */
+		/*
+		 * up or down for a local segment. For one that only peers have, why
+		 * the entry that is configured for it is not attached.
+		 */
 		if (es->flags & ZEBRA_EVPNES_LOCAL)
 			state_str = (es->flags & ZEBRA_EVPNES_OPER_UP) ? "up" : "down";
+		else if (entry)
+			state_str = zebra_evpn_es_conf_state2str(zebra_evpn_es_conf_state(entry));
 		else
 			state_str = "-";
+		if (es->zif)
+			ifname = es->zif->ifp->name;
+		else if (entry && entry->ifname[0])
+			ifname = entry->ifname;
 
 		zebra_evpn_es_vtep_str(vtep_str, es, sizeof(vtep_str));
 
-		vty_out(vty, "%-30s %-4s %-21s %-17s %-16s %s\n", es->esi_str, type_str,
-			es->zif ? es->zif->ifp->name : "-", state_str, entry ? entry->name : "-",
-			vtep_str);
+		vty_out(vty, "%-30s %-4s %-21s %-17s %-16s %s\n", es->esi_str, type_str, ifname,
+			state_str, entry ? entry->name : "-", vtep_str);
 	}
 }
 
@@ -3746,6 +3768,7 @@ void zebra_evpn_es_show_detail(struct vty *vty, bool uj)
 
 void zebra_evpn_es_show_esi(struct vty *vty, bool uj, esi_t *esi)
 {
+	const struct zebra_es_conf *entry = zebra_evpn_es_conf_find(esi);
 	struct zebra_evpn_es *es;
 	char esi_str[ESI_STR_LEN];
 	json_object *json = NULL;
@@ -3757,9 +3780,9 @@ void zebra_evpn_es_show_esi(struct vty *vty, bool uj, esi_t *esi)
 
 	if (es) {
 		zebra_evpn_es_show_entry_detail(vty, es, json);
-	} else if (uj) {
-		zebra_evpn_es_conf_json(json, zebra_evpn_es_conf_find(esi));
-	} else {
+	} else if (entry) {
+		zebra_evpn_es_show_conf(vty, json, entry);
+	} else if (!uj) {
 		esi_to_str(esi, esi_str, sizeof(esi_str));
 		vty_out(vty, "ESI %s does not exist\n", esi_str);
 	}

@@ -2578,7 +2578,7 @@ static void process_start(void)
 	given("the instances", base && red && blue);
 	bgp_zclient->sock = open("/dev/null", O_WRONLY | O_CLOEXEC);
 	given("a zebra", bgp_zclient->sock >= 0);
-	bgp_evpn_mh_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1999 });
+	bgp_nhg_window_told((struct nhg_window){ .first = 1001, .last = 1999 });
 
 	str2sockunion(NEIGHBOR, &su);
 	from = peer_lookup(base, &su);

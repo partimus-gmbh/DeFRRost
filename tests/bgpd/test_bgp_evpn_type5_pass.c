@@ -292,6 +292,10 @@ static const char *route_wrong(const struct bgp *tenant, const struct found *r, 
 	vni2label(tenant == red ? RED_L3VNI : BLUE_L3VNI, &label);
 	if (r->label != label)
 		return "another label";
+	/* by its number a route differs from those of the other paths of the prefix */
+	if (r->id != (gateway_due ? r->source->tx_addpath.addpath_tx_id[BGP_ADDPATH_ALL] : 0) ||
+	    (gateway_due && !r->id))
+		return "another number";
 	if (!r->source)
 		return index && index->type == OVERLAY_INDEX_GATEWAY_IP ? "a gateway IP" : NULL;
 	metric = r->source->attr->med;
@@ -401,6 +405,33 @@ static bool tenant_as_due(const char *what, struct bgp *tenant)
 	return ok;
 }
 
+/*
+ * The hash of paths is for what a neighbor says again or withdraws: it finds
+ * each path of a neighbor and has no other, as routes that bgpd makes can have
+ * the same key.
+ */
+static bool hashed(const char *what, struct bgp_table *table)
+{
+	struct bgp_path_info *pi;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	size_t own = 0;
+
+	for (dest = bgp_rib_first(&it, table); dest; dest = bgp_rib_next(&it))
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			struct bgp_path_info *found =
+				bgp_pi_hash_find(&bgp_dest_table(dest)->pi_hash, pi);
+
+			own += pi->peer == pi->peer->bgp->peer_self && found;
+			if (pi->peer != pi->peer->bgp->peer_self && !found)
+				return say(what, "a path that the hash does not find", red,
+					   bgp_dest_get_prefix(dest));
+		}
+	if (own)
+		printf("  %s: %zu paths of bgpd's own in the hash\n", what, own);
+	return !own;
+}
+
 static bool audited(const char *what)
 {
 	struct bgp_copy_audit audit;
@@ -419,6 +450,11 @@ static bool as_due(const char *what)
 {
 	bool ok = audited(what);
 
+	ok = hashed(what, base->rib[AFI_L2VPN][SAFI_EVPN]) && ok;
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		ok = hashed(what, red->rib[afis[f]][SAFI_UNICAST]) && ok;
+		ok = hashed(what, blue->rib[afis[f]][SAFI_UNICAST]) && ok;
+	}
 	ok = tenant_as_due(what, red) && ok;
 	return tenant_as_due(what, blue) && ok;
 }
@@ -767,16 +803,20 @@ static void summary_goes(void)
 	bgp_cfg_out_fini(&out);
 }
 
+/* the last byte of the MACs that zebra says of RED */
+static uint8_t router_mac = 1;
+
 static void red_l3vni_add(void)
 {
-	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, 1 } };
-	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, 1 } };
+	struct ethaddr svi = { .octet = { 0x02, 0, 0, 0, 1, router_mac } };
+	struct ethaddr vrr = { .octet = { 0x02, 0, 0, 0, 2, router_mac } };
 	struct zapi_evpn_name name;
 	struct ipaddr vtep;
 
 	zapi_evpn_name_l3(&name, "dc", "RED", RED_L3VNI);
 	str2ipaddr("192.0.2.1", &vtep);
-	bgp_model_evpn_l3vni_add(&name, RED_ID, &svi, &vrr, &vtep, 1000, false);
+	/* the MAC is one of several nodes, so the primary IP and MAC are used */
+	bgp_model_evpn_l3vni_add(&name, RED_ID, &svi, &vrr, &vtep, 1000, true);
 	now.l3vni = true;
 }
 
@@ -970,6 +1010,8 @@ static void role_move(struct bgp *to)
 	default_off();
 	zebra_goes();
 	bgp_set_evpn(to);
+	/* a commit switches EVPN on where the role goes */
+	to->advertise_all_vni = 1;
 }
 
 static void role_other(void)
@@ -980,6 +1022,67 @@ static void role_other(void)
 static void role_back(void)
 {
 	role_move(base);
+}
+
+/* Settings of RED that its routes carry, each call gives another value. */
+
+static void export_target_moves(void)
+{
+	static bool second_one;
+	struct bgp_evpn_rt_config *want = bgp_evpn_rt_config_new();
+	struct bgp_evpn_cfgd_rt rt = { .type = BGP_EVPN_CFGD_RT_TYPE_AS2 };
+
+	second_one = !second_one;
+	rt.payload.as2_rt.as = 65001;
+	rt.payload.as2_rt.local_admin = second_one ? 301 : 302;
+	bgp_evpn_cfgd_rt_slu_add(&want->cfgd_export, bgp_evpn_cfgd_rt_dup(&rt));
+	bgp_evpn_vrf_rt_policy_apply(red, want, false, false);
+	bgp_evpn_rt_config_free(want);
+}
+
+static void primary_set(bool on, const char *ip, uint8_t mac)
+{
+	struct bgp_evpn_vrf_want want;
+
+	bgp_evpn_vrf_want_get(red, &want);
+	want.advertise_pip = on;
+	if (ip)
+		str2ipaddr(ip, &want.pip_ip);
+	if (mac)
+		want.pip_mac = (struct ethaddr){ .octet = { 0x02, 0, 0, 0, 3, mac } };
+	bgp_evpn_vrf_policy_apply(red, &want);
+}
+
+static void primary_ip_moves(void)
+{
+	static bool second_one;
+
+	second_one = !second_one;
+	primary_set(true, second_one ? "192.0.2.11" : "192.0.2.12", 0);
+}
+
+static void primary_mac_moves(void)
+{
+	static bool second_one;
+
+	second_one = !second_one;
+	primary_set(true, NULL, second_one ? 1 : 2);
+}
+
+static void router_mac_moves(void)
+{
+	router_mac = 3 - router_mac;
+	red_l3vni_add();
+}
+
+static void primary_off(void)
+{
+	primary_set(false, NULL, 0);
+}
+
+static void primary_on(void)
+{
+	primary_set(true, NULL, 0);
 }
 
 struct happening {
@@ -1024,6 +1127,8 @@ static const struct happening events[] = {
 	{ "no default-originate", default_off },
 	{ "a prefix of zebra", zebra_comes },
 	{ "no prefix of zebra", zebra_goes },
+	{ "another export route target", export_target_moves },
+	{ "another primary IP", primary_ip_moves },
 	{ "the role moves", role_other },
 	{ "the role is back", role_back },
 };
@@ -1308,6 +1413,127 @@ static uint32_t metric_of(enum prefix_name name, unsigned int f)
 	}
 	darr_free(found);
 	return metric;
+}
+
+/* The attribute of the route without a path of name, interned here, or NULL. */
+static struct attr *unsourced_attr(enum prefix_name name, unsigned int f)
+{
+	unsigned int n, strays;
+	struct found *found = routes_of(red, &strays);
+	const struct found *r = route_of(found, NULL, name, f, &n);
+	struct attr *attr = n == 1 ? bgp_attr_intern(r->attr) : NULL;
+
+	darr_free(found);
+	return attr;
+}
+
+/* Each setting that a route without a path carries reaches both kinds of them. */
+static void unsourced_setting_cases(void)
+{
+	static const struct happening settings[] = {
+		{ "another export route target", export_target_moves },
+		{ "another primary IP", primary_ip_moves },
+		{ "another primary MAC", primary_mac_moves },
+		{ "another router MAC", router_mac_moves },
+		{ "no primary IP and MAC", primary_off },
+		{ "the primary IP and MAC again", primary_on },
+	};
+	static const enum prefix_name names[] = { P_ZEBRA, P_DEFAULT };
+	struct attr *was, *is;
+	char name[200];
+	bool ok;
+
+	primary_ip_moves();
+	primary_mac_moves();
+	for (unsigned int i = 0; i < 2 * array_size(settings); i++) {
+		const struct happening *setting = &settings[i / 2];
+		bool held = i % 2;
+
+		/* the routes of a hold are those of the setting before it */
+		restart(M_OFF, false);
+		if (setting->act == primary_on || setting->act == router_mac_moves)
+			primary_off();
+		else
+			primary_on();
+		default_on();
+		zebra_comes();
+		drain_all();
+		ok = as_due("the routes without a path");
+		for (unsigned int n = 0; n < array_size(names); n++)
+			for (unsigned int f = 0; f < N_FAMILIES; f++) {
+				was = unsourced_attr(names[n], f);
+				given("a route without a path", was);
+				if (held)
+					hold_take();
+				setting->act();
+				if (held)
+					hold_release();
+				drain_all();
+				is = unsourced_attr(names[n], f);
+				if (!is || is == was) {
+					printf("  %s, %s: the attribute is the old one\n",
+					       setting->name, prefixes[names[n]][f]);
+					ok = false;
+				}
+				ok = as_due(setting->name) && ok;
+				if (is)
+					bgp_attr_unintern(&is);
+				bgp_attr_unintern(&was);
+				/* the values that alternate move again, the others go back */
+				if (setting->act == primary_off)
+					primary_on();
+				else if (setting->act == primary_on)
+					primary_off();
+				drain_all();
+			}
+		snprintfrr(name, sizeof(name), "routes without a path: %s%s", setting->name,
+			   held ? ", in a hold" : "");
+		check(name, ends_as_due(name) && ok);
+	}
+	primary_on();
+}
+
+/* Two bridge domains have a prefix, the tenant has one route of it: the audit counts one. */
+static void subnet_twice_case(void)
+{
+	struct bgp_copy_audit audit;
+	struct zapi_evpn_name name;
+	struct ipaddr ip;
+	bool ok;
+
+	restart(M_OFF, false);
+	primary_on();
+	zebra_comes();
+	zapi_evpn_name_l2(&name, "dc", "bd200", "RED", 200);
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		struct prefix p = prefix_of(P_ZEBRA, f);
+
+		bgp_model_evpn_subnet(&name, &p, true);
+	}
+	drain_all();
+	ok = as_due("a prefix of two bridge domains");
+
+	/* another primary IP that nobody was asked for: each route is another one then */
+	ip = red->evpn_info->pip_ip;
+	str2ipaddr("192.0.2.99", &red->evpn_info->pip_ip);
+	bgp_copy_audit(&audit, NULL, NULL);
+	red->evpn_info->pip_ip = ip;
+	if (audit.type5_not_as_due != N_FAMILIES)
+		printf("  counted %u\n", audit.type5_not_as_due);
+	check("a prefix of two bridge domains: the audit counts its route once",
+	      ok && audit.type5_not_as_due == N_FAMILIES);
+
+	zebra_goes();
+	now.zebra = true;
+	ok = as_due("one of them has it");
+	for (unsigned int f = 0; f < N_FAMILIES; f++) {
+		struct prefix p = prefix_of(P_ZEBRA, f);
+
+		bgp_model_evpn_subnet(&name, &p, false);
+	}
+	now.zebra = false;
+	check("a prefix of two bridge domains: the last one takes the route along",
+	      ends_as_due("none of them has it") && ok);
 }
 
 static void release_cases(void)
@@ -1773,7 +1999,8 @@ static void random_cases(void)
 /* it has the subnet that zebra names */
 #define RED_BRIDGE_DOMAIN                                                                         \
 	",\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{"  \
-	"\"vni\":100}}]}]"
+	"\"vni\":100}}]},{\"name\":\"bd200\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\","       \
+	"\"evpn\":{\"vni\":200}}]}]"
 
 /* What the tree says of the export of a tenant in both families. */
 static const char *exported_json(char *json, size_t size, enum mode mode, bool dflt)
@@ -2085,6 +2312,48 @@ static void made_cases(void)
 			   ends_as_due("a path that is back") && live_is(P_ONE, 1));
 	}
 
+	/* the numbers of the paths are there whichever comes first, and stay */
+	for (int l3vni_first = 0; l3vni_first <= 1; l3vni_first++) {
+		restart(M_OFF, false);
+		other_path_comes();
+		drain_all();
+		if (!l3vni_first)
+			red_l3vni_del();
+		mode_gateway();
+		drain_all();
+		if (!l3vni_first)
+			red_l3vni_add();
+		ok = live_is(P_ONE, 2);
+		drain_all();
+		ok = as_due("the gateway IP mode is set") && live_is(P_ONE, 2) && ok;
+		red_l3vni_del();
+		drain_all();
+		red_l3vni_add();
+		drain_all();
+		check(l3vni_first
+			      ? "gateway IP: the mode behind the L3VNI, each path has its number"
+			      : "gateway IP: the mode before the L3VNI, each path has its number",
+		      ends_as_due("the L3VNI is back") && live_is(P_ONE, 2) && ok);
+	}
+
+	/* a default route of a neighbor beside the one of default-originate */
+	restart(M_GATEWAY, false);
+	default_on();
+	announce(first, P_DEFAULT, 10);
+	drain_all();
+	ok = as_due("two default routes") && live_is(P_DEFAULT, 2);
+	mode_best();
+	drain_all();
+	ok = as_due("two default routes in best path mode") && live_is(P_DEFAULT, 2) && ok;
+	mode_gateway();
+	drain_all();
+	ok = ends_as_due("two default routes in gateway IP mode") && live_is(P_DEFAULT, 2) && ok;
+	mode_best();
+	withdraw(first, P_DEFAULT);
+	drain_all();
+	check("default-originate and a default route of a neighbor in both modes",
+	      ends_as_due("a default route withdrawn") && live_is(P_DEFAULT, 1) && ok);
+
 	/* a route that something still holds when it is reaped is not taken back */
 	restart(M_GATEWAY, false);
 	pi = bgp_path_info_lock(route_from(path_of(first, P_ONE, 0)));
@@ -2162,6 +2431,8 @@ int main(int argc, char **argv)
 	start();
 
 	at_once_cases();
+	unsourced_setting_cases();
+	subnet_twice_case();
 	release_cases();
 	deferred_cases();
 	deferred_writer_cases();

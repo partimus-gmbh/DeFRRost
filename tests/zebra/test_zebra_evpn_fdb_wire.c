@@ -876,7 +876,7 @@ static void kernel_says(void)
 	struct ethaddr read = addr;
 
 	learned(access_port);
-	zebra_vxlan_leftover_of_local_mac(vx, evpn->vni, &addr, 0);
+	zebra_vxlan_leftover_of_local_mac(vx, evpn->vni, &addr, NULL);
 	check("an own row of a MAC that is here", "dev none", "none", "none");
 	zebra_evpn_del_local_mac(evpn, mac(), true);
 	check("the MAC here goes", "", "none", "none");
@@ -1311,8 +1311,8 @@ static const char *place(void)
 	return buf;
 }
 
-/* The kernel has a row of the MAC on the VXLAN device, to a group and with zebra's mark */
-static void device_row_told(uint32_t group)
+/* The kernel has a row of the MAC on the VXLAN device, to a group */
+static void device_row_told(uint32_t group, uint8_t marks, uint16_t state)
 {
 	struct zebra_dplane_ctx *ctx = dplane_ctx_alloc();
 
@@ -1322,7 +1322,9 @@ static void device_row_told(uint32_t group)
 	dplane_ctx_mac_set_addr(ctx, &addr);
 	dplane_ctx_mac_set_vni(ctx, evpn->vni);
 	dplane_ctx_mac_set_nhg_id(ctx, group);
-	dplane_ctx_mac_set_ndm_flags(ctx, NTF_EXT_LEARNED);
+	dplane_ctx_mac_set_is_sticky(ctx, marks & NTF_STICKY);
+	dplane_ctx_mac_set_ndm_flags(ctx, marks);
+	dplane_ctx_mac_set_ndm_state(ctx, state);
 	zebra_neigh_dplane_update(ctx);
 	dplane_ctx_fini(&ctx);
 }
@@ -1502,10 +1504,22 @@ static void br_segment(void)
 		 "settled");
 	row_told(bond, "gone");
 	check_br("the port's row is told to be gone", "br net", "bond1 static inactive", "settled");
-	device_row_told(mac()->es->nhg_id);
+	device_row_told(mac()->es->nhg_id, NTF_EXT_LEARNED, NUD_REACHABLE);
 	check_br("the row to the group is told", "", "bond1 static inactive", "settled");
-	device_row_told(mac()->es->nhg_id + 1);
+	device_row_told(mac()->es->nhg_id + 1, NTF_EXT_LEARNED, NUD_REACHABLE);
 	check_br("a row to another group is told", "dev group", "bond1 static inactive", "settled");
+	device_row_told(mac()->es->nhg_id, NTF_STICKY, NUD_NOARP);
+	check_br("a static row to the group is told", "dev group", "bond1 static inactive",
+		 "settled");
+	device_row_told(mac()->es->nhg_id, NTF_EXT_LEARNED, NUD_NOARP);
+	check_br("a row to the group that does not age is told", "dev group",
+		 "bond1 static inactive", "settled");
+	device_row_told(mac()->es->nhg_id, 0, NUD_REACHABLE);
+	check_br("a row to the group without a mark is told", "dev group", "bond1 static inactive",
+		 "settled");
+	device_row_told(mac()->es->nhg_id, 0, NUD_PERMANENT);
+	check_br("a permanent row to the group is told", "dev group", "bond1 static inactive",
+		 "settled");
 	SET_FLAG(mac()->flags, ZEBRA_MAC_IRB);
 	zebra_evpn_mac_fwd_changed(mac());
 	check_br("a gateway here has the MAC meanwhile", "br release, dev none",
@@ -2193,8 +2207,18 @@ static bool world_holds(void)
 	return false;
 }
 
-/* Every order of n events, each looked at alone or, with the others, when all are done */
-static void every_order(const char *name, unsigned int n, bool each)
+/* A world is looked at after each event, or when all are done: nothing was sent before, or not answered */
+enum looks { EACH_ALONE, ALL_AT_ONCE, NONE_ANSWERED };
+
+/*
+ * Every order of n events. With NONE_ANSWERED what an event asks for is sent,
+ * and the kernel answers when all are done: a group can end and its number be
+ * another group's while operations on rows are out. No row loses its group then:
+ * a row of the device that changes while its operation is out is due at once, so
+ * zfdb_rows_group_ends() sends it too, and the dataplane has ended both operations
+ * before it ends the group (fdb_dev_group_ends() of test_netlink_dplane).
+ */
+static void every_order(const char *name, unsigned int n, enum looks looks)
 {
 	unsigned int total = 1, wrong = 0;
 
@@ -2204,7 +2228,9 @@ static void every_order(const char *name, unsigned int n, bool each)
 	for (unsigned int order = 0; order < total && wrong < 3; order++) {
 		for (unsigned int i = 0, rest = order; i < n; i++, rest /= EVENTS) {
 			happens(rest % EVENTS);
-			if (!each && i + 1 < n)
+			if (looks == NONE_ANSWERED)
+				work();
+			if (looks != EACH_ALONE && i + 1 < n)
 				continue;
 			settle();
 			if (!world_holds()) {
@@ -2860,8 +2886,9 @@ int main(int argc, char **argv)
 	result("nothing is sent before there is a row", !n_asked);
 
 	one_node_forwards();
-	every_order("every order of four events", 4, true);
-	every_order("every order of four events at once", 4, false);
+	every_order("every order of four events", 4, EACH_ALONE);
+	every_order("every order of four events at once", 4, ALL_AT_ONCE);
+	every_order("every order of four events, none answered before the last", 4, NONE_ANSWERED);
 
 	tables();
 	/* the bridge's row is not written then, the device's follows the tables alone */

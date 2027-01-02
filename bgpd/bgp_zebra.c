@@ -45,6 +45,7 @@
 #include "bgpd/bgp_nexthop.h"
 #include "bgpd/bgp_nht.h"
 #include "bgpd/bgp_nhc.h"
+#include "bgpd/bgp_nhg.h"
 #include "bgpd/bgp_bfd.h"
 #include "bgpd/bgp_label.h"
 #include "bgpd/bgp_evpn.h"
@@ -4969,7 +4970,7 @@ DEFUN_HIDDEN (test_bgp_zebra_session_end,
 static void bgp_zebra_capabilities(struct zclient_capabilities *cap)
 {
 	bm->v6_with_v4_nexthops = cap->v6_with_v4_nexthop;
-	bgp_evpn_mh_nhg_window_told(cap->nhg_window);
+	bgp_nhg_window_told(cap->nhg_window);
 }
 
 void bgp_zebra_init(struct event_loop *master)

@@ -201,6 +201,7 @@ CHECKS += [
     "the bridge domain gone: no member is left",
     "the bridge domain back: its members are, from the routes that stayed",
     "the bridge domain back: the mode is",
+    "the process ends: no node is left in the counts of a segment",
     "groups on: a tenant's hosts go where the nodes say",
     "groups on: no route names a group zebra does not have",
     "groups on: a host keeps its route while the group gets another member",
@@ -211,10 +212,31 @@ CHECKS += [
     "single-active: no group is left when it is off",
     "single-active: no number for a group, each host by its reporter's next hop",
     "single-active: the numbers come, each host by its group",
+    "single-active: numbers for one forwarder, the hosts of the others by next hop",
+    "single-active: a forwarder ends and another one gets its numbers",
+    "single-active: each forwarder has its turn",
+    "single-active: a group is there before a host that got it names it",
+    "all-active: no number is free, or one: the hosts by next hop",
+    "all-active: two numbers, for the segment: the hosts by its group",
+    "all-active: all numbers are free, each host by the group",
+    "single-active: no number is free, or one: the hosts by next hop",
+    "single-active: two numbers, for the segment: the hosts by next hop",
+    "single-active: all numbers are free, each host by its group",
     "single-active: the bridge domain gone, each host by its reporter's next hop",
     "single-active: the bridge domain back, each host by its group",
     "single-active: the hosts go",
     "single-active: no group outlives the segment in the tenant",
+]
+CHECKS += [
+    "an own endpoint goes with %s, a route %s: %s" % (last, when, how)
+    for when in ("that came meanwhile", "from before it")
+    for last in ("the L3VNI", "the bridge domain")
+    for how in ("asked for", "read again")
+]
+CHECKS += [
+    "an own endpoint goes that no route was dropped for: nothing is asked",
+    "an own endpoint ends with the bridge domain: its routes are asked for",
+    "an own endpoint ends with the L3VNI: its routes are asked for",
 ]
 CHECKS += [
     "in one UPDATE behind %s%s" % (first, between)

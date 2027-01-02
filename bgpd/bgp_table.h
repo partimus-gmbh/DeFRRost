@@ -44,7 +44,7 @@ struct bgp_table {
 
 	int lock;
 
-	/* Hash for bgp_path_info lookups across all prefixes in this table */
+	/* The neighbors' paths of all prefixes in this table (bgp_received_path_find()) */
 	struct bgp_pi_hash_head pi_hash;
 
 	/* soft_reconfig_table in progress */

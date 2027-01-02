@@ -21,6 +21,10 @@
 /* The one owner of the numbers: one means the same group as long as bgpd lives */
 static struct nhg_numbers bgp_nhg_numbers;
 
+/* who has none and needs some, and the event that asks them */
+static struct bgp_nhg_waiters_head bgp_nhg_waiters;
+static struct event *t_bgp_nhg_waiters;
+
 /* XXX - currently we do nothing on the callbacks */
 static void bgp_nhg_add_cb(const char *name)
 {
@@ -61,21 +65,25 @@ void bgp_nhg_init(void)
 {
 	/* zebra says the numbers, bgp_nhg_window_told() */
 	bgp_nhg_numbers = (struct nhg_numbers){};
+	bgp_nhg_waiters_init(&bgp_nhg_waiters);
 }
 
 void bgp_nhg_finish(void)
 {
+	event_cancel(&t_bgp_nhg_waiters);
+	while (bgp_nhg_waiters_pop(&bgp_nhg_waiters))
+		;
 	nhg_numbers_fini(&bgp_nhg_numbers);
 }
 
-bool bgp_nhg_window_told(struct nhg_window window)
+void bgp_nhg_window_told(struct nhg_window window)
 {
 	if (!nhg_numbers_told(&bgp_nhg_numbers, window))
-		return false;
+		return;
 
 	if (BGP_DEBUG(nht, NHT) || BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 		zlog_debug("bgp nhg range %u - %u", window.first, window.last);
-	return true;
+	bgp_nhg_wait_serve(&bgp_nhg_waiters);
 }
 
 struct nhg_window bgp_nhg_window(void)
@@ -85,11 +93,46 @@ struct nhg_window bgp_nhg_window(void)
 
 uint32_t bgp_nhg_id_alloc(void)
 {
+	uint32_t nhg_id;
+
 	bgp_nhg_zebra_init();
-	return nhg_numbers_draw(&bgp_nhg_numbers);
+	nhg_id = nhg_numbers_draw(&bgp_nhg_numbers);
+	/* the rest of a number that was given back can end with that draw */
+	return nhg_id ? nhg_id : nhg_numbers_draw(&bgp_nhg_numbers);
+}
+
+static void bgp_nhg_waiters_serve(struct event *event)
+{
+	bgp_nhg_wait_serve(&bgp_nhg_waiters);
 }
 
 void bgp_nhg_id_free(uint32_t nhg_id)
 {
 	nhg_numbers_give_back(&bgp_nhg_numbers, nhg_id);
+	/* not at once: the caller can be in the middle of the end of its owner */
+	if (bgp_nhg_waiters_count(&bgp_nhg_waiters))
+		event_add_event(bm->master, bgp_nhg_waiters_serve, NULL, 0, &t_bgp_nhg_waiters);
+}
+
+bool bgp_nhg_ids_draw(uint32_t *nhg_id, uint32_t *v6_nhg_id)
+{
+	*nhg_id = bgp_nhg_id_alloc();
+	*v6_nhg_id = *nhg_id ? bgp_nhg_id_alloc() : 0;
+	if (*v6_nhg_id)
+		return true;
+
+	/* nobody can take it either, so nobody is asked */
+	nhg_numbers_give_back(&bgp_nhg_numbers, *nhg_id);
+	*nhg_id = 0;
+	return false;
+}
+
+bool bgp_nhg_ask(struct bgp_nhg_waiter *w)
+{
+	return bgp_nhg_wait_ask(&bgp_nhg_waiters, w);
+}
+
+void bgp_nhg_leave(struct bgp_nhg_waiter *w)
+{
+	bgp_nhg_wait_leave(&bgp_nhg_waiters, w);
 }

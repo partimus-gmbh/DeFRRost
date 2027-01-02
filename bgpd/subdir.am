@@ -99,6 +99,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgpd.c \
 	bgpd/bgp_trace.c \
 	bgpd/bgp_nhg.c \
+	bgpd/bgp_nhg_wait.c \
 	bgpd/bgp_nhc.c \
 	bgpd/bgp_srv6.c \
 	bgpd/bgp_cfg.c \
@@ -230,6 +231,7 @@ noinst_HEADERS += \
 	bgpd/bgpd.h \
 	bgpd/bgp_trace.h \
 	bgpd/bgp_nhg.h \
+	bgpd/bgp_nhg_wait.h \
 	bgpd/bgp_attr_srv6.h \
 	bgpd/bgp_srv6.h \
 	bgpd/bgp_cfg.h \
