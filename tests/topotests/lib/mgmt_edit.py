@@ -127,16 +127,34 @@ def vtysh_input_ends(node):
             assert out.count("FRRouting 1") == 2, out
 
 
+def _config(node, text):
+    "Run vtysh on node with text as its input: its exit status and output."
+    fname = topotest.get_file(text)
+    try:
+        return _client(node, "vtysh < %s" % fname)
+    finally:
+        os.unlink(fname)
+
+
 def config(node, text):
     """Configure node through vtysh with text, from 'configure terminal'
     on. It must succeed, see vtysh_ok()."""
-    fname = topotest.get_file(text)
-    try:
-        status, out = _client(node, "vtysh < %s" % fname)
-    finally:
-        os.unlink(fname)
+    status, out = _config(node, text)
     vtysh_ok(node, "configuration", status, out)
     return out
+
+
+def config_rejections(node, text):
+    """Configure node through vtysh with text, from 'configure terminal'
+    on, at a time mgmtd may refuse it: the lines that reject a command,
+    [] if every command was taken. The caller judges them."""
+    status, out = _config(node, text)
+    assert status == 0, "%s: configuration failed, vtysh exit %s\n%s" % (
+        node.name,
+        status,
+        out,
+    )
+    return rejections(out)
 
 
 def banner_length(lines):

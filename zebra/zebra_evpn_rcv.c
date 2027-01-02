@@ -362,10 +362,10 @@ static enum zebra_evpn_rcv_reason zebra_evpn_rcv_classify(struct zebra_evpn *zev
 	*quiet = false;
 	*ifname = NULL;
 	/*
-	 * A MAC of a set this node serves: the peer serves the same set, also
-	 * before the engine holds the MAC.
+	 * A MAC whose bridge entry this node holds for a set: the peer serves
+	 * the same set, also before the engine holds the MAC.
 	 */
-	if (delivery == ZSVC_MAC_SERVING) {
+	if (delivery == ZSVC_MAC_ENTRY || delivery == ZSVC_MAC_READY) {
 		*quiet = true;
 		return ZEBRA_EVPN_RCV_UNIQUE_MAC;
 	}
@@ -375,8 +375,11 @@ static enum zebra_evpn_rcv_reason zebra_evpn_rcv_classify(struct zebra_evpn *zev
 	}
 	if (ip && zebra_evpn_rcv_irb_neigh(zebra_evpn_neigh_lookup(zevpn, ip)))
 		return ZEBRA_EVPN_RCV_IRB_ADDRESS;
-	/* a set's MAC this node does not serve: its device holds nothing off */
-	if (delivery != ZSVC_MAC_NOT_SERVING && zebra_evpn_rcv_device(mac, ifname))
+	/*
+	 * A device with the MAC that no set delivers holds nothing off. One a
+	 * set delivers holds no entry here: the peer's route installs.
+	 */
+	if (delivery == ZSVC_MAC_NOT_DELIVERED && zebra_evpn_rcv_device(mac, ifname))
 		return ZEBRA_EVPN_RCV_DEVICE_MAC;
 	return ZEBRA_EVPN_RCV_REASONS;
 }

@@ -1153,6 +1153,9 @@ Refused at commit:
   IPv4 version at 2.
 - The ``vrrp`` container on a set of another mode, and a vrrp set without
   ``group-id``.
+- More than 255 IPv4 addresses, or more than 255 IPv6 addresses with the
+  virtual link-local: an advertisement counts a family's addresses in 8
+  bits.
 
 The devices of a vrrp set
 """""""""""""""""""""""""
@@ -1219,7 +1222,13 @@ the length of the subnet that holds it: from a unique address of the
 bridge domain, else from an address on the SVI, else the length zebra saw
 on the macvlan before, else ``/32`` or ``/128``, which ``advertise-detail``
 names, as the master then has no route to the subnet from that address.
-IPv6 addresses go on without duplicate address detection. vrrpd needs none
+IPv6 addresses go on without duplicate address detection, the set's and the
+virtual link-local alike, so a takeover never waits for it and cannot fail
+it. An adopted IPv6 address that is still tentative, failed the detection,
+or was added with it (the kernel tests it again when a protodown device
+comes up) is no address of the node: the steps after it wait, and zebra
+deletes it and adds it again without the detection. ``advertise-detail``
+names it meanwhile. vrrpd needs none
 of them on a backup: its advertisements leave from the SVI's addresses and
 ``show vrrp`` lists the configured ones. With the addresses off a backup,
 its bridge answers a host behind it from the master's route, also with
@@ -1287,6 +1296,15 @@ advertisements does the same when the set is their source. Neither counts
 as a mismatch, and nothing is logged for it. ``device-down`` is for a master
 whose device is down for another reason, and ``address-missing`` for a master
 whose device lacks a configured address.
+
+A device of a vrrp set set administratively down by hand binds nothing:
+zebra binds no instance to it, ``vrrp state-detail`` and ``advertise-detail``
+read "vr100 is administratively down", ``advertise-state`` reads
+``admin-down``, and the device stays protodown. Its instance stops (a master
+sends priority 0) and this node is master of that family on no device until
+the device is up again, also when the other node goes. With
+``ipv4 advertisement-family ipv6`` either device stops the IPv6 instance, so
+both families. zebra sees the flag also while the device is protodown.
 
 While zebra is down the kernel keeps what zebra put there: the protodown
 flags, the bridge's entries and zebra's filters. A zebra restarted on the
@@ -1405,9 +1423,6 @@ Out of scope:
   master drops it (split horizon). Bounded by the BGP hold time. RFC 9135
   has no active and standby model, so no spec text covers it.
 - Hitless zebra restart on the master.
-- A device of a vrrp set set administratively down by hand. Keep the
-  devices of a set administratively up: a node whose device is down by
-  hand can become master without sending.
 - Coupling the two instances of a set.
 - For ``external-vrrp``: any state of the VRRP program other than the
   addresses on the device. A program that keeps the addresses on two
@@ -1423,11 +1438,23 @@ Out of scope:
 - More than two nodes are not excluded, and tested with two.
 - A kernel that refuses the drop filter on the node that stops serving,
   while the other node takes over: both nodes route for the MAC until a
-  retry of zebra's succeeds, and the node that stops keeps announcing the
-  MAC until then. zebra retries, and ``advertise-detail`` of the set names
+  retry of zebra's succeeds. The node that stops withdraws the MAC at once
+  and refuses the new master's routes for it until then, as its local
+  entry stays. zebra retries, and ``advertise-detail`` of the set names
   the refused step. VRRP has no acknowledgement between the two nodes, so
   the new master does not wait for the old one. Promise 9 holds where the
   kernel takes the filter.
+- A request for the MAC's bridge entry that the kernel answers late or
+  refuses while a peer's route for the MAC exists. zebra's delivery of the
+  set and its EVPN code both write the one bridge entry of the MAC, and
+  neither learns of the other's write. An add of the local entry that
+  waits more than 10 s in zebra's dataplane (a stalled dataplane thread)
+  counts as lost and the peer's route is installed behind it. If the
+  kernel then applies both, the node can report the set as served and
+  advertise it without a bridge entry for the MAC, until its role changes
+  again. A local add the kernel keeps refusing takes the peer's entry out
+  and puts it back once per retry. One owner of the bridge entry for both
+  writers is planned and not built.
 - A change made while zebra is not running, or while the set's bridge
   domain does not resolve (for example its VNI mapping removed), is
   followed once zebra runs and the bridge domain resolves again, not
@@ -1546,18 +1573,26 @@ both nodes route for the MAC:
   routes.
 
 EVPN follows the kernel's confirmed steps in both directions. A node
-announces the set's MAC, and refuses the peer's routes for it, only once its
-local entry is confirmed in. A node that leaves keeps announcing the MAC,
-and installs the peer's routes again, only once its drop filter is confirmed
-in. So a node whose kernel refuses the local entry keeps the peer's route
-and attracts no traffic it would drop.
+announces the set's MAC and its addresses only while it can route for the
+MAC: its local entry confirmed in, its drop filter confirmed out, and its
+device up and not protodown, also not for another program's reason. A node
+that leaves withdraws them at once. A node that loses its local entry
+withdraws them until the entry is back. A node refuses the peer's routes for
+the MAC while its local entry is in and its drop filter is not, and while an
+add of its local entry has no answer yet: installing them would replace the
+entry. So a node whose kernel refuses the local entry
+keeps the peer's route, and a node attracts no traffic it would drop. While
+zebra has not read the kernel's filters yet, a set whose MAC needs a handle
+from that read advertises nothing.
 
 Each step waits for the kernel's answer to the one before. An answer that
 does not come within 10 s counts as lost: zebra reads the filter or the
 entry back from the kernel and asks again. A step the kernel
 refuses is sent again after 0.2 s, doubling up to 10 s, for as long as it is
 wanted; the transition does not go past it, and ``advertise-detail`` of the
-set names the step, the device and the error. A filter, an entry or an
+set names the step, the device and the error. A step that waits for an
+earlier one sends nothing meanwhile, also no retry of its own refused
+request: it goes once the earlier step is confirmed. A filter, an entry or an
 address removed by hand comes back by the same rule. A protodown that a
 client (classic vrrpd, sharpd) asks for on a device of the set is recorded
 while the set holds the device and applies when the set lets it go, in one
@@ -2237,10 +2272,12 @@ configuration:
   node's device lacks the addresses, with ``vrrp`` this node is not the
   VRRP master of a family (``vrrp ipv4-state``, ``vrrp ipv6-state``).
 - ``no-device``: no device carries the set's MAC.
+- ``admin-down``: a device of a vrrp set is administratively down, no
+  VRRP instance runs on it.
 - ``no-mac``: ``unique mac auto``, but the SVI carries an anycast set.
 - ``address-missing``: a configured address is not on the device.
 
-``no-device``, ``no-mac`` and ``address-missing`` are also logged
+``no-device``, ``admin-down``, ``no-mac`` and ``address-missing`` are also logged
 (``EC_ZEBRA_SVC_IRB_MISMATCH``) once they last a minute, and again when
 they end.
 

@@ -240,6 +240,7 @@ void zebra_router_terminate(void)
 	hash_clean_and_free(&zrouter.filter_hash, (void (*)(void *)) zebra_tc_filter_free);
 	hash_clean_and_free(&zrouter.qdisc_hash, (void (*)(void *)) zebra_tc_qdisc_free);
 	hash_clean_and_free(&zrouter.class_hash, (void (*)(void *)) zebra_tc_class_free);
+	zebra_tc_reads_terminate();
 
 #ifdef HAVE_SCRIPTING
 	zebra_script_destroy();

@@ -1168,6 +1168,9 @@ int netlink_interface_addr_dplane(struct nlmsghdr *h, int startup /*ignored*/, v
 	if (kernel_flags & IFA_F_DADFAILED)
 		dplane_ctx_intf_set_dadfailed(ctx);
 
+	if (kernel_flags & IFA_F_NODAD)
+		dplane_ctx_intf_set_nodad(ctx);
+
 	/* Label */
 	if (tb[IFA_LABEL]) {
 		label = (char *)RTA_DATA(tb[IFA_LABEL]);

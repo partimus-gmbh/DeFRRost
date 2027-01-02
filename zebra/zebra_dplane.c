@@ -277,6 +277,7 @@ struct dplane_intf_info {
 	bool protodown;
 	bool protodown_set;
 	bool pd_reason_val;
+	uint32_t pd_seq; /* the interface's identity of a protodown request */
 
 #define DPLANE_INTF_CONNECTED   (1 << 0) /* Connected peer, p2p */
 #define DPLANE_INTF_SECONDARY   (1 << 1)
@@ -813,7 +814,8 @@ static enum zebra_dplane_result pw_update_internal(struct zebra_pw *pw,
 						   enum dplane_op_e op);
 static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
 							  const struct connected *ifc,
-							  enum dplane_op_e op, uint32_t req_id);
+							  enum dplane_op_e op, uint32_t req_id,
+							  bool nodad);
 static enum zebra_dplane_result
 mac_update_common(enum dplane_op_e op, const struct interface *ifp, const struct interface *br_ifp,
 		  vlanid_t vid, const struct ethaddr *mac, vni_t vni, const struct ipaddr *vtep_ip,
@@ -3069,6 +3071,13 @@ bool dplane_ctx_intf_is_protodown(const struct zebra_dplane_ctx *ctx)
 	return ctx->u.intf.protodown;
 }
 
+uint32_t dplane_ctx_get_intf_pd_seq(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.intf.pd_seq;
+}
+
 /* Is interface addr p2p? */
 bool dplane_ctx_intf_is_connected(const struct zebra_dplane_ctx *ctx)
 {
@@ -3089,6 +3098,13 @@ bool dplane_ctx_intf_is_nodad(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return (ctx->u.intf.flags & DPLANE_INTF_NODAD);
+}
+
+void dplane_ctx_intf_set_nodad(struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.intf.flags |= DPLANE_INTF_NODAD;
 }
 
 bool dplane_ctx_intf_is_secondary(const struct zebra_dplane_ctx *ctx)
@@ -4764,9 +4780,7 @@ int dplane_ctx_nexthop_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 int dplane_ctx_intf_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 			 const struct interface *ifp)
 {
-	struct zebra_if *zif;
 	int ret = EINVAL;
-	bool set_pdown, unset_pdown;
 
 	if (!ctx || !ifp)
 		return ret;
@@ -4783,29 +4797,6 @@ int dplane_ctx_intf_init(struct zebra_dplane_ctx *ctx, enum dplane_op_e op,
 	/* Copy over ifp info */
 	ctx->u.intf.metric = ifp->metric;
 	ctx->u.intf.flags = ifp->flags;
-
-	/* Copy over extra zebra info, if available */
-	zif = (struct zebra_if *)ifp->info;
-
-	if (zif) {
-		set_pdown = !!(zif->flags & ZIF_FLAG_SET_PROTODOWN);
-		unset_pdown = !!(zif->flags & ZIF_FLAG_UNSET_PROTODOWN);
-
-		if (zif->protodown_rc &&
-		    ZEBRA_IF_IS_PROTODOWN_ONLY_EXTERNAL(zif) == false)
-			ctx->u.intf.pd_reason_val = true;
-
-		/*
-		 * See if we have new protodown state to set, otherwise keep
-		 * current state
-		 */
-		if (set_pdown)
-			ctx->u.intf.protodown = true;
-		else if (unset_pdown)
-			ctx->u.intf.protodown = false;
-		else
-			ctx->u.intf.protodown = !!ZEBRA_IF_IS_PROTODOWN(zif);
-	}
 
 	dplane_ctx_ns_init(ctx, zebra_ns_get(), (op == DPLANE_OP_INTF_UPDATE));
 	ctx->zd_is_update = (op == DPLANE_OP_INTF_UPDATE);
@@ -6102,7 +6093,7 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 	}
 #endif
 
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_INSTALL, 0, false);
 }
 
 /*
@@ -6111,23 +6102,31 @@ enum zebra_dplane_result dplane_intf_addr_set(const struct interface *ifp,
 enum zebra_dplane_result dplane_intf_addr_unset(const struct interface *ifp,
 						const struct connected *ifc)
 {
-	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL, 0);
+	return intf_addr_update_internal(ifp, ifc, DPLANE_OP_ADDR_UNINSTALL, 0, false);
 }
 
-/* An address in or out for a requester that knows its result by req_id. */
+/*
+ * An address in or out for a requester that knows its result by req_id.
+ * nodad: an IPv6 address goes in without duplicate address detection.
+ */
 enum zebra_dplane_result dplane_intf_addr_request(const struct interface *ifp,
 						  const struct connected *ifc, bool install,
-						  uint32_t req_id)
+						  bool nodad, uint32_t req_id)
 {
 	return intf_addr_update_internal(ifp, ifc,
 					 install ? DPLANE_OP_ADDR_INSTALL
 						 : DPLANE_OP_ADDR_UNINSTALL,
-					 req_id);
+					 req_id, install && nodad);
 }
 
+/*
+ * ifc's flags are what zebra knows of the address: what the kernel
+ * reported of it is no request. nodad is asked for by the caller alone.
+ */
 static enum zebra_dplane_result intf_addr_update_internal(const struct interface *ifp,
 							  const struct connected *ifc,
-							  enum dplane_op_e op, uint32_t req_id)
+							  enum dplane_op_e op, uint32_t req_id,
+							  bool nodad)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	int ret = EINVAL;
@@ -6166,7 +6165,7 @@ static enum zebra_dplane_result intf_addr_update_internal(const struct interface
 	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_SECONDARY))
 		ctx->u.intf.flags |= DPLANE_INTF_SECONDARY;
 
-	if (CHECK_FLAG(ifc->flags, ZEBRA_IFA_NODAD))
+	if (nodad)
 		ctx->u.intf.flags |= DPLANE_INTF_NODAD;
 
 	if (ifc->label) {
@@ -6204,73 +6203,35 @@ static enum zebra_dplane_result intf_addr_update_internal(const struct interface
 	return result;
 }
 
-/**
- * dplane_intf_update_internal() - Helper for enqueuing interface changes
- *
- * @ifp:	Interface where the change occurred
- * @op:		The operation to be enqued
- *
- * Return:	Result of the change
+/*
+ * Enqueue a protodown request: the flag and FRR's reason bit as given,
+ * not as the interface's state says when the dataplane gets to it.
  */
-static enum zebra_dplane_result dplane_intf_update_internal(const struct interface *ifp,
-							    enum dplane_op_e op, uint32_t req_id)
+enum zebra_dplane_result dplane_intf_protodown(const struct interface *ifp, bool down,
+					       bool frr_reason, uint32_t seq, uint32_t req_id)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
+	struct zebra_dplane_ctx *ctx;
 	int ret;
-	struct zebra_dplane_ctx *ctx = NULL;
 
-	/* Obtain context block */
+	if (!ifp)
+		return result;
 	ctx = dplane_ctx_alloc();
-
-	ret = dplane_ctx_intf_init(ctx, op, ifp);
+	ret = dplane_ctx_intf_init(ctx, DPLANE_OP_INTF_UPDATE, ifp);
 	ctx->zd_req_id = req_id;
+	ctx->u.intf.protodown = down;
+	ctx->u.intf.pd_reason_val = frr_reason;
+	ctx->u.intf.pd_seq = seq;
 	if (ret == AOK)
 		ret = dplane_update_enqueue(ctx);
 
-	/* Update counter */
-	atomic_fetch_add_explicit(&zdplane_info.dg_intfs_in, 1,
-				  memory_order_relaxed);
+	atomic_fetch_add_explicit(&zdplane_info.dg_intfs_in, 1, memory_order_relaxed);
 
 	if (ret == AOK)
-		result = ZEBRA_DPLANE_REQUEST_QUEUED;
-	else {
-		atomic_fetch_add_explicit(&zdplane_info.dg_intf_errors, 1,
-					  memory_order_relaxed);
-		if (ctx)
-			dplane_ctx_free(&ctx);
-	}
-
+		return ZEBRA_DPLANE_REQUEST_QUEUED;
+	atomic_fetch_add_explicit(&zdplane_info.dg_intf_errors, 1, memory_order_relaxed);
+	dplane_ctx_free(&ctx);
 	return result;
-}
-
-/*
- * Enqueue a interface add for the dataplane.
- */
-enum zebra_dplane_result dplane_intf_add(const struct interface *ifp)
-{
-	enum zebra_dplane_result ret = ZEBRA_DPLANE_REQUEST_FAILURE;
-
-	if (ifp)
-		ret = dplane_intf_update_internal(ifp, DPLANE_OP_INTF_INSTALL, 0);
-	return ret;
-}
-
-/*
- * Enqueue a interface update for the dataplane.
- */
-enum zebra_dplane_result dplane_intf_update(const struct interface *ifp)
-{
-	enum zebra_dplane_result ret = ZEBRA_DPLANE_REQUEST_FAILURE;
-
-	if (ifp)
-		ret = dplane_intf_update_internal(ifp, DPLANE_OP_INTF_UPDATE, 0);
-	return ret;
-}
-
-/* An interface update for a requester that knows its result by req_id. */
-enum zebra_dplane_result dplane_intf_update_request(const struct interface *ifp, uint32_t req_id)
-{
-	return dplane_intf_update_internal(ifp, DPLANE_OP_INTF_UPDATE, req_id);
 }
 
 /*
@@ -7177,7 +7138,7 @@ enum zebra_dplane_result dplane_neigh_read_specific_ip(struct zebra_ns *zns,
 	return dplane_neigh_read_enqueue(zns, vlan_ifp->ifindex, ip, false);
 }
 
-enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
+enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns, bool startup)
 {
 	enum zebra_dplane_result result = ZEBRA_DPLANE_REQUEST_FAILURE;
 	struct zebra_dplane_ctx *ctx;
@@ -7186,6 +7147,7 @@ enum zebra_dplane_result dplane_tc_qdisc_read(struct zebra_ns *zns)
 	ctx = dplane_ctx_alloc();
 	ctx->zd_op = DPLANE_OP_TC_QDISC_READ;
 	ctx->zd_status = ZEBRA_DPLANE_REQUEST_SUCCESS;
+	dplane_ctx_set_startup(ctx, startup);
 
 	dplane_ctx_ns_init_read(ctx, zebra_ns_get());
 

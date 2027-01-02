@@ -65,12 +65,8 @@ enum zebra_if_flags {
 	ZIF_FLAG_EVPN_MH_UPLINK = (1 << 0),
 	ZIF_FLAG_EVPN_MH_UPLINK_OPER_UP = (1 << 1),
 
-	/* Dataplane protodown-on */
+	/* Dataplane protodown-on, as the kernel was last seen to hold it */
 	ZIF_FLAG_PROTODOWN = (1 << 2),
-	/* Dataplane protodown-on Queued to the dplane */
-	ZIF_FLAG_SET_PROTODOWN = (1 << 3),
-	/* Dataplane protodown-off Queued to the dplane */
-	ZIF_FLAG_UNSET_PROTODOWN = (1 << 4),
 
 	/* LACP bypass state is set by the dataplane on a bond member
 	 * and inherited by the bond (if one or more bond members are in
@@ -188,6 +184,19 @@ struct zebra_if {
 	 * physical device.
 	 */
 	uint32_t protodown_rc;
+
+	/*
+	 * The last protodown request sent to the kernel: its identity (0:
+	 * none in this run of zebra), the flag it asks for, whether its
+	 * result is still to come, and whether a kernel event of the device
+	 * said otherwise while it was. Only its own result is evidence.
+	 */
+	struct {
+		uint32_t seq;
+		bool down;
+		bool outstanding;
+		bool contradicted;
+	} pd_req;
 
 	/* list of zebra_mac entries using this interface as destination */
 	struct list *mac_list;
@@ -307,17 +316,17 @@ extern void cli_show_affinity(struct vty *vty, const struct lyd_node *dnode,
 			      bool show_defaults);
 
 /*
- * Add (hold true) or drop one reason of the interface's protodown. The
- * interface is protodown while any reason holds it: dropping one leaves
- * it down for the others.
- */
-/*
  * Ask the kernel for FRR's reason bitfield rc (no ZEBRA_PROTODOWN_EXTERNAL),
  * whatever zebra believes the kernel holds: req_id comes back with the
  * result. The flag is asked for as rc says; another program's reason, as
  * zebra last saw it, stays recorded.
  */
 extern void zebra_if_protodown_request(struct interface *ifp, uint32_t rc, uint32_t req_id);
+/*
+ * Add (hold true) or drop one reason of the interface's protodown. The
+ * interface is protodown while any reason holds it: dropping one leaves
+ * it down for the others.
+ */
 extern int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason,
 				     bool hold);
 extern void if_ip_address_install(struct interface *ifp, struct prefix *prefix,

@@ -30,6 +30,7 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib import topotest
 from lib.common_config import kill_router_daemons, start_router_daemons
+from lib.mgmt_edit import config_rejections
 from lib.topogen import get_topogen
 
 from irb_edge_common import (
@@ -227,16 +228,19 @@ def test_zebra_restart_config_rejected():
             wait=1,
         )
     finally:
-
+        # mgmtd holds running each time it gives zebra its configuration
+        # again, and refuses an edit that comes meanwhile
         def removed():
-            config(
+            bad = config_rejections(
                 leaf1, "configure terminal\ninterface lo\n no ip address " + BAD_ADDR
             )
+            if "% could not lock running DS" in bad:
+                return "leaf1: mgmtd holds running: %s" % bad
+            assert not bad, "leaf1: the removal was rejected: %s" % bad
             if BAD_ADDR.split("/")[0] not in running_lo(leaf1):
                 return None
             return "the address is still configured"
 
-        # mgmtd refuses edits while it gives zebra its configuration
         expect(removed, count=30)
     expect(check_std, tgen, "leaf1", count=60)
     expect(check_zebra_std, leaf1, count=60)

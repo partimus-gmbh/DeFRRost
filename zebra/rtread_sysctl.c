@@ -96,7 +96,8 @@ void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx)
 	 * implementation must keep this final signal at the end after all
 	 * TC data has been read.
 	 */
-	zebra_dplane_startup_stage(ZEBRA_DPLANE_FINISHED_READING);
+	if (dplane_ctx_get_startup(ctx))
+		zebra_dplane_startup_stage(ZEBRA_DPLANE_FINISHED_READING);
 }
 
 void vlan_read(struct zebra_ns *zns)

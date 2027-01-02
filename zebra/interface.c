@@ -218,12 +218,10 @@ static int if_zebra_delete_hook(struct interface *ifp)
 	if (ifp->info) {
 		zebra_if = ifp->info;
 
-		/* If we set protodown, clear our reason now from the kernel */
-		if (ZEBRA_IF_IS_PROTODOWN(zebra_if) && zebra_if->protodown_rc &&
-		    !ZEBRA_IF_IS_PROTODOWN_ONLY_EXTERNAL(zebra_if))
-			zebra_if_update_protodown_rc(ifp, true,
-						     (zebra_if->protodown_rc &
-						      ~ZEBRA_PROTODOWN_ALL));
+		/*
+		 * A device's protodown stays as it is, FRR's reason with its
+		 * flag: the next zebra's startup sweep takes both off.
+		 */
 
 		/* Free installed address chains tree. */
 		if (zebra_if->ipv4_subnets)
@@ -1180,13 +1178,37 @@ void zebra_if_update_all_links(struct zebra_ns *zns)
 	zebra_ns_ifp_walk(zns, zif_link_fixup_cb, NULL);
 }
 
+/*
+ * Send the kernel a protodown request: the flag down, FRR's reason bit as
+ * the interface's reasons say. It becomes the interface's last request,
+ * whose result alone is evidence of the flag.
+ */
+static void if_protodown_send(struct interface *ifp, bool down, uint32_t req_id)
+{
+#ifdef HAVE_NETLINK
+	static uint32_t seq_last;
+	struct zebra_if *zif = ifp->info;
+
+	zif->pd_req.seq = ++seq_last ?: ++seq_last;
+	zif->pd_req.down = down;
+	zif->pd_req.contradicted = false;
+	zif->pd_req.outstanding =
+		dplane_intf_protodown(ifp, down, !!(zif->protodown_rc & ~ZEBRA_PROTODOWN_EXTERNAL),
+				      zif->pd_req.seq, req_id) == ZEBRA_DPLANE_REQUEST_QUEUED;
+#else
+	zlog_warn("Protodown is not supported on this platform");
+#endif
+}
+
+/*
+ * Whether a request changes nothing: the reasons are the same and the
+ * flag is what the kernel holds once the last request is done.
+ */
 static bool if_ignore_set_protodown(const struct interface *ifp, bool new_down,
 				    uint32_t new_protodown_rc)
 {
-	struct zebra_if *zif;
-	bool old_down, old_set_down, old_unset_down;
-
-	zif = ifp->info;
+	struct zebra_if *zif = ifp->info;
+	bool held;
 
 	/*
 	 * FRR does not have enough data to make this request
@@ -1194,61 +1216,23 @@ static bool if_ignore_set_protodown(const struct interface *ifp, bool new_down,
 	if (ifp->ifindex == IFINDEX_INTERNAL)
 		return true;
 
-	/* Current state as we know it */
-	old_down = !!(ZEBRA_IF_IS_PROTODOWN(zif));
-	old_set_down = !!CHECK_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN);
-	old_unset_down = !!CHECK_FLAG(zif->flags, ZIF_FLAG_UNSET_PROTODOWN);
+	if (new_protodown_rc != zif->protodown_rc)
+		return false;
+	held = zif->pd_req.outstanding ? zif->pd_req.down : !!ZEBRA_IF_IS_PROTODOWN(zif);
+	if (new_down != held)
+		return false;
 
-	if (new_protodown_rc == zif->protodown_rc) {
-		/* Early return if already down & reason bitfield matches */
-		if (new_down == old_down) {
-			if (IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug(
-					"Ignoring request to set protodown %s for interface %s (%u): protodown %s is already set (reason bitfield: old 0x%x new 0x%x)",
-					new_down ? "on" : "off", ifp->name,
-					ifp->ifindex, new_down ? "on" : "off",
-					zif->protodown_rc, new_protodown_rc);
+	if (IS_ZEBRA_DEBUG_KERNEL)
+		zlog_debug("Ignoring request to set protodown %s for interface %s (%u): protodown %s is already %s (reason bitfield: old 0x%x new 0x%x)",
+			   new_down ? "on" : "off", ifp->name, ifp->ifindex,
+			   new_down ? "on" : "off",
+			   zif->pd_req.outstanding ? "queued to dplane" : "set", zif->protodown_rc,
+			   new_protodown_rc);
 
-			frrtrace(5, frr_zebra, if_protodown, ifp, new_down, zif->protodown_rc,
-				 new_protodown_rc, 2);
+	frrtrace(5, frr_zebra, if_protodown, ifp, new_down, zif->protodown_rc, new_protodown_rc,
+		 zif->pd_req.outstanding ? 3 : 2);
 
-			return true;
-		}
-
-		/* Early return if already set queued & reason bitfield matches
-		 */
-		if (new_down && old_set_down) {
-			if (IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug(
-					"Ignoring request to set protodown %s for interface %s (%u): protodown %s is already queued to dplane (reason bitfield: old 0x%x new 0x%x)",
-					new_down ? "on" : "off", ifp->name,
-					ifp->ifindex, new_down ? "on" : "off",
-					zif->protodown_rc, new_protodown_rc);
-
-			frrtrace(5, frr_zebra, if_protodown, ifp, new_down, zif->protodown_rc,
-				 new_protodown_rc, 3);
-
-			return true;
-		}
-
-		/* Early return if already unset queued & reason bitfield
-		 * matches */
-		if (!new_down && old_unset_down) {
-			if (IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug(
-					"Ignoring request to set protodown %s for interface %s (%u): protodown %s is already queued to dplane (reason bitfield: old 0x%x new 0x%x)",
-					new_down ? "on" : "off", ifp->name,
-					ifp->ifindex, new_down ? "on" : "off",
-					zif->protodown_rc, new_protodown_rc);
-
-			frrtrace(5, frr_zebra, if_protodown, ifp, new_down, zif->protodown_rc,
-				 new_protodown_rc, 4);
-
-			return true;
-		}
-	}
-
-	return false;
+	return true;
 }
 
 int zebra_if_update_protodown_rc(struct interface *ifp, bool new_down,
@@ -1270,17 +1254,7 @@ int zebra_if_update_protodown_rc(struct interface *ifp, bool new_down,
 	frrtrace(5, frr_zebra, if_protodown, ifp, new_down, zif->protodown_rc, new_protodown_rc, 1);
 
 	zif->protodown_rc = new_protodown_rc;
-
-	if (new_down)
-		SET_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN);
-	else
-		SET_FLAG(zif->flags, ZIF_FLAG_UNSET_PROTODOWN);
-
-#ifdef HAVE_NETLINK
-	dplane_intf_update(ifp);
-#else
-	zlog_warn("Protodown is not supported on this platform");
-#endif
+	if_protodown_send(ifp, new_down, 0);
 	return 0;
 }
 
@@ -1292,13 +1266,7 @@ void zebra_if_protodown_request(struct interface *ifp, uint32_t rc, uint32_t req
 		  rc ? "on" : "off", ifp->name, ifp->ifindex, zif->protodown_rc, rc);
 	/* another program's reason stays as the kernel was seen to hold it */
 	zif->protodown_rc = rc | (zif->protodown_rc & ZEBRA_PROTODOWN_EXTERNAL);
-	UNSET_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN | ZIF_FLAG_UNSET_PROTODOWN);
-	SET_FLAG(zif->flags, rc ? ZIF_FLAG_SET_PROTODOWN : ZIF_FLAG_UNSET_PROTODOWN);
-#ifdef HAVE_NETLINK
-	dplane_intf_update_request(ifp, req_id);
-#else
-	zlog_warn("Protodown is not supported on this platform");
-#endif
+	if_protodown_send(ifp, !!rc, req_id);
 }
 
 int zebra_if_protodown_reason(struct interface *ifp, enum protodown_reasons reason, bool hold)
@@ -1352,6 +1320,10 @@ static void zebra_if_addr_update_ctx(struct zebra_dplane_ctx *ctx,
 		SET_FLAG(flags, ZEBRA_IFA_DADFAILED);
 	else
 		UNSET_FLAG(flags, ZEBRA_IFA_DADFAILED);
+
+	/* added without duplicate address detection, which a link up repeats otherwise */
+	if (dplane_ctx_intf_is_nodad(ctx))
+		SET_FLAG(flags, ZEBRA_IFA_NODAD);
 
 	/* Is there a peer or broadcast address? */
 	dest = dplane_ctx_get_intf_dest(ctx);
@@ -1412,7 +1384,7 @@ static void zebra_if_addr_update_ctx(struct zebra_dplane_ctx *ctx,
 	    !if_has_connected_with_family(ifp, AF_INET))
 		rib_update(RIB_UPDATE_KERNEL_LAST_IPV4_ADDRESS_DELETED, ZEBRA_ROUTE_ALL);
 
-	zebra_services_addr_seen(ifp, addr, op == DPLANE_OP_INTF_ADDR_ADD);
+	zebra_services_addr_seen(ifp, addr, op == DPLANE_OP_INTF_ADDR_ADD, flags);
 }
 
 static void zebra_if_update_ctx(struct zebra_dplane_ctx *ctx,
@@ -1459,20 +1431,20 @@ static void zebra_if_update_ctx(struct zebra_dplane_ctx *ctx,
 
 		frrtrace(5, frr_zebra, if_upd_ctx_dplane_result, ifp, down, pd_reason_val,
 			 dplane_ctx_get_op(ctx), 2);
+	} else
+		frrtrace(5, frr_zebra, if_upd_ctx_dplane_result, ifp, down, pd_reason_val,
+			 dplane_ctx_get_op(ctx), 0);
 
-		goto done;
+	/*
+	 * Only the result of the last request is evidence of the flag, and
+	 * only if no kernel event said otherwise while it was outstanding:
+	 * an earlier request's result tells what the kernel held before.
+	 */
+	if (zif->pd_req.outstanding && dplane_ctx_get_intf_pd_seq(ctx) == zif->pd_req.seq) {
+		zif->pd_req.outstanding = false;
+		if (dp_res == ZEBRA_DPLANE_REQUEST_SUCCESS && !zif->pd_req.contradicted)
+			COND_FLAG(zif->flags, ZIF_FLAG_PROTODOWN, down);
 	}
-
-	frrtrace(5, frr_zebra, if_upd_ctx_dplane_result, ifp, down, pd_reason_val,
-		 dplane_ctx_get_op(ctx), 0);
-
-	/* Update our info */
-	COND_FLAG(zif->flags, ZIF_FLAG_PROTODOWN, down);
-
-done:
-	/* Clear our dplane flags */
-	UNSET_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN);
-	UNSET_FLAG(zif->flags, ZIF_FLAG_UNSET_PROTODOWN);
 	if (dplane_ctx_get_req_id(ctx))
 		zebra_services_protodown_result(ifp, ctx);
 }
@@ -1742,7 +1714,9 @@ static void interface_if_protodown(struct interface *ifp, bool protodown,
 	zebra_services_protodown_seen(ifp,
 				      !!(rc_bitfield &
 					 (((uint32_t)1) << if_netlink_get_frr_protodown_r_bit())));
-
+	/* the kernel holds another flag than the request still to answer asks */
+	if (zif->pd_req.outstanding && protodown != zif->pd_req.down)
+		zif->pd_req.contradicted = true;
 
 	old_protodown = !!ZEBRA_IF_IS_PROTODOWN(zif);
 	if (protodown == old_protodown)
@@ -1756,27 +1730,15 @@ static void interface_if_protodown(struct interface *ifp, bool protodown,
 	COND_FLAG(zif->flags, ZIF_FLAG_PROTODOWN, protodown);
 
 	if (zebra_evpn_is_es_bond_member(ifp)) {
-		/* Check it's not already being sent to the dplane first */
-		if (protodown &&
-		    CHECK_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN)) {
+		/* the kernel did what zebra's last request asks for */
+		if (zif->pd_req.outstanding && protodown == zif->pd_req.down) {
 			if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug(
-					"bond mbr %s protodown on recv'd but already sent protodown on to the dplane",
-					ifp->name);
+				zlog_debug("bond mbr %s protodown %s recv'd but already sent protodown %s to the dplane",
+					   ifp->name, protodown ? "on" : "off",
+					   protodown ? "on" : "off");
 
-			frrtrace(5, frr_zebra, if_protodown, ifp, old_protodown, 0, 0, 6);
-
-			return;
-		}
-
-		if (!protodown &&
-		    CHECK_FLAG(zif->flags, ZIF_FLAG_UNSET_PROTODOWN)) {
-			if (IS_ZEBRA_DEBUG_EVPN_MH_ES || IS_ZEBRA_DEBUG_KERNEL)
-				zlog_debug(
-					"bond mbr %s protodown off recv'd but already sent protodown off to the dplane",
-					ifp->name);
-
-			frrtrace(5, frr_zebra, if_protodown, ifp, old_protodown, 0, 0, 7);
+			frrtrace(5, frr_zebra, if_protodown, ifp, old_protodown, 0, 0,
+				 protodown ? 6 : 7);
 
 			return;
 		}
@@ -1799,25 +1761,24 @@ static void interface_if_protodown(struct interface *ifp, bool protodown,
 
 		frrtrace(5, frr_zebra, if_protodown, ifp, old_protodown, 0, 0, 8);
 
-		if (old_protodown)
-			SET_FLAG(zif->flags, ZIF_FLAG_SET_PROTODOWN);
-		else
-			SET_FLAG(zif->flags, ZIF_FLAG_UNSET_PROTODOWN);
-
-		dplane_intf_update(zif->ifp);
+		if_protodown_send(ifp, old_protodown, 0);
 	}
 
 	frrtrace(5, frr_zebra, if_protodown, ifp, old_protodown, 0, 0, 5);
 }
 
-static void if_sweep_protodown(struct zebra_if *zif)
+/*
+ * At startup FRR's reason on a device is an earlier zebra's: it goes, and
+ * the flag goes with it unless another program's reason holds it. A flag
+ * without FRR's reason is not FRR's to take.
+ */
+static void if_sweep_protodown(struct zebra_if *zif, uint32_t rc_bitfield)
 {
 	bool protodown;
 
-	protodown = !!ZEBRA_IF_IS_PROTODOWN(zif);
-
-	if (!protodown)
+	if (!(rc_bitfield & (((uint32_t)1) << if_netlink_get_frr_protodown_r_bit())))
 		return;
+	protodown = !!ZEBRA_IF_IS_PROTODOWN(zif);
 
 	if (IS_ZEBRA_DEBUG_KERNEL)
 		zlog_debug("interface %s sweeping protodown %s reason 0x%x",
@@ -1828,7 +1789,7 @@ static void if_sweep_protodown(struct zebra_if *zif)
 
 	/* Only clear our reason codes, leave external if it was set */
 	UNSET_FLAG(zif->protodown_rc, ZEBRA_PROTODOWN_ALL);
-	dplane_intf_update(zif->ifp);
+	if_protodown_send(zif->ifp, zif->protodown_rc != 0, 0);
 }
 
 static void
@@ -2257,7 +2218,7 @@ static void zebra_if_dplane_ifp_handling(struct zebra_dplane_ctx *ctx)
 				else
 					UNSET_FLAG(zif->flags, ZIF_FLAG_KERNEL_PROTODOWN_SET);
 				if (startup)
-					if_sweep_protodown(zif);
+					if_sweep_protodown(zif, rc_bitfield);
 			}
 			if (IS_ZEBRA_IF_BRIDGE(ifp)) {
 				if (IS_ZEBRA_DEBUG_KERNEL)
