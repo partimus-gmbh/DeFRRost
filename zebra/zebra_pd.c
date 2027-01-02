@@ -244,16 +244,22 @@ static struct zebra_pd_action pd_decide(struct zebra_pd *pd, const struct zebra_
 struct zebra_pd_action zebra_pd_step(struct zebra_pd *pd, const struct zebra_pd_event *ev,
 				     const struct zebra_pd_env *env, int64_t now)
 {
+	struct zebra_pd_action act;
+	enum zebra_pd_want want;
+
 	pd_take(pd, ev, env, now);
+	act = pd_decide(pd, env, now);
+	if (ev->type != ZEBRA_PD_EV_START || !env->open || !env->port || !ev->old_reason ||
+	    ev->evpn)
+		return act;
 	/*
 	 * A port with the reason of an earlier zebra and none of the segment's:
-	 * nothing else would take it off. One write, in front of any request the
+	 * nothing else would take it off, also not who let go of the port before
+	 * now, that release went once. One write, in front of any request the
 	 * segment's code makes from now on.
 	 */
-	if (ev->type == ZEBRA_PD_EV_START && env->open && env->port && ev->old_reason &&
-	    !ev->evpn && !pd_asked(pd) && pd->last != ZEBRA_PD_LAST_OUT) {
-		pd->last = ZEBRA_PD_LAST_NONE;
-		return pd_write(pd, ZEBRA_PD_OUT, false, env, now);
-	}
-	return pd_decide(pd, env, now);
+	want = zebra_pd_want(pd, env->pass_due);
+	if (want == ZEBRA_PD_IN || want == ZEBRA_PD_KEEP)
+		return act;
+	return pd_write(pd, ZEBRA_PD_OUT, false, env, now);
 }

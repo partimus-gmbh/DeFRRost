@@ -819,10 +819,9 @@ void zebra_evpn_vl_vxl_ref(uint16_t vid, vni_t vni_id,
 }
 
 /* handle VLAN->VxLAN_IF deref */
-void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
-			     struct zebra_if *vxlan_zif)
+static void evpn_vl_vxl_deref_in(uint16_t vid, vni_t vni_id, struct zebra_if *vxlan_zif,
+				 ifindex_t bridge_ifindex)
 {
-	ifindex_t bridge_ifindex;
 	struct zebra_evpn_access_bd *acc_bd;
 	uint8_t tmp_cnt;
 
@@ -832,18 +831,6 @@ void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id,
 	if (!vni_id)
 		return;
 
-	/*
-	 * Use the stored bridge_ifindex rather than dereferencing
-	 * brslave_info.br_if. At zebra shutdown, vrf_terminate_single() ->
-	 * if_terminate() walks the per-VRF interface tree by name and frees
-	 * interfaces one by one; if the bridge is freed before the VxLAN
-	 * interface, the back pointer becomes a dangling reference. The
-	 * bridge_ifindex field is never invalidated this way, and
-	 * zebra_evpn_acc_vl_find_index() looks up the access-bd directly by
-	 * (vid, ifindex), avoiding the heap-use-after-free in
-	 * zebra_evpn_acc_vl_find()'s br_if->ifindex deref.
-	 */
-	bridge_ifindex = vxlan_zif->brslave_info.bridge_ifindex;
 	if (bridge_ifindex == IFINDEX_INTERNAL)
 		return;
 
@@ -908,6 +895,22 @@ void zebra_evpn_access_bd_bridge_cleanup(vlanid_t vid, struct interface *br_if,
 
 	/* if there are no other references the access_bd can be freed */
 	zebra_evpn_acc_bd_free_on_deref(acc_bd);
+}
+
+void zebra_evpn_vl_vxl_deref(uint16_t vid, vni_t vni_id, struct zebra_if *vxlan_zif)
+{
+	/*
+	 * Use the stored bridge_ifindex rather than dereferencing
+	 * brslave_info.br_if. At zebra shutdown, vrf_terminate_single() ->
+	 * if_terminate() walks the per-VRF interface tree by name and frees
+	 * interfaces one by one; if the bridge is freed before the VxLAN
+	 * interface, the back pointer becomes a dangling reference. The
+	 * bridge_ifindex field is never invalidated this way, and
+	 * zebra_evpn_acc_vl_find_index() looks up the access-bd directly by
+	 * (vid, ifindex), avoiding the heap-use-after-free in
+	 * zebra_evpn_acc_vl_find()'s br_if->ifindex deref.
+	 */
+	evpn_vl_vxl_deref_in(vid, vni_id, vxlan_zif, vxlan_zif->brslave_info.bridge_ifindex);
 }
 
 /* An L2 instance is bound to the VXLAN device zif */
@@ -1074,10 +1077,19 @@ void zebra_evpn_port_bridge_join(struct zebra_if *zif)
 		zebra_vxlan_if_vni_iterate(zif, zebra_evpn_port_vni_join, NULL);
 }
 
+/* The bridge the device leaves is br_if, bridge_ifindex can name the next one already */
+static int zebra_evpn_port_vni_leave(struct zebra_if *zif, struct zebra_vxlan_vni *vni, void *arg)
+{
+	if (!vni->vlan_given_back)
+		evpn_vl_vxl_deref_in(vni->access_vlan, vni->vni, zif,
+				     zif->brslave_info.br_if->ifindex);
+	return 0;
+}
+
 /*
  * The port zif loses its bridge, which it still has here: none of the domains
- * has it as a member any longer. A VXLAN device gives its VLANs back when they
- * leave it, or they end with the bridge.
+ * has it as a member any longer, or as the VXLAN device of its VNI. It keeps
+ * its VLANs, and has them in the next bridge (zebra_evpn_port_bridge_join()).
  */
 void zebra_evpn_port_bridge_leave(struct zebra_if *zif)
 {
@@ -1089,6 +1101,10 @@ void zebra_evpn_port_bridge_leave(struct zebra_if *zif)
 	if (bf_is_inited(zif->vlan_bitmap))
 		bf_for_each_set_bit(zif->vlan_bitmap, vid, IF_VLAN_BITMAP_MAX)
 			zebra_evpn_vl_mbr_deref(vid, zif);
+
+	if (IS_ZEBRA_VXLAN_IF_VNI(zif) ||
+	    (IS_ZEBRA_VXLAN_IF_SVD(zif) && VNI_INFO_FROM_ZEBRA_IF(zif)->vni_table))
+		zebra_vxlan_if_vni_iterate(zif, zebra_evpn_port_vni_leave, NULL);
 }
 
 static void zebra_evpn_acc_vl_json_fill(struct zebra_evpn_access_bd *acc_bd,

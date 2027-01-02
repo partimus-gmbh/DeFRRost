@@ -1083,6 +1083,113 @@ static bool leaf_let_go_while_a_member_waits(void)
 	return good;
 }
 
+/* another entry of the prefix, beside the daemon's */
+static void entry_comes(int type, uint32_t flags, uint8_t distance)
+{
+	struct nexthop_group nhg = {};
+	struct route_entry *re;
+
+	re = zebra_rib_route_entry_new(VRF_DEFAULT, type, 0, flags, 0, RT_TABLE_MAIN, 0, 0,
+				       distance, 0);
+	gateways_on(&nhg, DEVICE_BIT(B));
+	rib_add_multipath(afi, SAFI_UNICAST, &subject, NULL, re, &nhg, false, false);
+	nexthops_free(nhg.nexthop);
+}
+
+static void entry_goes(int type)
+{
+	rib_delete(afi, SAFI_UNICAST, VRF_DEFAULT, type, 0, 0, &subject, NULL, NULL, 0,
+		   RT_TABLE_MAIN, 0, 0, false);
+}
+
+/* somebody else deletes the route in the kernel, zebra asks for it again */
+static void route_deleted_in_the_kernel(int type)
+{
+	assert(kernel.first == kernel.end);
+	kernel.route.there = false;
+	rib_delete(afi, SAFI_UNICAST, VRF_DEFAULT, type, 0, ZEBRA_FLAG_SELFROUTE, &subject, NULL,
+		   NULL, 0, RT_TABLE_MAIN, 0, 0, true);
+	settle();
+	assert(kernel.end - kernel.first == 1);
+}
+
+/* The entry of the type says of the loss when its answer is there, no other one. */
+static bool loss_is_told_by(int type)
+{
+	struct route_node *rn = node();
+	struct route_entry *re;
+	bool good = true, told = false;
+
+	RNODE_FOREACH_RE (rn, re) {
+		bool tells = CHECK_FLAG(re->status, ROUTE_ENTRY_SEND_NHT_REMOVAL);
+
+		told |= tells;
+		good = good && tells == (re->type == type);
+	}
+	return good && told == (type != ZEBRA_ROUTE_ALL);
+}
+
+/* the answers come, and nobody has anything left to say */
+static bool loss_ends(void)
+{
+	static const int types[] = { ZEBRA_ROUTE_BGP, ZEBRA_ROUTE_STATIC, ZEBRA_ROUTE_SHARP,
+				     ZEBRA_ROUTE_PBR };
+	bool good = rest() && loss_is_told_by(ZEBRA_ROUTE_ALL);
+
+	for (size_t i = 0; i < array_size(types); i++)
+		entry_goes(types[i]);
+	assert(rest() && !entry());
+	kernel.route.there = false;
+	return good;
+}
+
+/*
+ * The kernel lost the daemon's route. Before the answer to zebra's request a
+ * better one is there and, first, last or not at all, one for the FIB alone.
+ */
+static bool lost_and_replaced(unsigned int override)
+{
+	bool good;
+
+	daemon_sends(DEVICE_BIT(A), 0);
+	assert(rest());
+	route_deleted_in_the_kernel(ZEBRA_ROUTE_BGP);
+	good = loss_is_told_by(ZEBRA_ROUTE_BGP);
+	if (override == 1) {
+		entry_comes(ZEBRA_ROUTE_SHARP, ZEBRA_FLAG_FIB_OVERRIDE, 10);
+		settle();
+	}
+	entry_comes(ZEBRA_ROUTE_STATIC, 0, 1);
+	if (override == 2) {
+		settle();
+		good = good && loss_is_told_by(ZEBRA_ROUTE_STATIC);
+	}
+	if (override >= 2)
+		entry_comes(ZEBRA_ROUTE_SHARP, ZEBRA_FLAG_FIB_OVERRIDE, 10);
+	settle();
+	good = good && loss_is_told_by(override ? ZEBRA_ROUTE_SHARP : ZEBRA_ROUTE_STATIC);
+	return loss_ends() && good;
+}
+
+/* The kernel lost the entry that is there for the FIB alone, the selected one stays. */
+static bool override_lost_and_replaced(bool by_another)
+{
+	bool good;
+
+	entry_comes(ZEBRA_ROUTE_STATIC, 0, 1);
+	entry_comes(ZEBRA_ROUTE_SHARP, ZEBRA_FLAG_FIB_OVERRIDE, 10);
+	assert(rest());
+	route_deleted_in_the_kernel(ZEBRA_ROUTE_SHARP);
+	good = loss_is_told_by(ZEBRA_ROUTE_SHARP);
+	if (by_another)
+		entry_comes(ZEBRA_ROUTE_PBR, ZEBRA_FLAG_FIB_OVERRIDE, 5);
+	else
+		entry_goes(ZEBRA_ROUTE_SHARP);
+	settle();
+	good = good && loss_is_told_by(by_another ? ZEBRA_ROUTE_PBR : ZEBRA_ROUTE_STATIC);
+	return loss_ends() && good;
+}
+
 /* so many things happen that the number of the next one is this */
 static void numbers_go_on(uint64_t number)
 {
@@ -1351,6 +1458,15 @@ static void every_case(const char *mode)
 			   own_gateways[where]);
 		says(mode, what, own_subnet_goes(where));
 	}
+	says(mode, "lost in the kernel, then a better one", lost_and_replaced(0));
+	says(mode, "lost in the kernel, then one for the FIB and a better one",
+	     lost_and_replaced(1));
+	says(mode, "lost in the kernel, then a better one and one for the FIB",
+	     lost_and_replaced(2));
+	says(mode, "lost in the kernel, then both at once", lost_and_replaced(3));
+	says(mode, "the one for the FIB lost, then another one for it",
+	     override_lost_and_replaced(true));
+	says(mode, "the one for the FIB lost, then it goes", override_lost_and_replaced(false));
 	/* a daemon's group is an object */
 	if (!kernel.objects)
 		return;

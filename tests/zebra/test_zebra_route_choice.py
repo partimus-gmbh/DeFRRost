@@ -44,6 +44,12 @@ for mode in ("IPv4, objects", "IPv6, objects", "IPv4, next hops in the routes"):
         "the gateway's own subnet goes, it is in a wider subnet of a device that comes",
         "the gateway's own subnet goes, it is in a wider subnet that is added to its own device",
         "the gateway's own subnet goes, it is nowhere else",
+        "lost in the kernel, then a better one",
+        "lost in the kernel, then one for the FIB and a better one",
+        "lost in the kernel, then a better one and one for the FIB",
+        "lost in the kernel, then both at once",
+        "the one for the FIB lost, then another one for it",
+        "the one for the FIB lost, then it goes",
     ) + (OBJECTS_ONLY if "objects" in mode else ()):
         TestZebraRouteChoice.okfail("%s: %s" % (mode, case))
 
