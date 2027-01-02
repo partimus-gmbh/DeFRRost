@@ -32,11 +32,11 @@ static const uint8_t wide[] = { 2, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 7
 static const struct bgp_dpath_tenant has_1 = { true, { 6500, 1 } }, has_9 = { true, { 6500, 9 } },
 				     no_id = { false, { 6500, 1 } };
 
-static void shown_case(const char *name, const uint8_t *octets, size_t size,
+/* wire goes with it */
+static void shown_wire(const char *name, struct bgp_dpath_wire *wire,
 		       const struct bgp_dpath_tenant *tenant, struct bgp_dpath_from from,
 		       const char *want_json, const char *want_text)
 {
-	struct bgp_dpath_wire *wire = octets ? bgp_dpath_wire_read(octets, size) : NULL;
 	const struct bgp_dpath_shown shown = { .wire = wire, .tenant = tenant, .from = from };
 	json_object *json = json_object_new_object();
 	const char *got_json;
@@ -60,6 +60,14 @@ static void shown_case(const char *name, const uint8_t *octets, size_t size,
 	bgp_dpath_wire_unintern(&wire);
 }
 
+static void shown_case(const char *name, const uint8_t *octets, size_t size,
+		       const struct bgp_dpath_tenant *tenant, struct bgp_dpath_from from,
+		       const char *want_json, const char *want_text)
+{
+	shown_wire(name, octets ? bgp_dpath_wire_read(octets, size) : NULL, tenant, from,
+		   want_json, want_text);
+}
+
 #define DOMAIN(global, local, isf)                                                                \
 	"{\"globalAdmin\":" global ",\"localAdmin\":" local ",\"isfSafiType\":" isf "}"
 #define EXAMPLE_STRING "\"dPath\":{\"string\":\"6500:2:128 6500:1:70\",\"length\":2,\"segments\":"
@@ -72,6 +80,23 @@ static void shown_case(const char *name, const uint8_t *octets, size_t size,
 						     "{\"domains\":[" DOMAIN("6500", "1",         \
 									     "70") "]}]}"
 #define EXAMPLE_TEXT "      D-PATH: 6500:2:ipvpn 6500:1:evpn"
+
+/* The first domain of a leak on this router: the octets do not say that it is */
+static void written_case(void)
+{
+	const struct bgp_dpath_from leaked = { .origin = BGP_DPATH_BY_GATEWAY, .leaked = true };
+	const uint8_t of_1[] = { 1, 0, 0, 0x19, 0x64, 0, 1, 70 };
+	struct bgp_dpath_wire *came = bgp_dpath_wire_read(of_1, sizeof(of_1)), *wire;
+
+	wire = bgp_dpath_wire_prepend(came,
+				      &(struct bgp_dpath_domain){ .id = { 6500, 2 }, .isf = 128 });
+	shown_wire("written here", wire, &has_9, leaked,
+		   "{" EXAMPLE_STRING "[{\"domains\":[" DOMAIN("6500", "2", "128") "," DOMAIN(
+			   "6500", "1",
+			   "70") "]}],\"writtenHere\":1},\"dPathOrigin\":\"leakedHere\"}",
+		   EXAMPLE_TEXT ", 1 written here\n");
+	bgp_dpath_wire_unintern(&came);
+}
 
 /* The longest text that a domain has, 255 times in each of 8 segments */
 static void long_case(void)
@@ -136,6 +161,7 @@ int main(void)
 	shown_case("looped", one_segment, sizeof(one_segment), &has_1, gateway,
 		   "{" ONE_SEGMENT ",\"dPathOrigin\":\"gateway\",\"dPathLoopedBy\":\"6500:1\"}",
 		   EXAMPLE_TEXT ", looped: 6500:1 is of this VRF, not leaked and not announced\n");
+	written_case();
 	long_case();
 
 	for (enum bgp_dpath_door a = 0; a < BGP_DPATH_DOORS; a++) {

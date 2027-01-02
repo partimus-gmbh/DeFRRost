@@ -13,9 +13,10 @@ class TestBgpBestPathOrder(frrtest.TestMultiOut):
 for case in [
     "which path wins where only its source is left",
     "the route that came with ACCEPT_OWN",
-    "a tenant with a domain id prefers its own routes",
+    "the domain of this router's leak puts no route of the tenant in front",
     "a redistributed route and two neighbors, in every order",
     "the fewer domains before the distance",
+    "the domains count in the table of a tenant alone",
     "which paths share the load",
     "every pair and triple, no option",
     "the order of insertion, no option",

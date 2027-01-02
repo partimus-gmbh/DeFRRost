@@ -268,6 +268,44 @@ static bool ask_shared(void)
 	return result("shared copies");
 }
 
+/*
+ * Which domains this node wrote is beside the octets: no octet says it, and what a
+ * neighbor gets reads back as a D-PATH of which none was written here.
+ */
+static bool ask_written(void)
+{
+	const struct bgp_dpath_domain first = { { 65000, 101 }, 70 },
+				      second = { { 65000, 102 }, 0 };
+	struct bgp_dpath_wire *came, *one, *two, *sent, *shared, *dup;
+
+	came = bgp_dpath_wire_read(example, sizeof(example));
+	one = bgp_dpath_wire_prepend(came, &first);
+	two = bgp_dpath_wire_prepend(one, &second);
+	expect(!bgp_dpath_of(NULL)->written && !came->path.written);
+	expect(one->path.written == 1 && one->path.length == came->path.length + 1);
+	expect(two->path.written == 2 && two->path.length == came->path.length + 2);
+
+	sent = bgp_dpath_wire_read(two->octets, two->size);
+	expect(sent && sent->size == two->size && !memcmp(sent->octets, two->octets, two->size));
+	expect(sent && sent->path.length == two->path.length && !sent->path.written);
+
+	/* the same octets and not the same value: one of each in the table, also for a copy */
+	dup = bgp_dpath_wire_dup(two);
+	expect(!dup->refcnt && dup->path.written == 2 && dup->octets != two->octets);
+	two = bgp_dpath_wire_intern(two);
+	shared = bgp_dpath_wire_intern(dup);
+	sent = bgp_dpath_wire_intern(sent);
+	expect(shared == two && two->refcnt == 2 && sent != two && bgp_dpath_wire_count() == 2);
+
+	bgp_dpath_wire_unintern(&shared);
+	bgp_dpath_wire_unintern(&two);
+	bgp_dpath_wire_unintern(&sent);
+	bgp_dpath_wire_unintern(&one);
+	bgp_dpath_wire_unintern(&came);
+	expect(!bgp_dpath_wire_count());
+	return result("the domains that this node wrote");
+}
+
 struct keyed {
 	uint32_t key;
 	uint32_t number;
@@ -362,6 +400,7 @@ int main(void)
 	good &= ask_rows();
 	good &= ask_longest();
 	good &= ask_shared();
+	good &= ask_written();
 	good &= ask_same_key();
 	good &= ask_families();
 	return good ? 0 : 1;

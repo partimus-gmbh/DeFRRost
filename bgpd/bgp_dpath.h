@@ -44,6 +44,8 @@ struct bgp_dpath_domain {
 struct bgp_dpath {
 	uint16_t length;
 	const struct bgp_dpath_domain *domain;
+	/* the first ones, which this node put there: the route reached it without them */
+	uint16_t written;
 };
 
 /* A tenant as a domain. Without an id it takes no part. */
@@ -130,13 +132,14 @@ extern enum bgp_dpath_door bgp_dpath_announce(const struct bgp_dpath_tenant *ten
 					      const struct bgp_dpath *path, bool selected);
 
 /*
- * The step of the path selection in the table of tenant behind LOCAL_PREF: below 0
- * when a is the better one. Two paths that differ here never share the load. The
- * length counts without an id too, where another node wrote it.
+ * The step of the path selection in the table of a tenant behind LOCAL_PREF (section 6.1,
+ * rule 1): below 0 when a is the better one. Two paths that differ here never share the
+ * load. The domains count that a route had when it reached this node, in a tenant without
+ * an id too. The RFC writes the domain of a leak when the route leaves the node. Two
+ * leaves that both leak a route and count that domain find the own copy and the one of
+ * the other leaf alike, can each take the other's, and withdraw their own.
  */
-extern int bgp_dpath_cmp(const struct bgp_dpath_tenant *tenant,
-			 const struct bgp_dpath_from *a_from, const struct bgp_dpath *a,
-			 const struct bgp_dpath_from *b_from, const struct bgp_dpath *b);
+extern int bgp_dpath_cmp(const struct bgp_dpath *a, const struct bgp_dpath *b);
 
 /* What an aggregate has of its contributors, added one by one */
 struct bgp_dpath_aggregate {

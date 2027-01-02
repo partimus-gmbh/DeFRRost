@@ -397,6 +397,9 @@ static const char *route_wrong(struct bgp *tenant, const struct found *r, unsign
 	if (r->id != (gateway_due ? r->source->tx_addpath.addpath_tx_id[BGP_ADDPATH_ALL] : 0) ||
 	    (gateway_due && !r->id))
 		return "another number";
+	/* a neighbor gets the domains that the source has, those written here too */
+	if (r->source && bgp_attr_get_dpath(r->attr) != bgp_attr_get_dpath(r->source->attr))
+		return "another D-PATH";
 	metric = r->source ? r->source->attr->med : 0;
 	if (tenant == red && now.map == MAP_METRIC)
 		metric = now.map_metric;
@@ -595,6 +598,9 @@ static bool domains_as_due(const char *what)
 					: size != 0)
 					ok = say(what, "another D-PATH than is due", blue,
 						 bgp_dest_get_prefix(dest));
+				if (bgp_dpath_of(has)->written != (now.red_domain ? 1 : 0))
+					ok = say(what, "another number of domains written here",
+						 blue, bgp_dest_get_prefix(dest));
 				if (!has != !bgp_attr_exists(pi->attr, BGP_ATTR_D_PATH))
 					ok = say(what, "a D-PATH without its flag", blue,
 						 bgp_dest_get_prefix(dest));
@@ -828,9 +834,13 @@ static void leaf_says(enum prefix_name name, const struct prefix_rd *prd, const 
 				{ 65000, now.leaf_domain },
 				BGP_DPATH_ISF_EVPN,
 			};
+			struct bgp_dpath_wire *of_leaf = bgp_dpath_wire_prepend(NULL, &domain);
 
+			/* it comes as octets */
 			bgp_attr_set_dpath(&attr, bgp_dpath_wire_intern(
-							  bgp_dpath_wire_prepend(NULL, &domain)));
+							  bgp_dpath_wire_read(of_leaf->octets,
+									      of_leaf->size)));
+			bgp_dpath_wire_unintern(&of_leaf);
 		}
 		bgp_attr_section_begin(&section, &attr);
 		bgp_update(leaf, (struct prefix *)&evp, 0, &attr, AFI_L2VPN, SAFI_EVPN,

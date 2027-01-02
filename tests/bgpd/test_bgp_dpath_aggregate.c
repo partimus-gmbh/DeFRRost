@@ -122,6 +122,7 @@ static struct bgp_path_info *path_add(struct bgp *bgp, afi_t afi, safi_t safi,
 				      enum bgp_copy_kind copy)
 {
 	const struct bgp_dpath_domain domain = { { 65000, 201 }, isf };
+	struct bgp_dpath_wire *written, *dpath;
 	struct prefix_rd rd;
 	struct bgp_dest *dest;
 	struct bgp_path_info *pi;
@@ -132,8 +133,15 @@ static struct bgp_path_info *path_add(struct bgp *bgp, afi_t afi, safi_t safi,
 				safi == SAFI_UNICAST ? NULL : &rd);
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
 	attr.nexthop.s_addr = htonl(0xc0000209);
-	if (isf >= 0)
-		bgp_attr_set_dpath(&attr, bgp_dpath_wire_prepend(NULL, &domain));
+	if (isf >= 0) {
+		/* a gateway's came as octets, that of a leak was written here */
+		dpath = written = bgp_dpath_wire_prepend(NULL, &domain);
+		if (safi == SAFI_EVPN || (parent && copy == BGP_COPY_EVPN_IMPORT)) {
+			dpath = bgp_dpath_wire_read(written->octets, written->size);
+			bgp_dpath_wire_unintern(&written);
+		}
+		bgp_attr_set_dpath(&attr, dpath);
+	}
 	if (partial)
 		bgp_attr_set_partial_attrs(&attr, 1ull << (BGP_ATTR_D_PATH - 1));
 	pi = info_make(ZEBRA_ROUTE_BGP, sub_type, 0, bgp->peer_self, bgp_attr_intern(&attr), dest);
@@ -243,11 +251,14 @@ static struct bgp_path_info *summary_in(struct bgp *bgp)
 	return pi;
 }
 
-static bool dpath_is(const struct bgp_path_info *pi, const uint8_t *octets, size_t size)
+static bool dpath_is(const struct bgp_path_info *pi, const uint8_t *octets, size_t size,
+		     uint16_t written)
 {
 	const struct bgp_dpath_wire *has = bgp_attr_get_dpath(pi->attr);
 
-	return has ? has->size == size && !memcmp(has->octets, octets, size) : !size;
+	return has ? has->size == size && !memcmp(has->octets, octets, size) &&
+			       has->path.written == written
+		   : !size;
 }
 
 /* What is wrong, NULL for nothing */
@@ -264,6 +275,8 @@ static const char *wrong(enum shape shape)
 			       there[KIND_LEAKED_PARTIAL];
 	const bool differ = (here && elsewhere) || there[KIND_UNKNOWN], stays = has_id && differ;
 	const bool crossed = there[KIND_FABRIC] || over_evpn || over_type;
+	/* one route that came with the domain is enough: the aggregate has passed it too */
+	const uint16_t written = over_evpn || over_type || !elsewhere ? 0 : 1;
 	struct bgp_path_info *summary = summary_in(red), *copy = summary_in(blue);
 	/* RED's domain in front of the one of the contributors */
 	uint8_t both[15] = { 2, 0, 0,	 0xfd, 0xe8, 0,	 101, crossed ? 70 : 0,
@@ -278,7 +291,7 @@ static const char *wrong(enum shape shape)
 
 	/* of two of one length the lower octets */
 	one[7] = both[14] = over_type || !over_evpn ? 0 : 70;
-	if (!dpath_is(summary, one, elsewhere && !differ ? sizeof(one) : 0))
+	if (!dpath_is(summary, one, elsewhere && !differ ? sizeof(one) : 0, written))
 		return "the D-PATH of the aggregate";
 	if (!bgp_attr_partial(summary->attr, BGP_ATTR_D_PATH) !=
 	    !(there[KIND_LEAKED_PARTIAL] && !differ))
@@ -295,9 +308,9 @@ static const char *wrong(enum shape shape)
 	if (copy && has_id) {
 		if (!elsewhere)
 			both[0] = 1;
-		if (!dpath_is(copy, both, elsewhere ? 15 : 8))
+		if (!dpath_is(copy, both, elsewhere ? 15 : 8, written + 1))
 			return "the D-PATH of BLUE's copy";
-	} else if (copy && !dpath_is(copy, one, elsewhere && !differ ? sizeof(one) : 0)) {
+	} else if (copy && !dpath_is(copy, one, elsewhere && !differ ? sizeof(one) : 0, written)) {
 		return "the D-PATH of BLUE's copy without an id";
 	}
 

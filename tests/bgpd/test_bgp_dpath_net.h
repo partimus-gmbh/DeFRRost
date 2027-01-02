@@ -90,20 +90,20 @@ enum fault {
 	FAULT_ONE_ID,
 	/* a route in VPN form counts as made here */
 	FAULT_FABRIC_AS_HOME,
-	/* the rank of a leaked copy stands behind MED */
-	FAULT_RANK_BEHIND_MED,
-	/* the rank of a leaked copy is missing */
-	FAULT_NO_RANK,
-	/* a leaked copy is behind every route from another leaf */
+	/* the domain that this leaf wrote at a leak counts like one the route came with */
+	FAULT_OWN_DOMAIN_COUNTS,
+	/* and a leaked copy is behind every route from another leaf */
 	FAULT_COPY_LAST,
+	/* a leaked copy shares the load with the tenant's own best path */
+	FAULT_COPY_SHARES,
+	/* against a redistributed route only the domains count that the other one came with */
+	FAULT_RECEIVED_BEFORE_DISTANCE,
 	/* a route at home leaks with the id of a domain that is not its tenant's */
 	FAULT_HOME_LEAKS_FOREIGN,
 	/* a redistributed route is compared with each other path, not with the best of them */
 	FAULT_DISTANCE_PAIRWISE,
 	/* a leaked EVPN route is not announced again */
 	FAULT_NOT_AGAIN,
-	/* a gateway announces every leaked path where every path is announced */
-	FAULT_GATEWAY_TELLS_ALL,
 	/* a leak is refused where the route has been in the target before */
 	FAULT_TARGET_REFUSES,
 	/* a route at home leaks without the id of its tenant */
