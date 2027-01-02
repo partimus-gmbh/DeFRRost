@@ -562,6 +562,13 @@ static bool nhg_compare_nexthops(const struct nexthop *nh1,
 	if (!nexthop_same(nh1, nh2))
 		return false;
 
+	/*
+	 * An EVPN nexthop is reached with the router MAC its route came with.
+	 * Routes through one VTEP can have different ones, each keeps its own.
+	 */
+	if (memcmp(&nh1->rmac, &nh2->rmac, ETH_ALEN))
+		return false;
+
 	return true;
 }
 
