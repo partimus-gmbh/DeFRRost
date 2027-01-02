@@ -421,6 +421,13 @@ typedef enum {
 	 * ZEBRA_VRF_INVENTORY_DONE, which ends the word: without one zebra does not know it.
 	 */
 	ZEBRA_GR_KEPT,
+	/*
+	 * zebra's "evpn mh startup-delay" for bgpd, which waits as long for the first routes
+	 * of its neighbors as zebra holds the ports for them (body: 4 octets, seconds, header
+	 * VRF_DEFAULT): behind the first ZEBRA_EVPN_FIRST_ROUTES of a session, once zebra has
+	 * read its configuration, and with each change.
+	 */
+	ZEBRA_EVPN_STARTUP_DELAY,
 } zebra_message_types_t;
 
 /* The families of ZEBRA_GR_KEPT. The EVPN state is one for all VRFs, that of the EVPN VRF. */
@@ -1705,6 +1712,9 @@ extern int32_t zapi_capabilities_decode(struct stream *s, struct zapi_cap *api);
 /* ZEBRA_GR_KEPT, the whole message and its body */
 extern void zapi_gr_kept_encode(struct stream *s, vrf_id_t vrf_id, uint8_t families);
 extern bool zapi_gr_kept_decode(struct stream *s, uint8_t *families);
+/* ZEBRA_EVPN_STARTUP_DELAY, the whole message and its body */
+extern void zapi_evpn_startup_delay_encode(struct stream *s, uint32_t seconds);
+extern bool zapi_evpn_startup_delay_decode(struct stream *s, uint32_t *seconds);
 
 static inline void zapi_route_set_blackhole(struct zapi_route *api,
 					    enum blackhole_type bh_type)

@@ -34,7 +34,7 @@ extern enum evpn_ho_use __real_bgp_evpn_df_es_use(const struct bgp_evpn_es *es,
 						  const struct bgp_evpn_es_evi *es_evi);
 extern enum evpn_ho_use __wrap_bgp_evpn_df_es_use(const struct bgp_evpn_es *es,
 						  const struct bgp_evpn_es_evi *es_evi);
-extern enum evpn_first_routes __wrap_bgp_evpn_first_routes(void);
+extern enum evpn_first_routes __wrap_bgp_evpn_first_routes(enum bgp_evpn_absent wait);
 extern bool __wrap_bgp_evpn_lease_may_open(bool is_open);
 extern bool __wrap_bgp_nht_peer_ask(struct peer *asking);
 extern struct bgp_path_nht_result __wrap_bgp_path_nht_sync(struct bgp_path_info *pi);

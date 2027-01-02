@@ -33,7 +33,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
-from lib.mgmt_edit import edit_ok
+from lib.mgmt_edit import config, edit_ok
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.evpn, pytest.mark.mgmtd]
@@ -262,9 +262,10 @@ def _times(log, wanted, limit, looks):
     return came
 
 
-# in s: what r1 waits for the End-of-RIBs of a restart, and for one that has no session
+# in s: what r1 waits for the End-of-RIBs of a restart, and for one that has no session,
+# which is its startup delay
 DEFER = 25
-NO_SESSION = 10
+NO_SESSION = 15
 
 
 def _red_is_there(r1):
@@ -281,6 +282,8 @@ def _node_is_new(r1, record_property):
     the first routes of EVPN are in, and when the route of red goes there. Where nothing
     waits that can be before bgpd has read that it logs it: then the route is there in
     front of the word, without a line."""
+    # the startup delay is zebra's own text: the next one has it from the file
+    r1.vtysh_cmd("write memory")
     r1.net.killRouterDaemons(["zebra", "bgpd"])
     log = Log(r1)
     error = r1.net.startRouterDaemons(["zebra", "bgpd"])
@@ -325,9 +328,13 @@ def r1_waits():
             edit_ok(r1, "merge", path, {"frr-bgp:bgp": data})
 
     edit_ok(r1, "remove", of_red)
+    delay = "evpn mh startup-delay %d" % NO_SESSION
+    config(r1, "configure terminal\n%s\n" % delay)
     _set("restarter")
     r1.waits_with = _set
     yield r1
+    config(r1, "configure terminal\nno %s\n" % delay)
+    r1.vtysh_cmd("write memory")
     for path in (of_red, far):
         edit_ok(r1, "remove", path)
     for path in (DEFAULT_BGP, RED_BGP):
@@ -385,7 +392,7 @@ def test_an_evpn_neighbor_is_gone_for_a_new_node(r1_waits, record_property):
 
 
 def test_an_evpn_neighbor_is_gone_for_a_helper(r1_waits, record_property):
-    "Without a restart of its own no table waits: the one neighbor has its 10 s."
+    "Without a restart of its own no table waits: the one neighbor has the startup delay."
     r1_waits.waits_with("helper")
     _far_neighbor(r1_waits)
     came, order = _node_is_new(r1_waits, record_property)

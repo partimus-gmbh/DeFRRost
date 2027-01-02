@@ -8,8 +8,9 @@
  * for up to three neighbors with graceful restart and without: every sequence of
  * EVENTS events, each a session that comes up or goes down, an End-of-RIB, a neighbor
  * that is configured or removed, or time: a second, up to one step before the next
- * limit, and up to it. Behind each the promises of the header are checked by the
- * history that the program keeps itself.
+ * limit, and up to it. In shorter sequences a neighbor passes on routes of others too, the
+ * route to it goes and comes, and zebra names another startup delay. Behind each the promises of the header are checked by
+ * the history that the program keeps itself, for both waits.
  *
  * The program runs once more for each planted fault and has to find it.
  */
@@ -26,6 +27,9 @@ struct zebra_privs_t bgpd_privs = {};
 
 #define NEIGHBORS 3
 #define EVENTS	  6
+/* with those that move the long wait alone */
+#define EVENTS_ALL 5
+#define WAITS	   BGP_EVPN_ABSENT_WAITS
 
 enum fault {
 	NO_FAULT,
@@ -37,6 +41,17 @@ enum fault {
 	STARTS_OVER,
 	NEW_IS_KNOWN,
 	ALL_BEGIN_AGAIN,
+	DELAY_NOT_ASKED,
+	DELAY_FOR_ALL,
+	DELAY_WHERE_IT_RUNS,
+	DELAY_MOVES_UNSEEN,
+	PASSING_NOT_HEARD,
+	PASSING_COUNTS_AT_ONCE,
+	PASSING_OUTLIVES,
+	ROUTE_NOT_ASKED,
+	ROUTE_BACK_UNSEEN,
+	ROUTE_BREAK_UNSEEN,
+	OVER_IS_NAMED,
 	FAULTS,
 };
 
@@ -49,26 +64,49 @@ static const char *const fault_text[] = {
 	[STARTS_OVER] = "a second session that comes back is waited for again",
 	[NEW_IS_KNOWN] = "a new neighbor is taken for one that gave its routes",
 	[ALL_BEGIN_AGAIN] = "all neighbors begin again with a new one",
+	[DELAY_NOT_ASKED] = "a missing neighbor has the short time where one node may be open",
+	[DELAY_FOR_ALL] = "a missing neighbor has the startup delay for all",
+	[DELAY_WHERE_IT_RUNS] = "a new neighbor has the startup delay on a node that runs",
+	[DELAY_MOVES_UNSEEN] = "zebra names another startup delay, and nobody looks",
+	[PASSING_NOT_HEARD] = "a neighbor passes on routes of others, and it does not count",
+	[PASSING_COUNTS_AT_ONCE] = "a neighbor that passes on counts before it gave its routes",
+	[PASSING_OUTLIVES] = "a neighbor that passed on counts behind its session",
+	[ROUTE_NOT_ASKED] = "a neighbor that can not be reached has the startup delay",
+	[ROUTE_BACK_UNSEEN] = "a route that comes back leaves the wait short",
+	[ROUTE_BREAK_UNSEEN] = "the ten seconds go on over a break of the route",
+	[OVER_IS_NAMED] = "a neighbor whose time is over is named",
 };
 
 static enum fault fault;
 static const char *found;
 static unsigned long looks;
+/* whom the last answer waits for, a bit for each neighbor */
+static unsigned int named;
 
 struct neighbor {
-	bool there, graceful, up, end_of_rib;
+	bool there, graceful, up, end_of_rib, passes_on;
 	uint64_t since;
 	/* it gave its first routes in this session, or had the time to */
 	bool gave;
 	/* it was there when all was in, and one that gave its own was up all the time since */
-	bool heard;
+	bool heard[WAITS];
 	uint64_t configured;
+	/* since when there is no route to it, 0: there is one */
+	uint64_t no_route;
+	/* for the faults: when the last one went, and the first one */
+	uint64_t route_went, route_went_first;
 };
 
 struct world {
 	struct neighbor neighbors[NEIGHBORS];
 	uint64_t now;
-	struct bgp_evpn_first_routes answer;
+	/* the startup delay of zebra, in ms */
+	uint64_t delay;
+	/* also what moves the long wait alone happens */
+	bool all_events;
+	struct bgp_evpn_first_routes answer[WAITS];
+	/* it was in, and one that gave its own was up all the time since */
+	bool was_in[WAITS];
 	/* when the daemon looks again by itself, 0: not */
 	uint64_t due;
 };
@@ -89,48 +127,107 @@ static bool in(const struct bgp_evpn_first_routes *answer)
 	return answer->state == EVPN_FIRST_ROUTES_IN;
 }
 
-static struct bgp_evpn_first_routes ask(const struct world *w, uint64_t now)
+static bool neighbor_gave(const struct neighbor *n)
 {
+	return n->there && n->up && n->gave;
+}
+
+static struct bgp_evpn_first_routes ask(const struct world *w, enum bgp_evpn_absent wait,
+					uint64_t now)
+{
+	const struct bgp_evpn_first_routes *was = &w->answer[wait];
+	uint64_t absent = bgp_evpn_absent_ms(wait, w->delay), heard = was->heard;
 	struct bgp_evpn_session sessions[NEIGHBORS];
 	struct bgp_evpn_first_routes answer;
-	uint64_t heard = w->answer.heard;
 	unsigned int count = 0;
+	bool passes_on, gave = false;
+	uint64_t no_route;
 
 	looks++;
+	if (fault == DELAY_NOT_ASKED)
+		absent = BGP_EVPN_FIRST_ROUTES_DOWN_MS;
+	else if (fault == DELAY_FOR_ALL)
+		absent = MAX(absent, w->delay);
 	for (const struct neighbor *n = w->neighbors; n < w->neighbors + NEIGHBORS; n++) {
 		if (!n->there || (fault == DOWN_NOT_ASKED && !n->up))
 			continue;
+		gave |= neighbor_gave(n);
+		passes_on = n->passes_on && fault != PASSING_NOT_HEARD;
+		if (passes_on &&
+		    (fault == PASSING_COUNTS_AT_ONCE || (fault == PASSING_OUTLIVES && !n->up)))
+			absent = BGP_EVPN_FIRST_ROUTES_DOWN_MS;
+		no_route = fault == ROUTE_NOT_ASKED			? 0
+			   : fault == ROUTE_BACK_UNSEEN			? n->route_went
+			   : fault == ROUTE_BREAK_UNSEEN && n->no_route ? n->route_went_first
+									: n->no_route;
 		sessions[count++] = (struct bgp_evpn_session){
 			.up = n->up,
 			.end_of_rib = n->end_of_rib,
 			.graceful = n->graceful && fault != OWED_LIKE_PLAIN,
+			.passes_on = passes_on,
 			.since = n->since,
 			.counted = n->configured,
+			.unreachable = no_route,
 		};
 	}
-	if (fault == STARTS_OVER || (fault == ALL_BEGIN_AGAIN && !in(&w->answer)))
+	if (fault == STARTS_OVER || (fault == ALL_BEGIN_AGAIN && !in(was)) ||
+	    fault == DELAY_WHERE_IT_RUNS)
 		heard = 0;
-	if (fault == NEW_IS_KNOWN && in(&w->answer))
+	if (fault == NEW_IS_KNOWN && in(was))
 		heard = now + 1;
-	answer = bgp_evpn_first_routes_look(sessions, count, heard, now);
-	if (fault == STAYS_IN && in(&w->answer))
+	answer = bgp_evpn_first_routes_look(sessions, count, absent, heard, now);
+	named = 0;
+	count = 0;
+	for (unsigned int i = 0; i < NEIGHBORS; i++) {
+		const struct neighbor *n = &w->neighbors[i];
+
+		if (!n->there || (fault == DOWN_NOT_ASKED && !n->up))
+			continue;
+		if (sessions[count++].awaited || (fault == OVER_IS_NAMED && !n->end_of_rib))
+			named |= 1U << i;
+	}
+	if (fault == STAYS_IN && in(was))
 		answer.state = EVPN_FIRST_ROUTES_IN;
+	if (fault == DELAY_WHERE_IT_RUNS && was->heard && gave && !in(&answer)) {
+		answer.state = EVPN_FIRST_ROUTES_HEARD;
+		answer.heard = was->heard;
+	}
 	return answer;
 }
 
 /* What the last look said is still right at now, or it is late. */
 static void check_kept(const struct world *w, uint64_t now, const char *what)
 {
-	if (ask(w, now).state != w->answer.state)
-		bad(what);
+	for (unsigned int wait = 0; wait < WAITS; wait++)
+		if (ask(w, wait, now).state != w->answer[wait].state)
+			bad(what);
+}
+
+/*
+ * When the time of a neighbor is over that has no session, by the promise: 10 seconds from
+ * the first session or from its own beginning. Where one node may be open it is the startup
+ * delay from the first session, but for a node that heard all once, and with a neighbor that
+ * passes on what others say. One without a route has 10 seconds from the time it went too,
+ * and never more than one that has a route.
+ */
+static uint64_t absent_until(const struct world *w, const struct neighbor *n, uint64_t first,
+			     bool short_one)
+{
+	const uint64_t own = MAX(first, n->configured) + 10000;
+	const uint64_t all = MAX(own, first + w->delay);
+
+	if (short_one)
+		return own;
+	return n->no_route ? MIN(all, MAX(own, n->no_route + 10000)) : all;
 }
 
 /* Behind an event: the daemon looks, and the history says what may be answered. */
 static void look(struct world *w)
 {
-	unsigned int up = 0, gave = 0, open = 0, late = 0;
-	bool has_time;
-	uint64_t first = UINT64_MAX;
+	unsigned int up = 0, gave = 0, open, late, whom;
+	uint64_t first = UINT64_MAX, last, until;
+	struct bgp_evpn_first_routes *answer;
+	bool passes_on = false, runs;
 	struct neighbor *n;
 
 	for (n = w->neighbors; n < w->neighbors + NEIGHBORS; n++) {
@@ -139,32 +236,60 @@ static void look(struct world *w)
 		n->gave |= n->end_of_rib || w->now >= n->since + own_limit(n);
 		up++;
 		gave += n->gave;
+		passes_on |= n->gave && n->passes_on;
 		first = MIN(first, n->since);
 	}
-	for (n = w->neighbors; n < w->neighbors + NEIGHBORS; n++) {
-		n->heard &= gave && n->there;
-		has_time = n->there &&
-			   (n->up ? !n->gave : up && w->now < MAX(first, n->configured) + 10000);
-		late += has_time;
-		open += has_time && !n->heard;
-	}
 
-	w->answer = ask(w, w->now);
-	w->due = w->answer.rest ? w->now + w->answer.rest : 0;
-	if (in(&w->answer) && !gave)
-		bad("in, and no session is up that gave its first routes");
-	if (in(&w->answer) && open)
-		bad("in, and a neighbor still has time");
-	if ((w->answer.state == EVPN_FIRST_ROUTES_NONE) != !w->answer.heard)
-		bad("the state is another one than the time says");
-	if (gave && !open && !in(&w->answer))
-		bad("nobody is waited for, and it is not in");
-	if (up && !w->answer.awaited != !w->answer.rest)
-		bad("one is waited for without an end");
-	if (up && w->answer.awaited != late)
-		bad("another number of neighbors is waited for");
-	for (n = w->neighbors; n < w->neighbors + NEIGHBORS; n++)
-		n->heard |= n->there && gave && !open;
+	w->due = 0;
+	for (unsigned int wait = 0; wait < WAITS; wait++) {
+		runs = w->was_in[wait] && gave;
+		open = late = whom = 0;
+		last = 0;
+		for (n = w->neighbors; n < w->neighbors + NEIGHBORS; n++) {
+			n->heard[wait] &= gave && n->there;
+			if (!n->there || !up || neighbor_gave(n))
+				continue;
+			until = n->up ? n->since + own_limit(n)
+				      : absent_until(w, n, first,
+						     wait == BGP_EVPN_ABSENT_SHORT || runs ||
+							     passes_on);
+			if (w->now >= until)
+				continue;
+			late++;
+			whom |= 1U << (n - w->neighbors);
+			open += !n->heard[wait];
+			last = MAX(last, until);
+		}
+
+		answer = &w->answer[wait];
+		*answer = ask(w, wait, w->now);
+		if (answer->rest && (!w->due || w->now + answer->rest < w->due))
+			w->due = w->now + answer->rest;
+		if (in(answer) && !gave)
+			bad("in, and no session is up that gave its first routes");
+		if (in(answer) && open)
+			bad("in, and a neighbor still has time");
+		if ((answer->state == EVPN_FIRST_ROUTES_NONE) != !answer->heard)
+			bad("the state is another one than the time says");
+		if (gave && !open && !in(answer))
+			bad("nobody is waited for, and it is not in");
+		if (up && !answer->awaited != !answer->rest)
+			bad("one is waited for without an end");
+		if (up && answer->awaited != late)
+			bad("another number of neighbors is waited for");
+		if (up && named != whom)
+			bad("another neighbor is named than the one that is waited for");
+		if (answer->over != last)
+			bad("the wait is over at another time");
+		w->was_in[wait] = runs || (gave && !open);
+		for (n = w->neighbors; n < w->neighbors + NEIGHBORS; n++)
+			n->heard[wait] |= n->there && gave && !open;
+	}
+	if (in(&w->answer[BGP_EVPN_ABSENT_LONG]) && !in(&w->answer[BGP_EVPN_ABSENT_SHORT]))
+		bad("in for one open node, and not in for the others");
+	if (w->was_in[BGP_EVPN_ABSENT_LONG] &&
+	    w->answer[BGP_EVPN_ABSENT_LONG].state != w->answer[BGP_EVPN_ABSENT_SHORT].state)
+		bad("two answers on a node that runs");
 }
 
 /* Time goes by until to. The daemon looks when it was told to. */
@@ -195,7 +320,20 @@ enum what_happens {
 	BEFORE_THE_LIMIT,
 	TO_THE_LIMIT,
 	ALL,
+	/* these move the long wait alone */
+	NO_DELAY = ALL,
+	DELAY_OF_30_S,
+	DELAY_OF_180_S,
+	PASSES_ON,
+	/* it goes, or it comes */
+	ROUTE_TURNS = PASSES_ON + NEIGHBORS,
+	ALL_WITH_THE_LONG = ROUTE_TURNS + NEIGHBORS,
 };
+
+static uint64_t delay_of(unsigned int event)
+{
+	return event == NO_DELAY ? 0 : event == DELAY_OF_30_S ? 30000 : 180000;
+}
 
 static bool happens(struct world *w, unsigned int event)
 {
@@ -214,6 +352,34 @@ static bool happens(struct world *w, unsigned int event)
 
 	/* no two of them in one step */
 	time_goes(w, w->now + 1);
+	if (event >= ROUTE_TURNS) {
+		n = &w->neighbors[event - ROUTE_TURNS];
+		if (!n->there)
+			return false;
+		n->no_route = n->no_route ? 0 : w->now;
+		if (n->no_route)
+			n->route_went = w->now;
+		if (!n->route_went_first)
+			n->route_went_first = w->now;
+		look(w);
+		return true;
+	}
+	if (event >= PASSES_ON) {
+		n = &w->neighbors[event - PASSES_ON];
+		if (!n->up || n->passes_on)
+			return false;
+		n->passes_on = true;
+		look(w);
+		return true;
+	}
+	if (event >= NO_DELAY) {
+		if (w->delay == delay_of(event))
+			return false;
+		w->delay = delay_of(event);
+		if (fault != DELAY_MOVES_UNSEEN)
+			look(w);
+		return true;
+	}
 	n = &w->neighbors[event / OF_A_NEIGHBOR];
 	switch (event % OF_A_NEIGHBOR) {
 	case COMES_UP:
@@ -226,6 +392,8 @@ static bool happens(struct world *w, unsigned int event)
 		if (!n->up)
 			return false;
 		n->up = n->end_of_rib = n->gave = false;
+		if (fault != PASSING_OUTLIVES)
+			n->passes_on = false;
 		if (fault == LOSS_NOT_SEEN)
 			return true;
 		break;
@@ -239,6 +407,7 @@ static bool happens(struct world *w, unsigned int event)
 			return false;
 		n->there = true;
 		n->configured = w->now;
+		n->no_route = n->route_went = n->route_went_first = 0;
 		break;
 	case IS_REMOVED:
 		/* one that is up goes down first */
@@ -251,7 +420,7 @@ static bool happens(struct world *w, unsigned int event)
 	return true;
 }
 
-/* From here nothing more happens: it is in after two minutes, or nobody is up. */
+/* From here nothing more happens: it is in when all limits are over, or nobody is up. */
 static void check_end(const struct world *from)
 {
 	struct world w = *from;
@@ -259,9 +428,10 @@ static void check_end(const struct world *from)
 
 	for (const struct neighbor *n = w.neighbors; n < w.neighbors + NEIGHBORS; n++)
 		up |= n->up;
-	time_goes(&w, w.now + 120000);
-	if (in(&w.answer) != up)
-		bad(up ? "it is never in" : "in without a neighbor");
+	time_goes(&w, w.now + MAX(120000, w.delay));
+	for (unsigned int wait = 0; wait < WAITS; wait++)
+		if (in(&w.answer[wait]) != up)
+			bad(up ? "it is never in" : "in without a neighbor");
 }
 
 static void walk(const struct world *from, unsigned int events)
@@ -271,7 +441,8 @@ static void walk(const struct world *from, unsigned int events)
 	check_end(from);
 	if (!events)
 		return;
-	for (unsigned int event = 0; event < ALL && !found; event++) {
+	for (unsigned int event = 0;
+	     event < (from->all_events ? ALL_WITH_THE_LONG : ALL) && !found; event++) {
 		w = *from;
 		if (happens(&w, event))
 			walk(&w, events - 1);
@@ -293,7 +464,7 @@ static void walk_all(void)
 
 	/* two neighbors are there from the start, a third can come */
 	for (unsigned int graceful = 0; graceful < 1 << NEIGHBORS && !found; graceful++) {
-		w = (struct world){ .now = 500000 };
+		w = (struct world){ .now = 500000, .delay = 180000 };
 		for (unsigned int i = 0; i < NEIGHBORS; i++) {
 			w.neighbors[i].there = i < 2;
 			w.neighbors[i].graceful = graceful >> i & 1;
@@ -307,6 +478,8 @@ static void walk_all(void)
 			if (!happens(&lost, loss[i]) && !fault)
 				bad("the loss is not what it was");
 		walk(&lost, EVENTS - 2);
+		w.all_events = true;
+		walk(&w, EVENTS_ALL);
 	}
 }
 
