@@ -5742,7 +5742,7 @@ static void bgp_packet_nhc(struct stream *s, struct bpacket_attr_vec_arr *vecarr
 	iana_safi_t pkt_safi = IANA_SAFI_UNICAST;
 	afi_t nh_afi;
 	struct bgp_path_info *exists;
-	uint16_t total;
+	size_t nnhn_sizep;
 	struct bgp_nhc *nhc = bgp_attr_get_nhc(attr);
 	const struct prefix *prefix = NULL;
 	bool forwarded;
@@ -5766,9 +5766,6 @@ static void bgp_packet_nhc(struct stream *s, struct bpacket_attr_vec_arr *vecarr
 		    bgp_path_info_mpath_count(bpi->net) < 2;
 
 	prefix = bgp_dest_get_prefix(bpi->net);
-
-	total = bgp_path_info_mpath_count(bpi->net) * IPV4_MAX_BYTELEN;
-	total += IPV4_MAX_BYTELEN; /* Next-hop BGP ID */
 
 	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS | BGP_ATTR_FLAG_EXTLEN |
 			       (forwarded ? bgp_attr_partial(attr, BGP_ATTR_NHC) : 0));
@@ -5818,13 +5815,18 @@ static void bgp_packet_nhc(struct stream *s, struct bpacket_attr_vec_arr *vecarr
 			zlog_debug("%pBP: Sending NHC TLV (%d) for %pFX", peer,
 				   BGP_ATTR_NHC_TLV_NNHN, prefix);
 		stream_putw(s, BGP_ATTR_NHC_TLV_NNHN);
-		stream_putw(s, total);
-		stream_put_ipv4(s, bpi->peer->local_id.s_addr);
-		stream_put_ipv4(s, bpi->peer->remote_id.s_addr);
+		nnhn_sizep = stream_get_endp(s);
+		stream_putw(s, 0);
+		stream_put_ipv4(s, bpi->peer->local_id.s_addr); /* Next-hop BGP ID */
 
-		for (exists = bgp_path_info_mpath_first(bpi); exists;
+		/*
+		 * The nodes are those this router forwards to, the selected path
+		 * and its members, also where bpi is another path (Add-Path).
+		 */
+		for (exists = bgp_dest_selected(bpi->net); exists;
 		     exists = bgp_path_info_mpath_next(exists))
 			stream_put_ipv4(s, exists->peer->remote_id.s_addr);
+		stream_putw_at(s, nnhn_sizep, stream_get_endp(s) - nnhn_sizep - 2);
 	}
 	/* End NNHN TLV */
 
