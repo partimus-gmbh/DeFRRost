@@ -44,6 +44,7 @@
 #include "bgpd/bgp_evpn_base_fate.h"
 #include "bgpd/bgp_evpn_bd_bind.h"
 #include "bgpd/bgp_evpn_bd_link.h"
+#include "bgpd/bgp_evpn_consumer.h"
 #include "bgpd/bgp_evpn_link_bind.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model.h"
@@ -1340,6 +1341,34 @@ static int mevpn_ipvrf_bind_do(struct mevpn_ipvrf *ip, enum bgp_evpn_link_bind_i
 	return ret;
 }
 
+/*
+ * An IP-VRF without an L3VNI has no binding: zebra has no word about it, and it
+ * asks zebra for none. All that is to be decided behind an event is whether its
+ * import runs, where at says. ends: the IP-VRF does, vrf_goes: its Linux VRF does,
+ * whose number the instance still has.
+ */
+static void mevpn_consumer_decide(const struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at,
+				  bool ends, bool vrf_goes)
+{
+	const struct bgp_evpn_consumer_facts facts = {
+		.declared = !ip->l3vni && !ends,
+		.evpn = mevpn.on,
+		.instance = at->bgp_vrf,
+		.vrf = at->bgp_vrf && at->bgp_vrf->vrf_id != VRF_UNKNOWN && !vrf_goes,
+	};
+
+	switch (bgp_evpn_consumer_decide(&facts, at->bgp_vrf && bgp_evpn_is_consumer(at->bgp_vrf))) {
+	case BGP_EVPN_CONSUMER_NOTHING:
+		break;
+	case BGP_EVPN_CONSUMER_START:
+		bgp_evpn_consumer_start(at->bgp_vrf);
+		break;
+	case BGP_EVPN_CONSUMER_END:
+		bgp_evpn_consumer_end(at->bgp_vrf);
+		break;
+	}
+}
+
 /* One input of ip's binding that carries no observation, where at says. */
 static int mevpn_ipvrf_bind(struct mevpn_ipvrf *ip, enum bgp_evpn_link_bind_input input,
 			    const struct mevpn_ipvrf_at *at)
@@ -1356,6 +1385,10 @@ static int mevpn_ipvrf_bind(struct mevpn_ipvrf *ip, enum bgp_evpn_link_bind_inpu
  */
 static void mevpn_ipvrf_evaluate(struct mevpn_ipvrf *ip, const struct mevpn_ipvrf_at *at)
 {
+	if (!ip->l3vni) {
+		mevpn_consumer_decide(ip, at, false, false);
+		return;
+	}
 	mevpn_ipvrf_bind_current(ip, at);
 	mevpn_ipvrf_reason_set(ip, mevpn_rd_reason(&ip->rd, ip->detail, sizeof(ip->detail)));
 	mevpn_ipvrf_bind_do(ip,
@@ -1387,7 +1420,7 @@ static void mevpn_ipvrfs_absent_mark(uint32_t id)
 	struct mevpn_ipvrf *ip;
 
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip)
-		if (!ip->replay_pending && !ip->replay_wanted)
+		if (ip->l3vni && !ip->replay_pending && !ip->replay_wanted)
 			mevpn_ipvrf_replay_ended(ip, "full replay", id);
 }
 
@@ -1541,7 +1574,7 @@ static void mevpn_put_u32(uint8_t *pnt, uint32_t value)
 /*
  * The RD of the EVPN instance entry (a bridge domain's or an IP-VRF's
  * domain entry) whose VNI is vni: auto (rd/auto-index, else the VNI; a VNI
- * above 65535 is refused by the rules) or configured, encoded as
+ * above 65535 is refused by the rules; 0: an IP-VRF without one) or configured, encoded as
  * str2prefix_rd() encodes its type and printed as bgpd prints it.
  */
 static void mevpn_rd_read(struct mevpn_rd *rd, const struct lyd_node *entry, vni_t vni,
@@ -1558,7 +1591,8 @@ static void mevpn_rd_read(struct mevpn_rd *rd, const struct lyd_node *entry, vni
 	rd->pretty[0] = '\0';
 	rd->automatic = true;
 	rd->want_index = vni <= UINT16_MAX ? vni : 0;
-	if (!node)
+	/* an IP-VRF without an L3VNI originates nothing: what is written claims no RD */
+	if (!node || !vni)
 		return;
 	/* the cases of the choice are the children of the container */
 	LY_LIST_FOR (lyd_child(node), kind) {
@@ -2029,7 +2063,7 @@ static void mevpn_domain_apply(struct bgp *base, const struct lyd_node *domain)
 		bgp_evpn_resolve_overlay_index_unset(base);
 }
 
-/* The IP-VRFs new declares (darr), in the order of the tree. */
+/* The IP-VRFs new declares (darr), in the order of the tree. One without an L3VNI has 0. */
 static struct mevpn_ipdecl *mevpn_ipdecls(const struct lyd_node *new)
 {
 	const struct lyd_node *vrf, *entry;
@@ -2039,10 +2073,9 @@ static struct mevpn_ipdecl *mevpn_ipdecls(const struct lyd_node *new)
 	for (vrf = bgp_model_tenant_next(new, NULL); vrf; vrf = bgp_model_tenant_next(new, vrf))
 		for (entry = bgp_model_ipvrf_next(vrf, NULL); entry;
 		     entry = bgp_model_ipvrf_next(vrf, entry)) {
-			if (!yang_dnode_exists(entry, "evpn/l3vni"))
-				continue;
 			d = darr_appendz(decls);
-			d->l3vni = yang_dnode_get_uint32(entry, "evpn/l3vni");
+			if (yang_dnode_exists(entry, "evpn/l3vni"))
+				d->l3vni = yang_dnode_get_uint32(entry, "evpn/l3vni");
 			d->domain = yang_dnode_get_string(entry, "name");
 			d->tenant = yang_dnode_get_string(vrf, "name");
 			d->vrf = bgp_model_tenant_vrf(vrf);
@@ -2139,6 +2172,11 @@ static void mevpn_ipvrf_retire(struct mevpn_ipvrf *ip)
 {
 	struct mevpn_ipvrf_at at = { .bgp_vrf = mevpn_ipvrf_instance(ip) };
 
+	if (!ip->l3vni) {
+		mevpn_consumer_decide(ip, &at, true, false);
+		mevpn_ipvrf_free(ip, &at);
+		return;
+	}
 	mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_RETIRE, &at);
 }
 
@@ -2469,7 +2507,8 @@ static void mevpn_domain_objects_apply(const struct lyd_node *new)
 			mevpn_ipvrfs_l3vni_add(&mevpn_ipvrfs_by_l3vni, ip);
 			/* published in no instance yet: its first evaluation finds one */
 			ip_at.bgp_vrf = NULL;
-			mevpn_ipvrf_bind_do(ip, BGP_EVPN_LINK_IN_MADE, &ip_at);
+			if (ip->l3vni)
+				mevpn_ipvrf_bind_do(ip, BGP_EVPN_LINK_IN_MADE, &ip_at);
 		}
 		mevpn_rd_read(&ip->rd, ipd->entry, ipd->l3vni, base->asnotation);
 	}
@@ -3011,7 +3050,8 @@ void bgp_model_evpn_zebra_connected(void)
 	frr_each (mevpn_ipvrfs, &mevpn_ipvrfs_list, ip) {
 		ip->replay_wanted = false;
 		ip->replay_pending = 0;
-		mevpn_ipvrf_bind_step(ip, BGP_EVPN_LINK_IN_ZEBRA_UP);
+		if (ip->l3vni)
+			mevpn_ipvrf_bind_step(ip, BGP_EVPN_LINK_IN_ZEBRA_UP);
 	}
 	/* EVPN off: asked when it goes on */
 	mevpn_request_all();
@@ -3146,7 +3186,9 @@ void bgp_model_evpn_vrf_away(struct bgp *bgp_vrf)
 	struct mevpn_ipvrf_at at = { .bgp_vrf = bgp_vrf };
 
 	/* zebra's observation names the VRF's id: it goes with it */
-	if (ip)
+	if (ip && !ip->l3vni)
+		mevpn_consumer_decide(ip, &at, false, true);
+	else if (ip)
 		mevpn_ipvrf_bind(ip, BGP_EVPN_LINK_IN_AWAY, &at);
 	else if (bgp_vrf->l3vni)
 		bgp_evpn_local_l3vni_del_bgp(bgp_vrf, bgp_vrf->l3vni);
@@ -3179,8 +3221,11 @@ void bgp_model_evpn_ipvrf_synced(struct bgp *bgp_vrf)
 void bgp_model_evpn_vrf_back(struct bgp *bgp_vrf)
 {
 	struct mevpn_ipvrf *ip = mevpn_ipvrf_of(bgp_vrf);
+	struct mevpn_ipvrf_at at = { .bgp_vrf = bgp_vrf };
 
-	if (ip)
+	if (ip && !ip->l3vni)
+		mevpn_consumer_decide(ip, &at, false, false);
+	else if (ip)
 		mevpn_ipvrf_request(ip);
 }
 
@@ -3245,6 +3290,8 @@ void bgp_model_evpn_vrf_rd_none(const struct bgp *bgp_vrf, char *buf, size_t siz
 
 	if (!ip)
 		strlcpy(buf, "no IP-VRF is declared for it", size);
+	else if (!ip->l3vni)
+		strlcpy(buf, "not needed: originates nothing", size);
 	else if (mevpn_rd_reason(&ip->rd, buf, size) == MEVPN_OK)
 		strlcpy(buf, bgp_rd_none_text(ip->rd.status), size);
 }

@@ -606,7 +606,7 @@ static void endpoint_cases(void)
 	unparsed("endpoint: a tenant names one that is not there",
 		 ENDPOINT_USERS(ENDPOINT("a", SOURCE("192.0.2.11")), L3VNI_4001, NAMES("b"),
 				NAMES("a")));
-	unparsed("endpoint: a tenant without an L3VNI names one",
+	accepted("endpoint: a tenant without an L3VNI names one",
 		 ENDPOINT_USERS(ENDPOINT("a", SOURCE("192.0.2.11")), "", NAMES("a"), NAMES("a")));
 	unparsed("endpoint: one without an address",
 		 SVC(DOM_ENDPOINTS(ENDPOINT("a", "\"udp-port\":4789"))));
@@ -1323,8 +1323,9 @@ static void inventory_cases(void)
 		     parsed(TREE(VRF_DFLT_ENTRY "," RED_L3("", ",\"evpn\":{\"l3vni\":4001}"),
 				 DOM_ONLY)),
 		     "L3 dc/RED 4001 - RED");
-	inventory_of("inventory: an l3vpn domain entry without l3vni has no instance",
-		     parsed(TREE(VRF_DFLT_ENTRY "," RED_L3("", ""), DOM_ONLY)), "");
+	inventory_of("inventory: an l3vpn domain entry without l3vni has none of its own",
+		     parsed(TREE(VRF_DFLT_ENTRY "," RED_L3("", ""), DOM_ONLY)),
+		     "L3 dc/RED 0 - RED");
 	inventory_of("inventory: a vpls and a vrf entry of one name are two keys",
 		     parsed(TREE(VRF_DFLT_ENTRY "," RED_L3("", ",\"evpn\":{\"l3vni\":4001}"),
 				 DOM_ONLY "," VPLS_RED)),

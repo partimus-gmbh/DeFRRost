@@ -289,6 +289,8 @@ extern int bgp_evpn_local_l3vni_add(vni_t vni, vrf_id_t vrf_id,
  * an L3VNI that no IP-VRF publishes.
  */
 extern int bgp_evpn_local_l3vni_del_bgp(struct bgp *bgp_vrf, vni_t l3vni);
+extern void bgp_evpn_consumer_start(struct bgp *bgp_vrf);
+extern void bgp_evpn_consumer_end(struct bgp *bgp_vrf);
 /* The same for the instance that vrf_id leads to. */
 extern int bgp_evpn_local_l3vni_del(vni_t vni, vrf_id_t vrf_id);
 extern void bgp_evpn_instance_down(struct bgp *bgp);
@@ -320,6 +322,7 @@ extern void bgp_evpn_show_remote_ip_hash(struct hash_bucket *bucket,
 					 void *args);
 extern void bgp_evpn_show_vni_svi_hash(struct hash_bucket *bucket, void *args);
 extern bool bgp_evpn_is_gateway_ip_resolved(struct bgp_nexthop_cache *bnc);
+extern void bgp_evpn_consumers_gateways_judge(void);
 extern void
 bgp_evpn_handle_resolve_overlay_index_set(struct hash_bucket *bucket,
 					  void *arg);

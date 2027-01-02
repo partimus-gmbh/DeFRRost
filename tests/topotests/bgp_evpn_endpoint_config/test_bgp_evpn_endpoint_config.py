@@ -708,20 +708,13 @@ def test_device_without_an_address_under_an_endpoint(vni):
 
 
 def test_endpoint_edits_refused():
-    "A name that is not there, a tenant without an L3VNI, an endpoint in use"
+    "A name that is not there, an endpoint in use"
     pe1 = _gears()[0]
     edits_refused(
         pe1,
         _endpoint_edits({"a": (SOURCE[100], 4789)}, {100: "b"}),
         "endpoint",
         [SERVICES],
-    )
-    edits_refused(
-        pe1,
-        _endpoint_edits({"a": (SOURCE[500], 4789)}, {500: "a"})
-        + [("remove", NAMES[500] + "/evpn/l3vni", None)],
-        "l3vni",
-        [SERVICES, "/frr-vrf:vrf"],
     )
     with _endpoints({"a": (SOURCE[100], 4789)}, {100: "a"}):
         edits_refused(pe1, [("remove", ENDPOINT % "a", None)], "endpoint", [SERVICES])

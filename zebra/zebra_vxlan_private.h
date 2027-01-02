@@ -125,7 +125,16 @@ extern void zl3vni_remote_flush(struct zebra_l3vni *zl3vni);
  */
 extern void zl3vni_svd_release(struct zebra_l3vni *zl3vni);
 extern void zl3vni_svd_hold(struct zebra_l3vni *zl3vni, bool write);
-/* The router MAC of the next hop ip there, NULL if no L3VNI has it on the device */
+/*
+ * The same of a tenant without an L3VNI, whose next hops are hops, on svd_if, and
+ * their end. A hold gives a neighbor to each that has none, write: the kernel gets
+ * them all again.
+ */
+extern void zebra_vxlan_hops_release(struct zebra_neigh_db_head *hops);
+extern void zebra_vxlan_hops_hold(struct zebra_neigh_db_head *hops, vrf_id_t tenant,
+				  struct interface *svd_if, bool write);
+extern void zebra_vxlan_hops_end(struct zebra_neigh_db_head *hops);
+/* The router MAC of the next hop ip there, NULL if no tenant has it on the device */
 extern const struct ethaddr *zebra_vxlan_svd_nh_mac(const struct interface *svd_if,
 						    const struct ipaddr *ip);
 

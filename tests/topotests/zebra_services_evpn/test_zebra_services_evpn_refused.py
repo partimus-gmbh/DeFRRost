@@ -240,15 +240,15 @@ NOT_BUILT_CASES += [
 
 # frr-bgp's rules run before frr-services' in mgmtd (bgpd/bgp_model.h): this
 # module writes no BGP in vrf default, so a leaf that only bgpd applies is refused
-# for that; a bridge domain's subnet routes need the tenant's L3VNI. The path
+# for that; a bridge domain's subnet routes need the tenant's entry. The path
 # is the same.
 NO_BASE = (
     "bgpd applies this EVPN setting in the EVPN of the domain's underlay-vrf: "
     "write its BGP with an autonomous-system"
 )
-SUBNET_NO_L3VNI = (
+SUBNET_NO_DOMAIN = (
     "subnet routes are IP prefix routes of the tenant's IP-VRF: "
-    "write l3vni in the entry of this domain of the l3vpn block of the vpls's vrf"
+    "write an entry of this domain in the l3vpn block of the vpls's vrf"
 )
 SUBNET_NO_VRF = (
     "advertise-subnet-prefix-route needs vrf: "
@@ -263,7 +263,10 @@ TENANT_NO_AS = (
 def refusal(case_id, xpath):
     "The text mgmtd refuses the case with."
     if case_id == "bd-subnet-route":
-        return xpath + ": " + SUBNET_NO_L3VNI
+        return xpath + ": " + SUBNET_NO_DOMAIN
+    # such a setting gives the tenant BGP, with or without an l3vni
+    if case_id.startswith("ipvrf-"):
+        return TENANT_NO_AS
     return xpath + ": " + NO_BASE
 
 

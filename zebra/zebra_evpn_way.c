@@ -26,10 +26,12 @@ enum evpn_way evpn_way_decide(const struct evpn_way_facts *f)
 	if (!f->vrf)
 		return EVPN_WAY_NO_VRF;
 	if (!f->l3vni) {
-		/* a tenant without an instance has a way for a downstream VNI alone */
-		if (f->own || !f->target)
+		/* without an instance there is a way for a downstream VNI alone */
+		if (f->own || !f->target || !f->consumer)
 			return EVPN_WAY_NO_L3VNI;
-		return way_of_target(f);
+		if (!f->consumer_up)
+			return EVPN_WAY_CONSUMER_DOWN;
+		return f->consumer_reaches ? EVPN_WAY_CONSUMER_DEVICE : EVPN_WAY_CONSUMER_FAMILY;
 	}
 	if (f->own != f->l3vni)
 		return EVPN_WAY_VNI_MISMATCH;
@@ -38,9 +40,9 @@ enum evpn_way evpn_way_decide(const struct evpn_way_facts *f)
 	return f->target ? way_of_target(f) : EVPN_WAY_SVI;
 }
 
-bool evpn_way_holds(vni_t l3vni, vni_t own)
+bool evpn_way_holds(vni_t l3vni, bool consumer, vni_t own)
 {
-	return l3vni && own == l3vni;
+	return l3vni ? own == l3vni : consumer && !own;
 }
 
 static bool same_if(struct zevpn_if_id a, struct zevpn_if_id b)

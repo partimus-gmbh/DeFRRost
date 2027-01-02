@@ -15,8 +15,19 @@
 
 #define ANY -1
 
-/* The L3VNI of the VRF that the next hop names */
-enum way_instance { INSTANCE_NONE, INSTANCE_DOWN, INSTANCE_UP, INSTANCES };
+/*
+ * The L3VNI of the VRF that the next hop names. CONSUMER: it takes routes without
+ * one and has its device, has none, or one whose address is of another family.
+ */
+enum way_instance {
+	INSTANCE_NONE,
+	INSTANCE_DOWN,
+	INSTANCE_UP,
+	CONSUMER_UP,
+	CONSUMER_DOWN,
+	CONSUMER_FAMILY,
+	INSTANCES
+};
 
 /* The next hop's own identity, beside the VNI that the tenant's L3VNI has now */
 enum way_own { OWN_NONE, OWN_OTHER, OWN_FITS, OWNS };
@@ -40,12 +51,19 @@ static const struct way_row way_rows[] = {
 	/* nobody stands in for a tenant that is gone */
 	{ 0, ANY, ANY, ANY, ANY, ANY, ANY, EVPN_WAY_NO_VRF },
 
-	/* a tenant without an L3VNI: a downstream VNI alone, on a device that is lent */
-	{ 1, INSTANCE_NONE, OWN_OTHER, ANY, ANY, ANY, ANY, EVPN_WAY_NO_L3VNI },
-	{ 1, INSTANCE_NONE, OWN_NONE, 0, ANY, ANY, ANY, EVPN_WAY_NO_L3VNI },
-	{ 1, INSTANCE_NONE, OWN_NONE, 1, ANY, 1, ANY, EVPN_WAY_TABLE_DEVICE },
-	{ 1, INSTANCE_NONE, OWN_NONE, 1, ANY, 0, 1, EVPN_WAY_TARGET_DEVICE },
-	{ 1, INSTANCE_NONE, OWN_NONE, 1, ANY, 0, 0, EVPN_WAY_NO_DEVICE },
+	/* nobody lends a device to a VRF that takes no routes */
+	{ 1, INSTANCE_NONE, ANY, ANY, ANY, ANY, ANY, EVPN_WAY_NO_L3VNI },
+
+	/* a tenant without an L3VNI: a downstream VNI alone, on its own device alone */
+	{ 1, CONSUMER_UP, OWN_OTHER, ANY, ANY, ANY, ANY, EVPN_WAY_NO_L3VNI },
+	{ 1, CONSUMER_DOWN, OWN_OTHER, ANY, ANY, ANY, ANY, EVPN_WAY_NO_L3VNI },
+	{ 1, CONSUMER_FAMILY, OWN_OTHER, ANY, ANY, ANY, ANY, EVPN_WAY_NO_L3VNI },
+	{ 1, CONSUMER_UP, OWN_NONE, 0, ANY, ANY, ANY, EVPN_WAY_NO_L3VNI },
+	{ 1, CONSUMER_DOWN, OWN_NONE, 0, ANY, ANY, ANY, EVPN_WAY_NO_L3VNI },
+	{ 1, CONSUMER_FAMILY, OWN_NONE, 0, ANY, ANY, ANY, EVPN_WAY_NO_L3VNI },
+	{ 1, CONSUMER_UP, OWN_NONE, 1, ANY, ANY, ANY, EVPN_WAY_CONSUMER_DEVICE },
+	{ 1, CONSUMER_DOWN, OWN_NONE, 1, ANY, ANY, ANY, EVPN_WAY_CONSUMER_DOWN },
+	{ 1, CONSUMER_FAMILY, OWN_NONE, 1, ANY, ANY, ANY, EVPN_WAY_CONSUMER_FAMILY },
 
 	/* the VNI that the tenant had before, or none while it has one: nobody lends either */
 	{ 1, ANY, OWN_NONE, ANY, ANY, ANY, ANY, EVPN_WAY_VNI_MISMATCH },
@@ -71,10 +89,11 @@ struct hold_row {
 };
 
 static const struct hold_row hold_rows[] = {
-	{ INSTANCE_NONE, ANY, false },
-	{ ANY, OWN_NONE, false },
-	{ ANY, OWN_OTHER, false },
-	{ ANY, OWN_FITS, true },
+	{ INSTANCE_NONE, ANY, false },	   { CONSUMER_UP, OWN_NONE, true },
+	{ CONSUMER_DOWN, OWN_NONE, true }, { CONSUMER_FAMILY, OWN_NONE, true },
+	{ CONSUMER_UP, ANY, false },	   { CONSUMER_DOWN, ANY, false },
+	{ CONSUMER_FAMILY, ANY, false },   { ANY, OWN_NONE, false },
+	{ ANY, OWN_OTHER, false },	   { ANY, OWN_FITS, true },
 };
 
 /* What an L3VNI offered at its last look, beside what it offers now */

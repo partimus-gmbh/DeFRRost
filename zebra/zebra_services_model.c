@@ -1029,12 +1029,15 @@ struct zevpn_inst_entry *zsvc_inventory_build(const struct lyd_node *tree)
 	for (vrf = zsvc_vrf_first(tree); vrf; vrf = zsvc_vrf_next(vrf)) {
 		name = yang_dnode_get_string(vrf, "name");
 		LY_LIST_FOR (svc_l3vpn_child(vrf), dom) {
-			if (strcmp(dom->schema->name, "domain") ||
-			    !yang_dnode_exists(dom, "evpn/l3vni"))
+			if (strcmp(dom->schema->name, "domain"))
 				continue;
-			svc_inventory_add(&inv, ZEVPN_INST_L3, dom, name,
-					  yang_dnode_get_uint32(dom, "evpn/l3vni"),
-					  zsvc_vrf_linux(vrf, NULL));
+			if (yang_dnode_exists(dom, "evpn/l3vni"))
+				svc_inventory_add(&inv, ZEVPN_INST_L3, dom, name,
+						  yang_dnode_get_uint32(dom, "evpn/l3vni"),
+						  zsvc_vrf_linux(vrf, NULL));
+			else
+				svc_inventory_add(&inv, ZEVPN_INST_CONSUMER, dom, name, 0,
+						  zsvc_vrf_linux(vrf, NULL));
 		}
 	}
 	return inv;
