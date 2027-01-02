@@ -2845,6 +2845,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	zif->es_info.es = NULL;
 	es->zif = NULL;
 	es->attached_ifindex = IFINDEX_INTERNAL;
+	es->df_pref = 0;
 
 	/* clear all local flags associated with the ES */
 	es->flags &= ~(ZEBRA_EVPNES_OPER_UP | ZEBRA_EVPNES_BR_PORT

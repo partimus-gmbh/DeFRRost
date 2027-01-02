@@ -3070,6 +3070,42 @@ with :file:`/etc/frr/services.json`:
                           "ipv6":{"link-local":"fe80::1",
                                   "address":["2001:db8:100::1"]}}]}}]}}
 
+.. _evpn-es-changes:
+
+Ethernet segments and their bonds
+---------------------------------
+
+An entry of ``/frr-services:services/ethernet-segment`` (:ref:`bgp`, *EVPN
+Multihoming*) names its bond by the name of the device. Entries and bonds come in
+any order, and zebra compares them after each commit and each message of the
+kernel about a device:
+
+- A bond that is deleted ends its segment, and the next bond of that name gets
+  it.
+- A bond that gets another name, up or down, leaves the segment of its old name.
+  If an entry has the new name, it gets the segment of that one.
+- Entries can swap their bonds or their ESIs in one commit. An entry that only
+  gets another name keeps its segment as it is, no route is sent again.
+- An entry is attached also while there is no EVPN domain. The segment is
+  announced when there is one.
+
+``show evpn es`` has the entries that are not attached too, with the reason.
+
+What a change costs:
+
+- With another ESI or another bond the hosts of the segment are learned again,
+  and this node sends no broadcast to it for 3 seconds. While the port is held
+  down, by the startup delay or without an uplink, its link can come up for a
+  moment.
+- The nodes of a segment need the same ESI. When it is changed on one of them,
+  the nodes have two segments until the others follow, and both send the
+  overlay's broadcast to the host.
+- An entry that is removed leaves its port open. Shut the port first if the host
+  must not use it alone.
+
+A bond whose name has a character outside of ASCII cannot be named, and the ESIs
+of all zeros and all ones are reserved.
+
 .. _evpn-es-filters:
 
 Broadcast on an all-active Ethernet segment

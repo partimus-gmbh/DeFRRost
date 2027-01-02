@@ -345,6 +345,17 @@ out and converts the rest of the file.  It prints a note for each line it
 dropped and the number of segments left out.  The node then starts without
 these segments.
 
+What was saved before the upgrade in another way is not converted:
+
+- A record of the commit history (``rollback SLOT`` of the MD-CLI) that holds
+  one of these lines does not parse.  The rollback is refused and nothing
+  changes.  Ten commits after the upgrade no such record is left.
+- A JSON file that the MD-CLI saved never held the segments.  ``load replace``
+  of it takes them out of the candidate, and the commit opens their ports.  Add
+  the entries before the commit, ``compare`` shows what is missing.
+
+The version before the upgrade does not know the list and refuses a file that
+has it.  Go back with the old file.
 
 
 .. _terminal-mode-commands:
