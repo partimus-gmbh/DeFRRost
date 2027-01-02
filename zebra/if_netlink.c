@@ -531,7 +531,9 @@ static void netlink_interface_update_l2info(struct zebra_dplane_ctx *ctx,
 		dplane_ctx_set_ifp_vlan_info(ctx, &vlan_info);
 		break;
 	case ZEBRA_IF_VXLAN:
-		netlink_extract_vxlan_info(link_data, &vxlan_info);
+		/* the link is read only when the data parsed in full */
+		if (netlink_extract_vxlan_info(link_data, &vxlan_info) == 0)
+			dplane_ctx_set_ifp_typed_link_read(ctx, true);
 		vxlan_info.link_other_ns = link_other_ns;
 		if (link_other_ns)
 			vxlan_info.ifindex_link = IFINDEX_INTERNAL;
@@ -539,14 +541,16 @@ static void netlink_interface_update_l2info(struct zebra_dplane_ctx *ctx,
 		break;
 	case ZEBRA_IF_GRE:
 	case ZEBRA_IF_GRETAP:
-		netlink_extract_gre_info(link_data, &gre_info, false);
+		if (netlink_extract_gre_info(link_data, &gre_info, false) == 0)
+			dplane_ctx_set_ifp_typed_link_read(ctx, true);
 		if (link_other_ns)
 			gre_info.ifindex_link = IFINDEX_INTERNAL;
 		dplane_ctx_set_ifp_gre_info(ctx, &gre_info);
 		break;
 	case ZEBRA_IF_IP6GRE:
 	case ZEBRA_IF_IP6GRETAP:
-		netlink_extract_gre_info(link_data, &gre_info, true);
+		if (netlink_extract_gre_info(link_data, &gre_info, true) == 0)
+			dplane_ctx_set_ifp_typed_link_read(ctx, true);
 		if (link_other_ns)
 			gre_info.ifindex_link = IFINDEX_INTERNAL;
 		dplane_ctx_set_ifp_gre_info(ctx, &gre_info);
@@ -1331,11 +1335,13 @@ int netlink_link_change(struct nlmsghdr *h, int startup, void *arg)
 #endif
 	if (ifi->ifi_family == AF_BRIDGE) {
 		dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
+		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
 		return netlink_bridge_interface(ctx, tb[IFLA_AF_SPEC], startup);
 	}
 
 	if (h->nlmsg_type == RTM_NEWLINK) {
 		dplane_ctx_set_ifp_link_ifindex(ctx, link_ifindex);
+		dplane_ctx_set_ifp_link_other_ns(ctx, link_other_ns);
 		dplane_ctx_set_op(ctx, DPLANE_OP_INTF_INSTALL);
 		dplane_ctx_set_status(ctx, ZEBRA_DPLANE_REQUEST_QUEUED);
 		if (tb[IFLA_IFALIAS]) {
@@ -1361,19 +1367,30 @@ int netlink_link_change(struct nlmsghdr *h, int startup, void *arg)
 			vrf_id = ifi->ifi_index;
 		}
 
+		/* the kernel's master, whatever its kind */
 		if (tb[IFLA_MASTER]) {
+			/* without a readable master the message tells nothing of the port */
+			if (RTA_PAYLOAD(tb[IFLA_MASTER]) < sizeof(master_infindex)) {
+				if (IS_ZEBRA_DEBUG_KERNEL)
+					zlog_debug("RTM_NEWLINK for interface %s(%u) with a master attribute of %zu bytes",
+						   name, ifi->ifi_index,
+						   (size_t)RTA_PAYLOAD(tb[IFLA_MASTER]));
+
+				frrtrace(3, frr_zebra, netlink_intf_err, name, ifi->ifi_index, 6);
+
+				dplane_ctx_fini(&ctx);
+				return 0;
+			}
+			master_infindex = *(ifindex_t *)RTA_DATA(tb[IFLA_MASTER]);
 			if (slave_kind && (strcmp(slave_kind, "vrf") == 0)) {
 				zif_slave_type = ZEBRA_IF_SLAVE_VRF;
-				master_infindex = vrf_id =
-					*(uint32_t *)RTA_DATA(tb[IFLA_MASTER]);
+				vrf_id = master_infindex;
 			} else if (slave_kind && (strcmp(slave_kind, "bridge") == 0)) {
 				zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
-				master_infindex = bridge_ifindex =
-					*(ifindex_t *)RTA_DATA(tb[IFLA_MASTER]);
+				bridge_ifindex = master_infindex;
 			} else if (slave_kind && (strcmp(slave_kind, "bond") == 0)) {
 				zif_slave_type = ZEBRA_IF_SLAVE_BOND;
-				master_infindex = bond_ifindex =
-					*(ifindex_t *)RTA_DATA(tb[IFLA_MASTER]);
+				bond_ifindex = master_infindex;
 				bypass = netlink_parse_lacp_bypass(linkinfo);
 			} else
 				zif_slave_type = ZEBRA_IF_SLAVE_OTHER;

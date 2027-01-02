@@ -3320,6 +3320,41 @@ with optional ``json`` and ``json brief``) is documented in the BGP chapter,
    (``undeclared``) or, for L2, that sit in another table than the EVPN
    VRF's (``outsideEvpnVrf``), with their VNI and VRF.
 
+.. clicmd:: show evpn device [json]
+
+   Display zebra's record of every kernel device of its namespace, by
+   index. The command only reads; nothing in zebra acts on a record.
+
+   A record is made by the first link message zebra takes for an index and
+   ends with the next delete of that index. Its ``incarnation`` is a number
+   given at the make and never given again, so a device deleted and made
+   again at the same index has another incarnation; a rename, a change of
+   kind, flags, link or master keeps it. ``madeAtStartup`` says the make
+   came from zebra's start dump. The facts are those of the last link
+   message: ``name``, ``kind`` (zebra's, ``other`` for a kind zebra does
+   not know), ``slaveType``, ``flags`` (the link flags as hex), ``up``,
+   ``running`` and ``lowerLink`` with its ``state``: ``none``, ``index``
+   (with its ``ifindex``), ``unknown`` (the kind holds its link in its own
+   data, which zebra did not read) or ``otherNamespace``.
+
+   ``master`` is null without a master, else its ``ifindex`` and its
+   ``state``: ``unseen`` (no record held that index when the device named
+   it), ``lost`` (that index was deleted before a record came) or
+   ``bound`` with the ``incarnation`` of the master's record and ``live``,
+   false when that record has ended. ``attachment`` is a number that
+   changes exactly when a message changes the master, its state from the
+   message or its incarnation.
+
+   ``counters`` holds the messages taken by ``classes`` (``made``,
+   ``ended``, ``attachment``, ``kind``, ``renamed``, ``updated``,
+   ``unchanged``, ``unknownDelete``, ``ignored`` for another family or an
+   update, ``invalid``, ``exhausted``, ``refused`` after zebra's end), the
+   ``changes`` per fact, the ``families`` per operation, and the unseen
+   masters ``resolved`` and ``lost`` with the ``resolverVisits``.
+
+   The text output has the same facts, one line per device, and the
+   counters by the same names below the devices.
+
 .. clicmd:: show vrf [<NAME$vrf_name|all$vrf_all>] vni [json]
 
    Displays VRF to L3VNI mapping. It also displays L3VNI associated

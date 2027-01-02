@@ -593,6 +593,8 @@ uint32_t zevpn_req_held(uint8_t cls)
 	return table->cls[cls].held;
 }
 
+static void zevpn_dev_terminate_table(void);
+
 void zevpn_adapter_terminate(void)
 {
 	struct zevpn_binding *binding;
@@ -602,4 +604,291 @@ void zevpn_adapter_terminate(void)
 
 	req_step(ZEVPN_REQ_TERMINATE, 0, 0);
 	memset(req_classes, 0, sizeof(req_classes));
+	zevpn_dev_terminate_table();
+}
+
+/*
+ * The records of kernel devices. The table and its reverse index of
+ * unseen attachments by master index are private: nothing outside reads a
+ * record but through zevpn_dev_walk().
+ */
+DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_DEV, "EVPN kernel device record");
+DEFINE_MTYPE_STATIC(ZEBRA, ZEVPN_DEV_WAITERS, "EVPN device records waiting on a master");
+
+PREDECL_HASH(zevpn_devs);
+PREDECL_DLIST(zevpn_unseen);
+PREDECL_HASH(zevpn_waiters);
+
+struct zevpn_dev {
+	struct zevpn_devs_item item;
+	/* in its master's waiters while its attachment is unseen */
+	struct zevpn_unseen_item unseen;
+	struct zevpn_dev_record rec;
+};
+
+/* the records unseen to one master index */
+struct zevpn_dev_waiters {
+	struct zevpn_waiters_item item;
+	ifindex_t master;
+	struct zevpn_unseen_head devs;
+};
+
+static int zevpn_dev_cmp(const struct zevpn_dev *a, const struct zevpn_dev *b)
+{
+	return numcmp(a->rec.ifindex, b->rec.ifindex);
+}
+
+static uint32_t zevpn_dev_hash(const struct zevpn_dev *a)
+{
+	return jhash_1word(a->rec.ifindex, 0x5d3c);
+}
+
+static int zevpn_waiters_cmp(const struct zevpn_dev_waiters *a, const struct zevpn_dev_waiters *b)
+{
+	return numcmp(a->master, b->master);
+}
+
+static uint32_t zevpn_waiters_hash(const struct zevpn_dev_waiters *a)
+{
+	return jhash_1word(a->master, 0x9e11);
+}
+
+DECLARE_HASH(zevpn_devs, struct zevpn_dev, item, zevpn_dev_cmp, zevpn_dev_hash);
+DECLARE_DLIST(zevpn_unseen, struct zevpn_dev, unseen);
+DECLARE_HASH(zevpn_waiters, struct zevpn_dev_waiters, item, zevpn_waiters_cmp, zevpn_waiters_hash);
+
+static struct zevpn_devs_head devs = INIT_HASH(devs);
+static struct zevpn_waiters_head waiters = INIT_HASH(waiters);
+static struct zevpn_dev_counters dev_counters;
+static struct zevpn_dev_stats dev_stats;
+static bool dev_terminated;
+
+static struct zevpn_dev *dev_find(ifindex_t ifindex)
+{
+	struct zevpn_dev ref = { .rec.ifindex = ifindex };
+
+	return zevpn_devs_find(&devs, &ref);
+}
+
+static struct zevpn_dev_waiters *waiters_find(ifindex_t master)
+{
+	struct zevpn_dev_waiters ref = { .master = master };
+
+	return zevpn_waiters_find(&waiters, &ref);
+}
+
+/* The reverse index holds exactly the records whose attachment is unseen */
+static void unseen_leave(struct zevpn_dev *dev)
+{
+	struct zevpn_dev_waiters *w;
+
+	if (dev->rec.attachment.state != ZEVPN_MASTER_UNSEEN)
+		return;
+	w = waiters_find(dev->rec.attachment.master);
+	assert(w);
+	zevpn_unseen_del(&w->devs, dev);
+	if (!zevpn_unseen_count(&w->devs)) {
+		zevpn_waiters_del(&waiters, w);
+		zevpn_unseen_fini(&w->devs);
+		XFREE(MTYPE_ZEVPN_DEV_WAITERS, w);
+	}
+}
+
+static void unseen_join(struct zevpn_dev *dev)
+{
+	struct zevpn_dev_waiters *w;
+
+	if (dev->rec.attachment.state != ZEVPN_MASTER_UNSEEN)
+		return;
+	w = waiters_find(dev->rec.attachment.master);
+	if (!w) {
+		w = XCALLOC(MTYPE_ZEVPN_DEV_WAITERS, sizeof(*w));
+		w->master = dev->rec.attachment.master;
+		zevpn_unseen_init(&w->devs);
+		zevpn_waiters_add(&waiters, w);
+	}
+	zevpn_unseen_add_tail(&w->devs, dev);
+}
+
+/* A make binds, a delete loses every attachment unseen to the index */
+static void waiters_settle(enum zevpn_dev_action action, ifindex_t master, int64_t incarnation)
+{
+	struct zevpn_dev_waiters *w = waiters_find(master);
+	struct zevpn_dev *dev;
+
+	if (!w)
+		return;
+	while ((dev = zevpn_unseen_pop(&w->devs))) {
+		dev_stats.visits++;
+		if (action == ZEVPN_DEV_ACT_RESOLVE) {
+			dev->rec.attachment = zevpn_dev_resolve(dev->rec.attachment, incarnation);
+			dev_stats.resolved++;
+		} else {
+			dev->rec.attachment = zevpn_dev_invalidate(dev->rec.attachment);
+			dev_stats.lost++;
+		}
+	}
+	zevpn_waiters_del(&waiters, w);
+	zevpn_unseen_fini(&w->devs);
+	XFREE(MTYPE_ZEVPN_DEV_WAITERS, w);
+}
+
+static void devs_clear(void)
+{
+	struct zevpn_dev_waiters *w;
+	struct zevpn_dev *dev;
+	uint32_t bucket = 0;
+
+	/* pop_all goes over the buckets once, pop from the first one each time */
+	while ((w = zevpn_waiters_pop_all(&waiters, &bucket))) {
+		while (zevpn_unseen_pop(&w->devs))
+			;
+		zevpn_unseen_fini(&w->devs);
+		XFREE(MTYPE_ZEVPN_DEV_WAITERS, w);
+	}
+	zevpn_waiters_fini(&waiters);
+	bucket = 0;
+	while ((dev = zevpn_devs_pop_all(&devs, &bucket)))
+		XFREE(MTYPE_ZEVPN_DEV, dev);
+	zevpn_devs_fini(&devs);
+}
+
+/* the intake takes install, update and delete contexts only */
+static enum zevpn_dev_op dev_op(enum dplane_op_e op)
+{
+	if (op == DPLANE_OP_INTF_DELETE)
+		return ZEVPN_DEV_OP_DELETE;
+	if (op == DPLANE_OP_INTF_UPDATE)
+		return ZEVPN_DEV_OP_UPDATE;
+	return ZEVPN_DEV_OP_INSTALL;
+}
+
+/* The event a context is: its operation, family, index and facts */
+static struct zevpn_dev_event dev_event(const struct zebra_dplane_ctx *ctx)
+{
+	struct zevpn_dev_event ev = {
+		.op = dev_op(dplane_ctx_get_op(ctx)),
+		.family = dplane_ctx_get_ifp_family(ctx),
+		.ifindex = dplane_ctx_get_ifindex(ctx),
+		.startup = dplane_ctx_get_startup(ctx),
+		.kind = dplane_ctx_get_ifp_zif_type(ctx),
+		.slave_type = dplane_ctx_get_ifp_zif_slave_type(ctx),
+		.flags = (uint32_t)dplane_ctx_get_ifp_flags(ctx),
+		.master = dplane_ctx_get_ifp_master_ifindex(ctx),
+		.link_other_ns = dplane_ctx_get_ifp_link_other_ns(ctx),
+		.typed_link_read = dplane_ctx_get_ifp_typed_link_read(ctx),
+		.generic_link = dplane_ctx_get_ifp_link_ifindex(ctx),
+	};
+
+	strlcpy(ev.name, dplane_ctx_get_ifname(ctx), sizeof(ev.name));
+	if (ev.kind == ZEBRA_IF_VXLAN)
+		ev.typed_link = dplane_ctx_get_ifp_vxlan_info(ctx)->ifindex_link;
+	else if (ev.kind == ZEBRA_IF_GRE || ev.kind == ZEBRA_IF_GRETAP ||
+		 ev.kind == ZEBRA_IF_IP6GRE || ev.kind == ZEBRA_IF_IP6GRETAP)
+		ev.typed_link = dplane_ctx_get_ifp_gre_info(ctx)->ifindex_link;
+	return ev;
+}
+
+static enum zevpn_dev_count_op count_op(enum zevpn_dev_op op)
+{
+	switch (op) {
+	case ZEVPN_DEV_OP_DELETE:
+		return ZEVPN_DEV_COUNT_DELETE;
+	case ZEVPN_DEV_OP_UPDATE:
+		return ZEVPN_DEV_COUNT_UPDATE;
+	case ZEVPN_DEV_OP_INSTALL:
+		break;
+	}
+	return ZEVPN_DEV_COUNT_INSTALL;
+}
+
+struct zevpn_dev_intake zevpn_dev_intake(const struct zebra_dplane_ctx *ctx)
+{
+	struct zevpn_dev_event ev = dev_event(ctx);
+	struct zevpn_dev *dev = ev.ifindex > 0 ? dev_find(ev.ifindex) : NULL;
+	struct zevpn_dev *master = NULL;
+	struct zevpn_dev_intake in = {};
+	struct zevpn_dev_out out;
+
+	if (ev.master > 0 && ev.master != ev.ifindex)
+		master = dev_find(ev.master);
+	if (dev) {
+		in.had_record = true;
+		in.before = dev->rec;
+	}
+	out = zevpn_dev_step(dev_terminated, dev ? &dev->rec : NULL,
+			     master ? master->rec.incarnation : 0, dev_counters, &ev);
+
+	dev_stats.families[ev.family][count_op(ev.op)]++;
+	dev_stats.classes[out.dev_class]++;
+	for (int i = 0; i < ZEVPN_DEV_CHANGES; i++)
+		if (CHECK_FLAG(out.changes, 1U << i))
+			dev_stats.changes[i]++;
+	dev_counters = out.counters;
+
+	if (out.has_record) {
+		if (!dev) {
+			dev = XCALLOC(MTYPE_ZEVPN_DEV, sizeof(*dev));
+			dev->rec = out.record;
+			zevpn_devs_add(&devs, dev);
+		} else {
+			unseen_leave(dev);
+			dev->rec = out.record;
+		}
+		unseen_join(dev);
+	} else if (dev) {
+		unseen_leave(dev);
+		zevpn_devs_del(&devs, dev);
+		XFREE(MTYPE_ZEVPN_DEV, dev);
+	}
+	if (out.action == ZEVPN_DEV_ACT_RESOLVE || out.action == ZEVPN_DEV_ACT_INVALIDATE)
+		waiters_settle(out.action, out.action_ifindex, out.action_incarnation);
+
+	in.dev_class = out.dev_class;
+	in.changes = out.changes;
+	in.has_record = out.has_record;
+	if (out.has_record)
+		in.after = dev_find(ev.ifindex)->rec;
+	return in;
+}
+
+const struct zevpn_dev_stats *zevpn_dev_stats(void)
+{
+	return &dev_stats;
+}
+
+static int dev_by_index(const void *a, const void *b)
+{
+	const struct zevpn_dev *const *x = a, *const *y = b;
+
+	return numcmp((*x)->rec.ifindex, (*y)->rec.ifindex);
+}
+
+void zevpn_dev_walk(void (*fn)(const struct zevpn_dev_record *record, void *arg), void *arg)
+{
+	const struct zevpn_dev **sorted = NULL;
+	const struct zevpn_dev *dev;
+	uint i;
+
+	frr_each (zevpn_devs_const, &devs, dev)
+		darr_push(sorted, dev);
+	if (sorted)
+		qsort(sorted, darr_len(sorted), sizeof(*sorted), dev_by_index);
+	darr_foreach_i (sorted, i)
+		fn(&sorted[i]->rec, arg);
+	darr_free(sorted);
+}
+
+int64_t zevpn_dev_live_incarnation(ifindex_t ifindex)
+{
+	const struct zevpn_dev *dev = dev_find(ifindex);
+
+	return dev ? dev->rec.incarnation : 0;
+}
+
+static void zevpn_dev_terminate_table(void)
+{
+	if (zevpn_dev_terminate(dev_terminated) == ZEVPN_DEV_ACT_CLEAR_TABLE)
+		devs_clear();
+	dev_terminated = true;
 }

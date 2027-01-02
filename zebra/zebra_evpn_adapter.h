@@ -26,6 +26,7 @@
 #include "zebra/zebra_dplane.h"
 /* enum zevpn_inst_kind */
 #include "zebra/zebra_evpn_inst.h"
+#include "zebra/zebra_evpn_device.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -163,6 +164,53 @@ extern struct zevpn_facts zevpn_dev_target(ifindex_t ifindex, vni_t vni);
  * later results dropped.
  */
 extern void zevpn_adapter_terminate(void);
+
+/*
+ * The records of kernel devices, one per index of zebra's namespace, as the
+ * queued link contexts show them. Nothing decides from a record: they are
+ * read by the show only.
+ */
+
+/* A queued link context's step: its class and changes, the record before and after */
+struct zevpn_dev_intake {
+	enum zevpn_dev_class dev_class;
+	uint32_t changes;
+	bool had_record;
+	struct zevpn_dev_record before;
+	bool has_record;
+	struct zevpn_dev_record after;
+};
+
+/* Take a queued link context (install, update or delete of any family) */
+extern struct zevpn_dev_intake zevpn_dev_intake(const struct zebra_dplane_ctx *ctx);
+
+/* The operations a family is counted by */
+enum zevpn_dev_count_op {
+	ZEVPN_DEV_COUNT_INSTALL,
+	ZEVPN_DEV_COUNT_DELETE,
+	ZEVPN_DEV_COUNT_UPDATE,
+	ZEVPN_DEV_COUNT_OPS,
+};
+
+struct zevpn_dev_stats {
+	uint64_t classes[ZEVPN_DEV_CLASSES];
+	/* by the bit of a ZEVPN_DEV_CHG_ flag */
+	uint64_t changes[ZEVPN_DEV_CHANGES];
+	/* every context the intake took, by family and operation */
+	uint64_t families[UINT8_MAX + 1][ZEVPN_DEV_COUNT_OPS];
+	/* unseen attachments bound and lost, entries of the reverse index visited */
+	uint64_t resolved;
+	uint64_t lost;
+	uint64_t visits;
+};
+
+extern const struct zevpn_dev_stats *zevpn_dev_stats(void);
+
+/* Every record, by ascending index */
+extern void zevpn_dev_walk(void (*fn)(const struct zevpn_dev_record *record, void *arg), void *arg);
+
+/* The incarnation of the record of ifindex, 0 for none */
+extern int64_t zevpn_dev_live_incarnation(ifindex_t ifindex);
 
 /*
  * Tagged dataplane requests. A requester class registers once, at start,

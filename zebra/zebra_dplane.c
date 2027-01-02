@@ -233,6 +233,10 @@ struct dplane_intf_info {
 	enum zebra_iftype zif_type;
 	ifindex_t bond_ifindex;
 	ifindex_t link_ifindex;
+	/* the link is in another namespace: link_ifindex and the typed links are 0 */
+	bool link_other_ns;
+	/* a VXLAN or GRE kind's data, which holds its link, was read in full */
+	bool typed_link_read;
 	int32_t mtu;
 	vrf_id_t vrf_id;
 	enum zebra_slave_iftype zif_slave_type;
@@ -1635,6 +1639,34 @@ ifindex_t dplane_ctx_get_ifp_link_ifindex(const struct zebra_dplane_ctx *ctx)
 	DPLANE_CTX_VALID(ctx);
 
 	return ctx->u.intf.link_ifindex;
+}
+
+void dplane_ctx_set_ifp_link_other_ns(struct zebra_dplane_ctx *ctx, bool other_ns)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.intf.link_other_ns = other_ns;
+}
+
+bool dplane_ctx_get_ifp_link_other_ns(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.intf.link_other_ns;
+}
+
+void dplane_ctx_set_ifp_typed_link_read(struct zebra_dplane_ctx *ctx, bool read)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	ctx->u.intf.typed_link_read = read;
+}
+
+bool dplane_ctx_get_ifp_typed_link_read(const struct zebra_dplane_ctx *ctx)
+{
+	DPLANE_CTX_VALID(ctx);
+
+	return ctx->u.intf.typed_link_read;
 }
 
 void dplane_ctx_set_ifp_desc(struct zebra_dplane_ctx *ctx, const char *desc)

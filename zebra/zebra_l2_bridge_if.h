@@ -51,6 +51,7 @@ zebra_l2_bridge_if_vlan_access_bd_ref(struct zebra_evpn_access_bd *bd);
 extern int zebra_l2_bridge_if_del(struct interface *ifp);
 extern int zebra_l2_bridge_if_add(struct interface *ifp);
 extern int zebra_l2_bridge_if_cleanup(struct interface *ifp);
+extern void zebra_l2_bridge_if_vlan_table_free(struct zebra_if *zif);
 
 #ifdef __cplusplus
 }
