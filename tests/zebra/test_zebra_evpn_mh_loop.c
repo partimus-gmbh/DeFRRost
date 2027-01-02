@@ -1069,6 +1069,7 @@ static struct zevpn_role_answer role_told(const struct mdl_es *es, bool silent)
 	role.role = es->not_df ? ZEVPN_ROLE_NOT_DF : ZEVPN_ROLE_DF;
 	role.reason = silent && fault != FAULT_SILENCE_IS_A_WORD ? ZEVPN_ROLE_NO_WORD
 								 : ZEVPN_ROLE_ELECTED;
+	role.said_all = role.reason == ZEVPN_ROLE_ELECTED;
 	role.peer_count = es->peer_count;
 	if (es->peer_count <= ES_VTEP_MAX_CNT)
 		memcpy(role.peers, es->peers, es->peer_count * sizeof(es->peers[0]));

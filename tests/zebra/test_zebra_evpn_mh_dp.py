@@ -142,6 +142,7 @@ for case in [
     "fault: without an EVI the port is open",
     "fault: one EVI is all of them",
     "fault: some EVIs are none",
+    "fault: a word that is kept is one of now",
     "fault: the backup group is told one change late",
     "fault: another bridge is not seen",
     "fault: another device is not seen",

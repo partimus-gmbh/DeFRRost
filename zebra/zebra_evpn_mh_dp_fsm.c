@@ -60,6 +60,8 @@ void zevpn_role_decide(const struct zevpn_role_facts *facts, struct zevpn_role_a
 		answer->reason = ZEVPN_ROLE_NO_EVI;
 	else
 		answer->reason = facts->evis_said ? ZEVPN_ROLE_ELECTED : ZEVPN_ROLE_NO_WORD;
+	answer->said_all = answer->reason == ZEVPN_ROLE_ELECTED &&
+			   facts->evis_said == facts->evis && !facts->evis_kept;
 }
 
 const char *zevpn_role_reason_text(enum zevpn_role_reason reason)

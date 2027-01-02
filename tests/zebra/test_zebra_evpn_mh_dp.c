@@ -47,6 +47,7 @@ enum fault {
 	FAULT_NO_EVI_OPEN,
 	FAULT_ONE_IS_ALL,
 	FAULT_SOME_IS_NONE,
+	FAULT_KEPT_IS_SAID,
 	/* the port */
 	FAULT_BACKUP_LATE,
 	FAULT_BRIDGE_KEEPS,
@@ -145,6 +146,8 @@ static void decide(const struct zevpn_role_facts *facts, struct zevpn_role_answe
 		wrong.evis_forwarding = facts->evis;
 	if (fault == FAULT_SOME_IS_NONE && facts->evis_forwarding < facts->evis)
 		wrong.evis_forwarding = 0;
+	if (fault == FAULT_KEPT_IS_SAID)
+		wrong.evis_kept = 0;
 	zevpn_role_decide(&wrong, &other);
 	if (fault == FAULT_BYPASS_FILTERS) {
 		other.role = answer->role;
@@ -195,7 +198,8 @@ static bool role_right(const struct zevpn_role_facts *f, const struct zevpn_role
 		reason = ZEVPN_ROLE_REMOTE;
 	}
 	return a->role == role && a->reason == reason &&
-	       a->some == (open && f->evis_forwarding && f->evis_forwarding < f->evis);
+	       a->some == (open && f->evis_forwarding && f->evis_forwarding < f->evis) &&
+	       a->said_all == (open && f->evis && f->evis_said == f->evis && !f->evis_kept);
 }
 
 /* ---- every input ---- */
@@ -261,6 +265,10 @@ static bool every_input(void)
 
 					if (!every_two_peers(&f))
 						return false;
+					f.evis_kept = !!said;
+					if (!every_two_peers(&f))
+						return false;
+					f.evis_kept = 0;
 					f.evis++;
 					if (!every_two_peers(&f))
 						return false;
@@ -6211,6 +6219,7 @@ int main(void)
 	check_fault("fault: without an EVI the port is open", FAULT_NO_EVI_OPEN, two_events);
 	check_fault("fault: one EVI is all of them", FAULT_ONE_IS_ALL, every_input);
 	check_fault("fault: some EVIs are none", FAULT_SOME_IS_NONE, two_events);
+	check_fault("fault: a word that is kept is one of now", FAULT_KEPT_IS_SAID, every_input);
 	check_fault("fault: the backup group is told one change late", FAULT_BACKUP_LATE,
 		    two_events);
 	check_fault("fault: another bridge is not seen", FAULT_BRIDGE_KEEPS, two_events);
