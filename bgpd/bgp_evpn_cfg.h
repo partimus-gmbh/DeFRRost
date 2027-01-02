@@ -113,8 +113,9 @@ extern enum bgp_cfg_result bgp_evpn_macvrf_soo_unset(struct bgp *bgp_evpn,
  * in place, not withdrawn. Nothing when nothing changed.
  *
  * The removal without an option turns the advertisement off, with
- * skip-evpn-imported and the route-map. The routes go at once
- * (bgp_evpn_type5_sources_remove()).
+ * skip-evpn-imported. The routes go at once (bgp_evpn_type5_sources_remove()).
+ * The route-map stays: it judges the default route of default-originate and the
+ * subnets of the bridge domains too.
  */
 extern enum bgp_cfg_result bgp_evpn_advertise_type5_set(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
 							bool gateway_ip, const char *rmap_name,
@@ -123,6 +124,15 @@ extern enum bgp_cfg_result bgp_evpn_advertise_type5_unset(struct bgp *bgp_vrf, a
 							  safi_t safi, bool gateway_ip,
 							  const char *rmap_name,
 							  bool skip_evpn_imported);
+
+/*
+ * The route-map of the family's IP prefix routes, NULL for none, whether the
+ * routes of the tenant are advertised or only those that have no path
+ * (default-originate, the subnets of the bridge domains). Each route is asked for
+ * again. Nothing when it is the one that is bound.
+ */
+extern enum bgp_cfg_result bgp_evpn_export_map_set(struct bgp *bgp_vrf, afi_t afi, safi_t safi,
+						   const char *name);
 
 /*
  * Which routes of the tenant bgp_vrf lead to a gateway IP. A change has its gateways

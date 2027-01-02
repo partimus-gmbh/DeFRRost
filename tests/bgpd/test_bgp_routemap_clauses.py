@@ -22,6 +22,8 @@ CASES = [
     "bgpd: two clauses that install one rule are refused in one entry, each alone is taken",
     "bgpd: a required boolean operand is refused at false and taken at true",
     "bgpd: set evpn gateway-ip allocates nothing for a route it skips",
+    "bgpd: set evpn gateway-ip acts on a prefix that is exported to EVPN",
+    "bgpd: set evpn gateway-ip leaves a unicast route that comes from EVPN",
     "bgpd: set evpn gateway-ip frees the overlay index of the attribute's own it replaces",
     "bgpd: set evpn gateway-ip leaves an interned overlay index to its holders",
     "bgpd: match evpn l2vni 20: the routes with the field",

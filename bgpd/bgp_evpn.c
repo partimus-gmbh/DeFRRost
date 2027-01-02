@@ -2142,7 +2142,9 @@ struct type5_ask {
 	/* the source in its destination, NULL for a route without a path */
 	struct bgp_dest *source_dest;
 	struct bgp_path_info *source;
-	/* what the export map made of the source's attribute, interned, else NULL */
+	/* what a route without a path starts from, interned, NULL until it is asked for */
+	struct attr *own;
+	/* what the export map made of the attribute it starts from, interned, else NULL */
 	struct attr *mapped;
 	/* what can have changed since the live route of source was written */
 	struct bgp_evpn_type5_changes changes;
@@ -2151,7 +2153,7 @@ struct type5_ask {
 	struct bgp_labels labels;
 	struct ipaddr vtep_ip;
 	uint32_t id;
-	/* what the attribute has for a gateway IP, in gateway mode */
+	/* whether the attribute has a gateway IP, or why not */
 	enum bgp_evpn_type5_gateway gateway;
 };
 
@@ -2256,9 +2258,9 @@ void bgp_evpn_type5_source_reap(struct bgp_dest *dest, struct bgp_path_info *pi)
  * The attributes of a route that a tenant originates, copied from its source,
  * give up what they say of a received EVPN route the source descends from:
  * the overlay index and the segment lead to the VTEP or the gateway of that
- * route, the tenant's own route leads to this node. No configuration of the
- * tenant is lost: "set evpn gateway-ip" of a route-map acts on EVPN routes
- * alone. The index itself stays the source's.
+ * route, the tenant's own route leads to this node. In front of the export map,
+ * so an index behind it is the one that "set evpn gateway-ip" gave. The index
+ * itself stays the source's.
  */
 static void evpn_type5_attr_disown(struct attr *attr)
 {
@@ -2267,30 +2269,44 @@ static void evpn_type5_attr_disown(struct attr *attr)
 	bgp_attr_set_es_flags(attr, 0);
 }
 
-/*
- * The gateway IP of the route of source: the next hop that the export map gave,
- * else where the packets of source go. A next hop that a copy has for others is
- * none of these.
- */
-static enum bgp_evpn_type5_gateway type5_gateway_ip(const struct bgp_path_info *source,
-						    const struct attr *mapped,
-						    struct ipaddr *gateway)
+/* Where the packets of source go, into hops. */
+static void type5_source_hops(const struct bgp_path_info *source, struct bgp_evpn_type5_hops *hops)
 {
 	const struct bgp_path_way way = bgp_path_way(source);
-	struct bgp_evpn_type5_hops hops = {
-		.family = bgp_dest_get_prefix(source->net)->family,
-		.way = way.address,
-	};
 
 	/* a source without a next hop can have the address 0.0.0.0 or :: */
-	if (way.kind == BGP_PATH_HOP_DEVICE || !bgp_path_way_has_address(&way))
-		hops.way.family = AF_UNSPEC;
-	if (mapped)
-		bgp_attr_next_hop_given(mapped, hops.family, &hops.map);
+	if (way.kind != BGP_PATH_HOP_DEVICE && bgp_path_way_has_address(&way))
+		hops->way = way.address;
 	if (!IN6_IS_ADDR_UNSPECIFIED(&way.global)) {
-		hops.global.family = AF_INET6;
-		hops.global.prefixlen = IPV6_MAX_BITLEN;
-		hops.global.u.prefix6 = way.global;
+		hops->global.family = AF_INET6;
+		hops->global.prefixlen = IPV6_MAX_BITLEN;
+		hops->global.u.prefix6 = way.global;
+	}
+}
+
+/*
+ * The gateway IP of the route of ask: the one that the export map set, else in
+ * gateway mode the next hop that it gave, else where the packets of the source go. A next hop that a copy has for others
+ * is none of these. A route without a path has the one of the map alone.
+ */
+static enum bgp_evpn_type5_gateway type5_gateway_ip(const struct type5_ask *ask,
+						    struct ipaddr *gateway)
+{
+	struct bgp_evpn_type5_hops hops = {
+		.family = ask->p->family,
+		.next_hop_wanted = type5_mode(ask->bgp_vrf, ask->afi) == BGP_EVPN_TYPE5_GATEWAY,
+	};
+	const struct bgp_route_evpn *index;
+
+	if (hops.next_hop_wanted && ask->source)
+		type5_source_hops(ask->source, &hops);
+	if (ask->mapped) {
+		index = bgp_attr_get_evpn_overlay(ask->mapped);
+		if (index) {
+			hops.has_clause = true;
+			hops.clause = index->gw_ip;
+		}
+		bgp_attr_next_hop_given(ask->mapped, hops.family, &hops.map);
 	}
 	return bgp_evpn_type5_gateway_ip(&hops, gateway);
 }
@@ -2305,6 +2321,7 @@ const char *bgp_evpn_type5_no_gateway(const struct bgp_path_info *route)
 		return NULL;
 	switch ((enum bgp_evpn_type5_gateway)type5->no_gateway) {
 	case BGP_EVPN_TYPE5_HAS_GATEWAY:
+	case BGP_EVPN_TYPE5_NOT_ASKED_FOR:
 		break;
 	case BGP_EVPN_TYPE5_NO_NEXT_HOP:
 		return "noNextHop";
@@ -2316,26 +2333,44 @@ const char *bgp_evpn_type5_no_gateway(const struct bgp_path_info *route)
 	return NULL;
 }
 
+/*
+ * The attribute that the route of ask starts from, in front of the export map:
+ * the one of its source, else that of a route this node originates.
+ */
+static const struct attr *type5_attr_base(struct type5_ask *ask)
+{
+	struct attr attr;
+
+	if (ask->source)
+		return ask->source->attr;
+	if (!ask->own) {
+		bgp_attr_default_set(&attr, ask->bgp_vrf, BGP_ORIGIN_IGP);
+		ask->own = bgp_attr_intern(&attr);
+		aspath_unintern(&attr.aspath);
+	}
+	return ask->own;
+}
+
+/* Every question ends here, whatever its answer was. */
+static void type5_ask_end(struct type5_ask *ask)
+{
+	if (ask->attr)
+		bgp_attr_unintern(&ask->attr);
+	if (ask->mapped)
+		bgp_attr_unintern(&ask->mapped);
+	if (ask->own)
+		bgp_attr_unintern(&ask->own);
+}
+
 /* The attribute of the route that ask wants, interned. */
 static struct attr *type5_attr_make(struct type5_ask *ask, struct prefix_evpn *evp)
 {
-	const struct attr *src_attr = ask->mapped   ? ask->mapped
-				      : ask->source ? ask->source->attr
-						    : NULL;
 	struct bgp *bgp_vrf = ask->bgp_vrf;
 	struct attr attr, *made, *prepended;
 	struct ipaddr gateway = {};
 
-	/* Build path attribute for this route - use the source attr, if
-	 * present, else treat as locally originated.
-	 */
-	if (src_attr) {
-		bgp_attr_dup_into(&attr, src_attr);
-		evpn_type5_attr_disown(&attr);
-	} else {
-		memset(&attr, 0, sizeof(attr));
-		bgp_attr_default_set(&attr, bgp_vrf, BGP_ORIGIN_IGP);
-	}
+	bgp_attr_dup_into(&attr, ask->mapped ? ask->mapped : type5_attr_base(ask));
+	evpn_type5_attr_disown(&attr);
 
 	/* Advertise Primary IP (PIP) is enabled, send individual
 	 * IP (default instance router-id) as nexthop.
@@ -2344,15 +2379,13 @@ static struct attr *type5_attr_make(struct type5_ask *ask, struct prefix_evpn *e
 	 */
 	bgp_evpn_fill_rmac_nh_to_attr(bgp_vrf, &attr, evp, &ask->vtep_ip);
 
-	if (ask->source && type5_mode(bgp_vrf, ask->afi) == BGP_EVPN_TYPE5_GATEWAY) {
-		ask->gateway = type5_gateway_ip(ask->source, ask->mapped, &gateway);
-		if (ask->gateway == BGP_EVPN_TYPE5_HAS_GATEWAY) {
-			struct bgp_route_evpn *bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*bre));
+	ask->gateway = type5_gateway_ip(ask, &gateway);
+	if (ask->gateway == BGP_EVPN_TYPE5_HAS_GATEWAY) {
+		struct bgp_route_evpn *bre = XCALLOC(MTYPE_BGP_EVPN_OVERLAY, sizeof(*bre));
 
-			bre->type = OVERLAY_INDEX_GATEWAY_IP;
-			bre->gw_ip = gateway;
-			bgp_attr_set_evpn_overlay(&attr, bre);
-		}
+		bre->type = OVERLAY_INDEX_GATEWAY_IP;
+		bre->gw_ip = gateway;
+		bgp_attr_set_evpn_overlay(&attr, bre);
 	}
 
 	/* Setup RT and encap extended community */
@@ -2360,8 +2393,6 @@ static struct attr *type5_attr_make(struct type5_ask *ask, struct prefix_evpn *e
 
 	/* the members built here go to the interned attribute */
 	made = bgp_attr_intern(&attr);
-	if (!src_attr)
-		aspath_unintern(&attr.aspath);
 
 	/* the AS of the source VRF, where it is not the EVPN instance's */
 	if (bgp_vrf->as == ask->bgp_evpn->as)
@@ -2438,7 +2469,7 @@ static void type5_label_make(struct type5_ask *ask)
 	ask->labels.num_labels = 1;
 }
 
-/* What the route of ask is to hold. The caller gives the attribute back. */
+/* What the route of ask is to hold. */
 static void type5_values_make(struct type5_ask *ask, struct prefix_evpn *evp)
 {
 	build_type5_prefix_from_ip_prefix(evp, ask->p);
@@ -2494,28 +2525,40 @@ static void type5_settle(struct type5_ask *ask, bool wanted)
 	/* another reason for no gateway IP can come with the same attribute */
 	if (wanted && route)
 		route->extra->evpn->type5->no_gateway = ask->gateway;
-	if (ask->attr)
-		bgp_attr_unintern(&ask->attr);
 }
 
 /*
  * The export map of the family. Its set clauses make members of its copy of
  * the attribute that no one else holds: interned, they belong to the interned
- * attribute, which goes with the question.
+ * attribute, which goes with the question. To its match clauses a route without
+ * a path is one that this node originates, as a network is.
  */
 static bool type5_map_denies(void *arg)
 {
 	struct type5_ask *ask = arg;
 	struct route_map *map = ask->bgp_vrf->adv_cmd_rmap[ask->afi][SAFI_UNICAST].map;
+	struct bgp_path_info_extra_type5 made = { .from_path = ask->source != NULL };
+	struct bgp_path_info_extra_evpn evpn = {};
 	struct bgp_path_info_extra tmp_pie;
 	struct bgp_path_info tmp_pi;
 	struct attr tmp_attr;
 
 	if (!map)
 		return false;
-	bgp_attr_dup_into(&tmp_attr, ask->source->attr);
-	prep_for_rmap_apply(&tmp_pi, &tmp_pie, ask->source_dest, ask->source, ask->source->peer,
-			    NULL, &tmp_attr);
+	bgp_attr_dup_into(&tmp_attr, type5_attr_base(ask));
+	evpn_type5_attr_disown(&tmp_attr);
+	prep_for_rmap_apply(&tmp_pi, &tmp_pie, ask->source_dest, ask->source,
+			    ask->source ? ask->source->peer : ask->bgp_vrf->peer_self, NULL,
+			    &tmp_attr);
+	if (!ask->source) {
+		tmp_pi.type = ZEBRA_ROUTE_BGP;
+		tmp_pi.sub_type = BGP_ROUTE_STATIC;
+	}
+	/* to its set clauses the path is an IP prefix route */
+	if (tmp_pie.evpn)
+		evpn = *tmp_pie.evpn;
+	evpn.type5 = &made;
+	tmp_pie.evpn = &evpn;
 	RESET_FLAG(tmp_attr.rmap_change_flags);
 	if (route_map_apply(map, ask->p, &tmp_pi) == RMAP_DENYMATCH) {
 		bgp_attr_flush(&tmp_attr);
@@ -2630,8 +2673,7 @@ static void type5_dest_pass(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *des
 		if (facts.suppressed)
 			frrtrace(2, frr_bgp, evpn_ignore_suppress_route, pi->net, pi->peer);
 		type5_settle(&ask, bgp_evpn_type5_wanted(&facts, type5_map_denies, &ask));
-		if (ask.mapped)
-			bgp_attr_unintern(&ask.mapped);
+		type5_ask_end(&ask);
 	}
 }
 
@@ -2679,6 +2721,25 @@ static void type5_dest_ask(struct bgp *bgp_vrf, afi_t afi, struct bgp_dest *dest
 	type5_dest_pass(bgp_vrf, afi, dest, NULL, true, NULL);
 }
 
+/* A route without a path, for ask: something publishes it, and the tenant has routes. */
+static bool type5_unsourced_there(const struct type5_ask *ask)
+{
+	return !type5_ending(ask->bgp_vrf, ask->bgp_evpn) && type5_originates(ask->bgp_vrf) &&
+	       bgp_evpn_type5_unsourced_published(ask->bgp_vrf, ask->afi, ask->p);
+}
+
+/*
+ * The map takes a default route away that originate-default-route asks for, two
+ * settings that say the opposite: told at each question, so at each commit that
+ * touches one of them.
+ */
+static void type5_default_denied_log(const struct type5_ask *ask)
+{
+	zlog_warn("VRF %s: originate-default-route is enabled, but export-route-map %s denies %pFX: no IP prefix route is advertised for it",
+		  ask->bgp_vrf->name_pretty,
+		  ask->bgp_vrf->adv_cmd_rmap[ask->afi][SAFI_UNICAST].name, ask->p);
+}
+
 void bgp_evpn_type5_unsourced_ask(struct bgp *bgp_vrf, afi_t afi, const struct prefix *p)
 {
 	struct type5_ask ask = {
@@ -2687,13 +2748,21 @@ void bgp_evpn_type5_unsourced_ask(struct bgp *bgp_vrf, afi_t afi, const struct p
 		.afi = afi,
 		.p = p,
 	};
-	bool wanted = !type5_ending(bgp_vrf, ask.bgp_evpn) && type5_originates(bgp_vrf) &&
-		      bgp_evpn_type5_unsourced_published(bgp_vrf, afi, p);
+	bool there = type5_unsourced_there(&ask);
 	bool held = bgp_evpn_hold_note_type5(bgp_vrf, afi, p);
+	bool denied;
 
-	/* held: the release makes it from the final sources, a removal acts at once */
-	if (ask.bgp_evpn && !(wanted && held))
-		type5_settle(&ask, wanted);
+	/*
+	 * held: the release makes it from the final sources and by the final map,
+	 * the end of what published it acts at once
+	 */
+	if (!ask.bgp_evpn || (there && held))
+		return;
+	denied = there && type5_map_denies(&ask);
+	if (denied && !p->prefixlen && evpn_default_originate_set(bgp_vrf, afi, SAFI_UNICAST))
+		type5_default_denied_log(&ask);
+	type5_settle(&ask, there && !denied);
+	type5_ask_end(&ask);
 }
 
 /* The route of p without a path goes, whoever publishes it. */
@@ -2721,8 +2790,7 @@ static bool type5_not_as_due(struct type5_ask *ask, bool wanted)
 		type5_values_make(ask, &evp);
 	differs = bgp_evpn_type5_step(wanted, type5_found(ask, type5_route_find(ask), false)) !=
 		  BGP_EVPN_TYPE5_KEEP;
-	if (ask->attr)
-		bgp_attr_unintern(&ask->attr);
+	type5_ask_end(ask);
 	return differs;
 }
 
@@ -2736,8 +2804,7 @@ static uint32_t type5_unsourced_not_as_due(struct bgp *bgp_vrf, afi_t afi, const
 	};
 
 	return ask.bgp_evpn && !type5_ending(bgp_vrf, ask.bgp_evpn) &&
-	       type5_not_as_due(&ask, type5_originates(bgp_vrf) &&
-					      bgp_evpn_type5_unsourced_published(bgp_vrf, afi, p));
+	       type5_not_as_due(&ask, type5_unsourced_there(&ask) && !type5_map_denies(&ask));
 }
 
 struct type5_subnets_ask {
@@ -2789,8 +2856,6 @@ uint32_t bgp_evpn_type5_not_as_due(struct bgp *bgp_vrf, afi_t afi)
 			count += type5_not_as_due(&ask,
 						  bgp_evpn_type5_wanted(&facts, type5_map_denies,
 									&ask));
-			if (ask.mapped)
-				bgp_attr_unintern(&ask.mapped);
 		}
 	}
 	count += type5_unsourced_not_as_due(bgp_vrf, afi, &dflt);
@@ -2810,10 +2875,12 @@ bool bgp_evpn_type5_unsourced_due(const struct bgp_path_info *route)
 		if (bgp_evpn_publisher_same(route->extra->evpn->publisher,
 					    bgp_evpn_publisher_tenant(bgp)))
 			ask.bgp_vrf = bgp;
-	if (!ask.bgp_vrf || !type5_in_place(&ask, route) || !type5_originates(ask.bgp_vrf))
+	if (!ask.bgp_vrf || !type5_in_place(&ask, route))
 		return false;
 	ip_prefix_from_type5_prefix(evp, &p);
-	return bgp_evpn_type5_unsourced_published(ask.bgp_vrf, family2afi(p.family), &p);
+	ask.p = &p;
+	ask.afi = family2afi(p.family);
+	return type5_unsourced_there(&ask);
 }
 
 void bgp_evpn_type5_sources_remove(struct bgp *bgp_vrf, afi_t afi)

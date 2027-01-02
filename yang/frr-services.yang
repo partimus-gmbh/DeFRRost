@@ -1176,14 +1176,20 @@ module frr-services {
     leaf export-route-map {
       type route-map-ref;
       description
-        "Applied to each route of the family before it is advertised:
-         a denied route is not advertised (one advertised before is
-         withdrawn), the set clauses change the attributes the IP
-         prefix route carries. The next hop and the Router's MAC are
-         this VTEP's whatever the map sets, a next hop the map sets is
-         the gateway IP under gateway-ip enable. A change of the map
-         reaches the advertised routes. Needs advertise enable. Unset:
-         every route is advertised as it is.";
+        "Applied to each IP prefix route of the family that the tenant
+         originates: those of its routes (advertise), the default route
+         of originate-default-route and the subnets of its bridge
+         domains (advertise-subnet-prefix-route). A denied route is not
+         advertised (one advertised before is withdrawn), the set
+         clauses change the attributes the IP prefix route carries. The
+         next hop and the Router's MAC are this VTEP's whatever the map
+         sets. set-evpn-gateway-ip-ipv4 and set-evpn-gateway-ip-ipv6 of
+         the map give a route of their family its gateway IP and win
+         over gateway-ip, also where that is disable or unset. A next
+         hop the map sets is the gateway IP under gateway-ip enable. A
+         change of the map reaches the advertised routes. Needs one of
+         advertise, originate-default-route and a subnet to advertise.
+         Unset: every route is advertised as it is.";
     }
     leaf gateway-ip {
       type enable-disable;
@@ -1192,11 +1198,12 @@ module frr-services {
          (RFC 9136 section 3.2) instead of only the Router's MAC: the
          one that export-route-map sets, else the address that the
          packets of the route go to, also for a route imported from
-         another VRF whose export has a next hop of its own. A
-         link-local address is replaced by the global one that came
-         with it. A route without a next hop, with a link-local one
-         alone, or with an IPv6 one for an IPv4 prefix carries no
-         gateway IP and leads to this VTEP. Unset: disable.";
+         another VRF whose export has a next hop of its own. A gateway
+         IP that export-route-map sets wins over it. A link-local
+         address is replaced by the global one that came with it. A
+         route without a next hop, with a link-local one alone, or with
+         an IPv6 one for an IPv4 prefix carries no gateway IP and leads
+         to this VTEP. Unset: disable.";
     }
     leaf readvertise-evpn-routes {
       type enable-disable;
@@ -1211,7 +1218,10 @@ module frr-services {
       type enable-disable;
       description
         "A default route of this family is originated as an IP prefix
-         route, while the tenant has an L3VNI. Unset: disable.";
+         route, while the tenant has an L3VNI. export-route-map is
+         applied to it: a map that permits a list has to name the
+         default route, and the map can give it a gateway IP. Unset:
+         disable.";
     }
   }
 
@@ -1925,7 +1935,8 @@ module frr-services {
             description
               "The subnets of the bridge domain's SVI are advertised as
                IP prefix routes of the tenant, for peers without an
-               IRB in this bridge domain. Unset: disable. enable needs
+               IRB in this bridge domain, as far as the tenant's
+               export-route-map permits them. Unset: disable. enable needs
                the bridge domain's vrf, 'default' for the default VRF.";
           }
           leaf instance-state {

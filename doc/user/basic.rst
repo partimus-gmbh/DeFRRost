@@ -326,6 +326,16 @@ route to the SID look at ``ipv6-resolve-via-default``: where it is false, as in
 the profile ``datacenter``, such an import worked and does not any more, see
 :ref:`bgp-srv6-sid-reachability`.
 
+The ``export-route-map`` of a tenant's ``ip-prefix-routes`` judges the default
+route of ``originate-default-route`` and the subnets of
+``advertise-subnet-prefix-route`` too, see :ref:`bgp-evpn-export-route-map`. They
+went past it before. A map that permits a list takes them away when the list does
+not name them: before the upgrade, add ``0.0.0.0/0``, ``::/0`` and the subnets to
+the list where they are to stay. For a default route that the map denies *bgpd*
+writes a warning into its log, for a subnet it writes none. The set clauses of the
+map reach these routes as well, a ``set-evpn-gateway-ip-ipv4`` or ``-ipv6`` of it,
+which did nothing before, reaches every route it permits.
+
 A stored file with the line ``evpn mh redirect-off`` goes through
 ``tools/bgp-convert/convert.py file FILE`` of the FRR source before the
 upgrade, which prints it without the line: no daemon knows the line, and for

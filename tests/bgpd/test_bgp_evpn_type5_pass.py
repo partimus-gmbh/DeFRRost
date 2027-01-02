@@ -20,6 +20,7 @@ IN_A_HOLD = [
     "in a hold a path that goes takes its route along",
     "in a hold a route without a path goes with what published it",
     "a route without a path comes with the release",
+    "a map that denies for a moment of a hold takes no route",
 ]
 RELEASE = [
     "two paths that came in a hold: the selected one, or both",
@@ -56,7 +57,9 @@ EVENTS = [
     "the export with the gateway IP",
     "an export map that sets the metric",
     "an export map that denies",
+    "an export map that denies what has no metric",
     "an export map that sets the metric of the next hop",
+    "an export map that sets the gateway IP",
     "the export map edited",
     "no export map",
     "imports of EVPN skipped",
@@ -79,6 +82,15 @@ for mode in MODES:
         for what in AT_ONCE
     ]
     CHECKS += ["%s: %s" % (mode, what) for what in IN_A_HOLD]
+CHECKS += [
+    "%s: %s" % (mode, what)
+    for mode in MODES
+    for what in (
+        "the export map decides over a route without a path",
+        "the release of a start makes the route that the map gives",
+        "the release of a start makes no route that the map denies",
+    )
+]
 CHECKS += [
     "routes without a path: %s%s" % (setting, when)
     for setting in (
@@ -140,6 +152,10 @@ CHECKS += [
     "%s: a commit moves the role and back%s" % (mode, deferred)
     for mode in MODES
     for deferred in ("", ", paths deferred")
+]
+CHECKS += [
+    "%s: a route gives up the gateway IP that its source came with" % mode
+    for mode in MODES
 ]
 CHECKS += [
     "%s: %s" % (mode, what)

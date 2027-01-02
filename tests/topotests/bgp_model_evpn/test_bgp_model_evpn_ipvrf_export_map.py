@@ -17,7 +17,7 @@ Each state of the leaf: unset, a map that denies a prefix, another map,
 the map removed, an edit of the bound map's list and of its entry, a set
 clause, one that makes a community kept across exports again, both families, with and without gateway-ip, and the refusals (a
 map that does not exist, the delete of a bound map, the leaf without
-advertise).
+a route that it judges).
 
 The tests run in order and each starts from the state the one before left.
 """
@@ -481,7 +481,7 @@ def test_bound_map_delete_refused(tgen):
 
 
 def test_map_without_advertise_refused(tgen):
-    "The leaf without advertise enable is refused."
+    "The leaf without advertise enable, a default route or a subnet is refused."
     r1 = tgen.gears["r1"]
     tree = red(family(v6={}))
     ipvrf = tree[VRF_LIST][0][L3VPN_BLOCK]["domain"][0]["evpn"]
@@ -489,7 +489,7 @@ def test_map_without_advertise_refused(tgen):
     edits_refused(
         r1,
         with_base(tree, BASE),
-        "write advertise enable in the family",
+        "the map has no IP prefix route to judge",
         ROOTS,
         nets_at_r2(tgen, [NET1, NET6_1, NET6_3]),
     )

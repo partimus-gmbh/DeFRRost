@@ -4594,10 +4594,10 @@ static const struct lyd_node *evpn_ipvrf_of(const struct lyd_node *vrf, const ch
 }
 
 /*
- * One family of an IP-VRF (fam: ip-prefix-routes/ipv4 or ipv6):
- * gateway-ip, readvertise-evpn-routes and export-route-map shape the
- * routes that advertise enable sends, so each written (also with its unset
- * value) needs it.
+ * One family of an IP-VRF (fam: ip-prefix-routes/ipv4 or ipv6): gateway-ip and
+ * readvertise-evpn-routes shape the routes that advertise enable sends, so
+ * each written (also with its unset value) needs it. export-route-map judges
+ * other routes too: evpn_map_waits().
  */
 static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t errmsg_len)
 {
@@ -4609,11 +4609,93 @@ static int evpn_family_validate(const struct lyd_node *fam, char *errmsg, size_t
 		node = yang_dnode_get(fam, "gateway-ip");
 	else if (bgp_model_written_itself(fam, "readvertise-evpn-routes"))
 		node = yang_dnode_get(fam, "readvertise-evpn-routes");
-	else if (yang_dnode_exists(fam, "export-route-map"))
-		node = yang_dnode_get(fam, "export-route-map");
 	if (!node)
 		return NB_OK;
 	return evpn_refused_at(node, BGP_MODEL_EVPN_NO_ADVERTISE, errmsg, errmsg_len);
+}
+
+/* An IP-VRF with an export map that only the subnet of a bridge domain can give a route. */
+struct evpn_map_ask {
+	const struct lyd_node *ipvrf;
+	/* the first such export-route-map of it, and its place in the order of the tree */
+	const struct lyd_node *map;
+	uint order;
+	/* a bridge domain of the tenant advertises its subnet */
+	bool answered;
+};
+
+/*
+ * The export-route-map of the family fam of an IP-VRF, where the family itself has
+ * no route for it: neither the routes of the tenant nor a default route. NULL for
+ * none and where it has one.
+ */
+static const struct lyd_node *evpn_map_waits(const struct lyd_node *fam)
+{
+	if (!fam || !yang_dnode_exists(fam, "export-route-map") ||
+	    bgp_model_value_is(fam, "advertise", "enable") ||
+	    bgp_model_value_is(fam, "originate-default-route", "enable"))
+		return NULL;
+	return yang_dnode_get(fam, "export-route-map");
+}
+
+static int evpn_map_ask_cmp(const void *a, const void *b)
+{
+	return numcmp((uintptr_t)((const struct evpn_map_ask *)a)->ipvrf,
+		      (uintptr_t)((const struct evpn_map_ask *)b)->ipvrf);
+}
+
+/*
+ * The asks (a darr) of every IP-VRF of services, in the order of their addresses, so
+ * that a bridge domain finds that of its tenant without a walk over all of them.
+ */
+static struct evpn_map_ask *evpn_map_asks(const struct lyd_node *services)
+{
+	const struct lyd_node *vrf, *ipvrf, *map;
+	struct evpn_map_ask *asks = NULL;
+
+	for (vrf = bgp_model_tenant_next(services, NULL); vrf;
+	     vrf = bgp_model_tenant_next(services, vrf))
+		for (ipvrf = bgp_model_ipvrf_next(vrf, NULL); ipvrf;
+		     ipvrf = bgp_model_ipvrf_next(vrf, ipvrf)) {
+			const uint order = darr_len(asks);
+
+			map = evpn_map_waits(yang_dnode_get(ipvrf, "evpn/ip-prefix-routes/ipv4"));
+			if (!map)
+				map = evpn_map_waits(
+					yang_dnode_get(ipvrf, "evpn/ip-prefix-routes/ipv6"));
+			if (map)
+				*darr_append(asks) = (struct evpn_map_ask){ .ipvrf = ipvrf,
+									    .map = map,
+									    .order = order };
+		}
+	if (asks)
+		qsort(asks, darr_len(asks), sizeof(*asks), evpn_map_ask_cmp);
+	return asks;
+}
+
+/* The subnet of a bridge domain is a route of ipvrf. */
+static void evpn_map_answer(struct evpn_map_ask *asks, const struct lyd_node *ipvrf)
+{
+	const struct evpn_map_ask key = { .ipvrf = ipvrf };
+	struct evpn_map_ask *ask = NULL;
+
+	if (asks)
+		ask = bsearch(&key, asks, darr_len(asks), sizeof(*asks), evpn_map_ask_cmp);
+	if (ask)
+		ask->answered = true;
+}
+
+/* The first map in the tree that nothing gave a route. */
+static int evpn_maps_validate(const struct evpn_map_ask *asks, char *errmsg, size_t errmsg_len)
+{
+	const struct evpn_map_ask *first = NULL;
+
+	for (uint i = 0; i < darr_len(asks); i++)
+		if (!asks[i].answered && (!first || asks[i].order < first->order))
+			first = &asks[i];
+	if (!first)
+		return NB_OK;
+	return evpn_refused_at(first->map, BGP_MODEL_EVPN_MAP_NO_ROUTE, errmsg, errmsg_len);
 }
 
 bool bgp_evpn_primary_ip_usable(const struct ipaddr *ip)
@@ -4695,11 +4777,13 @@ const struct lyd_node *bgp_model_bd_tenant(const struct lyd_node *vpls)
  * (evpn_ipvrf_validate()), then of each bridge domain: a domain entry's
  * advertise-subnet-prefix-route enable needs the entry of the same domain of
  * the vrf entry it names (bgp_model_bd_tenant()), whose IP-VRF sends the subnet
- * routes, once it has an l3vni. A bridge domain without a vrf has none.
+ * routes, once it has an l3vni. A bridge domain without a vrf has none. Last the
+ * export maps, whose only route can be such a subnet (evpn_maps_validate()).
  */
 static int evpn_ipvrfs_validate(const struct lyd_node *services, char *errmsg, size_t errmsg_len)
 {
 	const struct lyd_node *vrf, *vpls, *bd, *ipvrf;
+	struct evpn_map_ask *asks;
 	int ret;
 
 	for (vrf = bgp_model_tenant_next(services, NULL); vrf;
@@ -4708,6 +4792,7 @@ static int evpn_ipvrfs_validate(const struct lyd_node *services, char *errmsg, s
 		if (ret != NB_OK)
 			return ret;
 	}
+	asks = evpn_map_asks(services);
 	LY_LIST_FOR (lyd_child(services), vpls) {
 		if (!is_named(vpls, "vpls"))
 			continue;
@@ -4717,14 +4802,19 @@ static int evpn_ipvrfs_validate(const struct lyd_node *services, char *errmsg, s
 				continue;
 			vrf = bgp_model_bd_tenant(vpls);
 			ipvrf = vrf ? evpn_ipvrf_of(vrf, yang_dnode_get_string(bd, "name")) : NULL;
-			if (ipvrf)
+			if (ipvrf) {
+				evpn_map_answer(asks, ipvrf);
 				continue;
+			}
+			darr_free(asks);
 			return evpn_refused_at(yang_dnode_get(bd,
 							      "evpn/advertise-subnet-prefix-route"),
 					       BGP_MODEL_EVPN_SUBNET_NO_DOMAIN, errmsg, errmsg_len);
 		}
 	}
-	return NB_OK;
+	ret = evpn_maps_validate(asks, errmsg, errmsg_len);
+	darr_free(asks);
+	return ret;
 }
 
 /* How an EVPN instance of the tree chooses its RD. */
