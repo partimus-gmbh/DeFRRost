@@ -37,7 +37,9 @@ MORE_ROUTES = 20000
 @pytest.fixture(scope="module", name="tgen")
 def fixture_tgen(request):
     "Set up and tear down the topology"
-    tgen = Topogen({"s1": ("r1",), "s2": ("r1",), "s3": ("r1",)}, request.module.__name__)
+    tgen = Topogen(
+        {"s1": ("r1",), "s2": ("r1",), "s3": ("r1",)}, request.module.__name__
+    )
     tgen.start_topology()
     for router in tgen.routers().values():
         router.load_frr_config(extra_daemons=["sharpd"])
