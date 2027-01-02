@@ -1192,9 +1192,10 @@ extern void bgp_evpn_rd_json(json_object *json, const char *key, const char *key
 			     const char *none);
 extern const char *bgp_evpn_rd_text(char *buf, size_t size, const struct prefix_rd *rd,
 				    enum asnotation_mode asnotation, const char *none);
-/* the grant functions of the RD indexes of the VNIs and the instances */
-extern void bgp_evpn_rd_index_init(void);
 extern struct evpn_bd *evpn_bd_lookup(struct bgp *bgp, vni_t vni);
+/* The endpoint of a VNI: of the L3VNI of bgp_vrf, or (NULL) of vpn. */
+extern void bgp_evpn_handle_tunnel_ip_change(struct bgp *bgp_vrf, struct bgp *bgp_evpn,
+					     struct evpn_bd *vpn, struct ipaddr *originator_ip);
 /*
  * The incarnation of an object bgpd makes now: a bridge domain
  * (evpn_bd_new()) or an Ethernet segment (bgp_evpn_es_new()). One counter

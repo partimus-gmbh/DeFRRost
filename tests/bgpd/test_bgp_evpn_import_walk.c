@@ -641,10 +641,11 @@ static void domains_drain(void)
 	}
 }
 
-/* The selections, the router MACs and the messages about routes, to their end. */
+/* The RDs of segments, the selections, the router MACs and the messages about routes, to their end. */
 static void drain_all(void)
 {
 	do {
+		bgp_model_evpn_rd_pass_due();
 		domains_drain();
 		drain(base);
 		drain(red);

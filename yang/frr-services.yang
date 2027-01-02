@@ -849,7 +849,9 @@ module frr-services {
          default writes its router-id. With the router ID zebra gives,
          it is taken, and its instance originates nothing while the
          automatic RD has the index (an RD conflict, shown with the RD
-         and its holder by show bgp l2vpn evpn vni). The compact form
+         and its holder by show bgp l2vpn evpn vni). A local Ethernet
+         segment that is on the number of an RD of the configuration
+         moves to another one. The compact form
          covers the as2, ipv4 and as4 cases; auto-index is a leaf of
          its own.";
       uses frr-vpn-types:route-distinguisher {

@@ -11,11 +11,10 @@ class TestBgpModelEvpnClaims(frrtest.TestMultiOut):
 
 # the cases of test_bgp_model_evpn_claims.c, in the order it runs them
 CASES = [
-    "two bridge domains claim their auto indexes",
-    "a swap of two auto indexes in one commit: both claims hold",
-    "a dynamic holder gets an index",
-    "an index another holder has blocks the claim",
-    "the holder releases the index: the blocked object claims it",
+    "two bridge domains have the numbers of their auto-index",
+    "a swap of two numbers in one commit: both have theirs",
+    "a segment has a number",
+    "a bridge domain wants the segment's number: it has it, the segment another",
     "one commit, the configured RD on the higher VNI: the automatic RD holds the index",
     "one commit, the configured RD on the lower VNI: the automatic RD holds the index",
     "a configured RD alone holds the index of its RD",
