@@ -38,5 +38,14 @@ for case in [
     "imports are selected behind the startup window without a load",
     "the end of the EVPN wait leaves a tenant still to open",
     "the end of the EVPN wait leaves a tenant being deleted",
+    "a table is complete when nothing holds it",
+    "every route of a bridge domain is selected before EVPN is complete",
+    "a table ends in every order, no neighbor",
+    "a table ends in every order, no neighbor, fib suppress",
+    "a table ends in every order, a neighbor",
+    "a table ends in every order, a neighbor, fib suppress",
+    "a table ends in every order, no neighbor, a late L3VNI",
+    "a table ends in every order, a neighbor, a late L3VNI",
+    "a table ends in every order, a neighbor, a late L3VNI, fib suppress",
 ]:
     TestBgpGrEvpnWait.okfail("gr evpn wait, %s" % case)

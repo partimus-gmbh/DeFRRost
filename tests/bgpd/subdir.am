@@ -1530,7 +1530,14 @@ endif
 tests_bgpd_test_bgp_gr_evpn_wait_CFLAGS = $(TESTS_CFLAGS)
 tests_bgpd_test_bgp_gr_evpn_wait_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_bgpd_test_bgp_gr_evpn_wait_LDADD = $(BGP_TEST_LDADD)
-tests_bgpd_test_bgp_gr_evpn_wait_SOURCES = tests/bgpd/test_bgp_gr_evpn_wait.c
+tests_bgpd_test_bgp_gr_evpn_wait_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=bgp_process_main_one \
+	-Wl,--wrap=bgp_zebra_update \
+	# end
+tests_bgpd_test_bgp_gr_evpn_wait_SOURCES = \
+	tests/bgpd/test_bgp_gr_evpn_wait.c \
+	tests/bgpd/test_bgp_gr_evpn_wait.h \
+	# end
 EXTRA_DIST += tests/bgpd/test_bgp_gr_evpn_wait.py
 
 # the count of the destinations a graceful restart defers

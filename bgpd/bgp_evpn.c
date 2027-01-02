@@ -1925,8 +1925,13 @@ static int evpn_route_select_install_now(struct bgp *bgp, struct evpn_bd *vpn,
 			evpn_delete_old_local_route(bgp, vpn, dest,
 					old_select, new_select);
 	} else {
+		/*
+		 * The peer's route, or a local one that told zebra of a peer
+		 * that has the host of the segment too.
+		 */
 		if (old_select && old_select->type == ZEBRA_ROUTE_BGP &&
-		    old_select->sub_type == BGP_ROUTE_IMPORTED) {
+		    (old_select->sub_type == BGP_ROUTE_IMPORTED ||
+		     bgp_evpn_attr_is_sync(old_select->attr))) {
 			if (CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) ||
 			    CHECK_FLAG(bgp->flags, BGP_FLAG_VNI_DOWN) ||
 			    CHECK_FLAG(bgp->gr_info[afi][safi].flags, BGP_GR_SKIP_BP))
@@ -1969,6 +1974,8 @@ int evpn_route_select_install(struct bgp *bgp, struct evpn_bd *vpn, struct bgp_d
  * The local path of dest in a table of one object (a VNI's MAC or IP
  * table), where every local path is the owner's. In the global table an
  * RD and a prefix name no local path: bgp_evpn_published_path().
+ * A path that is withdrawn is none, also while its selection waits and
+ * keeps it in the table: nothing announces it again.
  */
 static struct bgp_path_info *bgp_evpn_route_get_local_path(struct bgp *bgp, struct bgp_dest *dest,
 							   uint32_t addpath_id)
@@ -1976,7 +1983,8 @@ static struct bgp_path_info *bgp_evpn_route_get_local_path(struct bgp *bgp, stru
 	struct bgp_path_info *pi = NULL;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (bgp_evpn_is_path_local(bgp, pi) && pi->addpath_rx_id == addpath_id)
+		if (bgp_evpn_is_path_local(bgp, pi) && pi->addpath_rx_id == addpath_id &&
+		    !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			return pi;
 	}
 
@@ -2354,6 +2362,8 @@ static void bgp_evpn_get_sync_info(struct bgp *bgp, const esi_t *esi, struct bgp
  * This is need for MM sequence number syncing and proxy advertisement.
  * Note: The local path can only exist as a best path in the
  * VPN route table. It will take precedence over all sync paths.
+ * A segment in LACP bypass is not local, its hosts have no sync info: zebra
+ * would take it for a peer's own route, and nothing would take that back.
  */
 static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 					      struct bgp_dest *dest,
@@ -2370,7 +2380,8 @@ static void update_evpn_route_entry_sync_info(struct bgp *bgp,
 		return;
 
 	esi = bgp_evpn_attr_get_esi(attr);
-	if (bgp_evpn_is_esi_valid(esi)) {
+	if (bgp_evpn_is_esi_valid(esi) &&
+	    (!setup_sync || CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_IS_LOCAL))) {
 		if (setup_sync) {
 			uint32_t max_sync_seq = 0;
 			bool active_on_peer = false;
