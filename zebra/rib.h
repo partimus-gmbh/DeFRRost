@@ -60,6 +60,10 @@ struct rnh {
 
 	struct route_entry *state;
 	struct prefix resolved_route;
+	/* the count of state and resolved_route, see struct zapi_nht_answer */
+	uint32_t change;
+	/* whether that route may lead to a gateway */
+	uint8_t source; /* enum zapi_nht_source */
 
 	/* Single client that owns this rnh */
 	struct zserv *client;
@@ -255,6 +259,14 @@ struct meta_queue {
 	_Atomic uint32_t max_re_subq[MQ_SIZE]; /* Max RE in sub queue */
 };
 
+/* What the kernel has of a prefix beside the entry that zebra has */
+struct zebra_rnh_node {
+	bool has;     /* a route of zebra */
+	bool refused; /* the replacement of it was refused */
+	bool passed;  /* it took one since the last answer that zebra let go of before */
+	bool lost;    /* the one it had went, and it took none since */
+};
+
 /*
  * Structure that represents a single destination (prefix).
  */
@@ -286,6 +298,12 @@ typedef struct rib_dest_t_ {
 	 * on these prefixes.
 	 */
 	struct rnh_list_head nht;
+
+	/* The results of the requests for a route, written by rib_node_result() */
+	struct zebra_rnh_node kernel;
+	uint32_t kernel_nhe_id; /* the group of the route that it took last */
+	uint64_t kernel_seq;	/* the request for that */
+	bool kernel_source;	/* that may lead to a gateway, said its owner */
 } rib_dest_t;
 
 DECLARE_LIST(rnh_list, struct rnh, rnh_list_item);
@@ -547,6 +565,12 @@ int zebra_rib_queue_evpn_route_del(vni_t l3vni, uint64_t incarnation, const stru
  * caller says that something changed and not what is to come of it.
  */
 extern void zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work);
+/*
+ * Every tracked next hop is looked at when the queue gets to it, once for all
+ * that asked by then: groups go by other members in the kernel, and their
+ * routes, which stay on them, tell nobody.
+ */
+extern void zebra_rib_queue_nht_look(void);
 
 /*
  * The table of rn is the default VRF's again, and that VRF lends the device of

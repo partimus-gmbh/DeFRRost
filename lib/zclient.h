@@ -59,9 +59,11 @@ typedef uint16_t zebra_size_t;
 
 /*
  * The header of a next-hop answer, after its two prefixes: the answered
- * registration's flags (1 byte), its id (8 bytes) and the producer (1 byte).
+ * registration's flags (1 byte), its id (8 bytes), the producer (1 byte), the
+ * count of the change (4 bytes) and whether the route may lead to a gateway
+ * (1 byte).
  */
-#define ZAPI_NHT_ANSWER_HEADER_SIZE 10U
+#define ZAPI_NHT_ANSWER_HEADER_SIZE 15U
 /* what the stream of a policy's answer, which grows, begins with */
 #define ZEBRA_NHT_POLICY_PACKET_SIZE (ZEBRA_MAX_PACKET_SIZ + ZAPI_NHT_ANSWER_HEADER_SIZE)
 
@@ -78,11 +80,29 @@ enum zapi_nht_producer {
 	ZAPI_NHT_PRODUCER_POLICY_DOWN = 2,
 };
 
+/*
+ * Whether the route that answers may lead to the gateway of an EVPN IP prefix
+ * route. Its owner says so with the route. zebra does not know it of a route of
+ * bgpd that it read from the kernel, until bgpd sends the route again.
+ */
+enum zapi_nht_source {
+	ZAPI_NHT_SOURCE_NO = 0,
+	ZAPI_NHT_SOURCE_YES = 1,
+	ZAPI_NHT_SOURCE_UNKNOWN = 2,
+};
+
 struct zapi_nht_answer {
 	uint8_t flags;
 	/* the answered registration's lifetime id, 0 for a client that sends none */
 	uint64_t id;
 	uint8_t producer;
+	/*
+	 * Another number than in the answer before: the route or its next hops are
+	 * others, also where a route-map keeps the difference from the client. One
+	 * count for all registrations of a zebra, 0 before the first route.
+	 */
+	uint32_t change;
+	uint8_t source; /* enum zapi_nht_source */
 };
 
 /* special socket path name to use TCP
@@ -610,7 +630,7 @@ extern int zclient_bfd_session_update(ZAPI_CALLBACK_ARGS);
 #define ZAPI_MESSAGE_SRTE 0x0200
 #define ZAPI_MESSAGE_OPAQUE 0x0400
 
-#define ZSERV_VERSION 8
+#define ZSERV_VERSION 10
 /* Zserv protocol message header */
 struct zmsghdr {
 	uint16_t length;
@@ -789,6 +809,11 @@ struct zapi_route {
 #define ZEBRA_FLAG_TABLEID 0x800
 
 #define ZEBRA_FLAG_USE_RECURSIVE_WEIGHT 0x1000
+/*
+ * The route may lead to the gateway of an EVPN IP prefix route of its VRF, says
+ * its owner. zebra gives it back with the answers about a next hop.
+ */
+#define ZEBRA_FLAG_GATEWAY_SOURCE 0x2000
 
 	/* The older XXX_MESSAGE flags live here */
 	uint32_t message;
@@ -1554,6 +1579,7 @@ extern enum zclient_send_status zclient_send_rnh_id(struct zclient *zclient, int
 extern void zapi_rnh_encode(struct stream *s, int command, const struct prefix *p, safi_t safi,
 			    bool connected, bool resolve_via_default, vrf_id_t vrf_id, uint64_t id);
 extern void zapi_nht_answer_header_encode(struct stream *s, const struct zapi_nht_answer *answer);
+extern const char *zapi_nht_source_str(enum zapi_nht_source source);
 extern bool zapi_nexthop_update_decode(struct stream *s, struct prefix *match,
 				       struct zapi_route *nhr, struct zapi_nht_answer *answer);
 int zapi_nexthop_encode(struct stream *s, const struct zapi_nexthop *api_nh,

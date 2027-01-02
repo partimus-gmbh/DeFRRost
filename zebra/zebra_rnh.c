@@ -93,7 +93,9 @@ static void free_state(vrf_id_t vrf_id, struct route_entry *re,
 		       struct route_node *rn);
 static void copy_state(struct rnh *rnh, const struct route_entry *re,
 		       struct route_node *rn);
+static bool compare_valid_nexthops(struct route_entry *r1, struct route_entry *r2);
 static bool compare_state(struct route_entry *r1, struct route_entry *r2);
+static void state_goes_by(struct route_entry *state, const struct nexthop_group *nhg);
 static void print_rnh(struct route_node *rn, struct vty *vty,
 		      json_object *json);
 static int zebra_client_cleanup_rnh(struct zserv *client);
@@ -894,7 +896,7 @@ static bool rnh_check_re_nexthops(const struct route_entry *re, const struct rnh
 
 	/* Check route's nexthops */
 	skip_children = false;
-	for (ALL_NEXTHOPS(re->nhe->nhg, nexthop)) {
+	for (ALL_NEXTHOPS_PTR(zebra_nhg_forwards(re->nhe), nexthop)) {
 		if (!nexthop->rparent) {
 			skip_children = tracked_host && !host_route &&
 					nexthop->vrf_id == re->vrf_id &&
@@ -966,22 +968,55 @@ enum zebra_rnh_entry_word zebra_rnh_entry_word(const struct zebra_rnh_entry *ent
 		return ZEBRA_RNH_ENTRY_NOTHING;
 	if (entry->installed)
 		return ZEBRA_RNH_ENTRY_ANSWERS;
-	return entry->queued ? ZEBRA_RNH_ENTRY_SILENT : ZEBRA_RNH_ENTRY_NOTHING;
+	/* what was told of the route before it holds, unless that went meanwhile */
+	if (entry->queued && !entry->lost)
+		return ZEBRA_RNH_ENTRY_SILENT;
+	return entry->refused ? ZEBRA_RNH_ENTRY_KEPT : ZEBRA_RNH_ENTRY_NOTHING;
+}
+
+void zebra_rnh_node_result(struct zebra_rnh_node *node, bool entry, bool taken)
+{
+	if (!taken) {
+		/* what is there is there still */
+		node->refused = node->refused || (entry && node->has);
+		return;
+	}
+	node->has = true;
+	node->lost = false;
+	node->passed = !entry;
+	if (entry)
+		node->refused = false;
 }
 
 /* What the entry of the node says about the prefixes the node covers */
 static enum zebra_rnh_entry_word rnh_entry_word(const struct route_node *rn,
 						const struct route_entry *re)
 {
+	const rib_dest_t *dest = rib_dest_from_rnode(rn);
 	const struct zebra_rnh_entry entry = {
 		.selected = CHECK_FLAG(re->flags, ZEBRA_FLAG_SELECTED | ZEBRA_FLAG_FIB_OVERRIDE),
 		.removed = CHECK_FLAG(re->status, ROUTE_ENTRY_REMOVED),
-		.uninstall = rib_dest_from_rnode(rn)->selected_fib == re && !RIB_SYSTEM_ROUTE(re),
+		.uninstall = dest->selected_fib == re && !RIB_SYSTEM_ROUTE(re),
 		.queued = CHECK_FLAG(re->status, ROUTE_ENTRY_QUEUED),
 		.installed = CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED),
+		.refused = dest->kernel.refused && zebra_nhg_keeps_route(dest->kernel_nhe_id),
+		.lost = dest->kernel.lost,
 	};
 
 	return zebra_rnh_entry_word(&entry);
+}
+
+/*
+ * What an entry says of itself is what its owner wants. The kernel can have the
+ * route of before: then the answer is of that, and so is the word.
+ */
+enum zapi_nht_source zebra_rnh_source(const struct route_node *rn, const struct route_entry *re)
+{
+	if (re->type != ZEBRA_ROUTE_BGP)
+		return ZAPI_NHT_SOURCE_NO;
+	if (re->session == RIB_SESSION_KERNEL)
+		return ZAPI_NHT_SOURCE_UNKNOWN;
+	return rib_dest_from_rnode(rn)->kernel_source ? ZAPI_NHT_SOURCE_YES : ZAPI_NHT_SOURCE_NO;
 }
 
 /*
@@ -989,11 +1024,10 @@ static enum zebra_rnh_entry_word rnh_entry_word(const struct route_node *rn,
  * nexthop, and its node. Without one *silent, where it is asked for, is the
  * node nothing can be said about, or NULL: then there is no route.
  */
-static struct route_entry *zebra_rnh_resolve_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
-							   struct route_node *nrn,
-							   const struct rnh *rnh,
-							   struct route_node **prn,
-							   struct route_node **silent)
+static struct route_entry *
+zebra_rnh_resolve_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi, struct route_node *nrn,
+				const struct rnh *rnh, struct route_node **prn,
+				struct route_node **silent, struct route_node **kept)
 {
 	enum zebra_rnh_entry_word word;
 	struct route_table *route_table;
@@ -1003,6 +1037,8 @@ static struct route_entry *zebra_rnh_resolve_nexthop_entry(struct zebra_vrf *zvr
 	*prn = NULL;
 	if (silent)
 		*silent = NULL;
+	if (kept)
+		*kept = NULL;
 
 	route_table = zvrf->table[afi][rnh->safi];
 	if (!route_table)
@@ -1019,7 +1055,7 @@ static struct route_entry *zebra_rnh_resolve_nexthop_entry(struct zebra_vrf *zvr
 	 * most-specific match. Do similar logic as in zebra_rib.c
 	 */
 	while (rn) {
-		bool node_is_silent = false;
+		bool node_is_silent = false, node_is_kept = false;
 
 		if (IS_ZEBRA_DEBUG_NHT_DETAILED)
 			zlog_debug("%s: (%s:%u:%u)%pRN Possible Match to (%s:%u:%u)%pRN",
@@ -1051,9 +1087,13 @@ static struct route_entry *zebra_rnh_resolve_nexthop_entry(struct zebra_vrf *zvr
 						   zebra_route_string(re->type),
 						   word == ZEBRA_RNH_ENTRY_SILENT
 							   ? "is with the dataplane"
+						   : word == ZEBRA_RNH_ENTRY_KEPT
+							   ? "was refused, the kernel has another"
 							   : "removed, !selected or !installed");
 				if (word == ZEBRA_RNH_ENTRY_SILENT)
 					node_is_silent = true;
+				if (word == ZEBRA_RNH_ENTRY_KEPT)
+					node_is_kept = true;
 				continue;
 			}
 
@@ -1074,6 +1114,10 @@ static struct route_entry *zebra_rnh_resolve_nexthop_entry(struct zebra_vrf *zvr
 		} else if (node_is_silent) {
 			if (silent)
 				*silent = rn;
+			return NULL;
+		} else if (node_is_kept) {
+			if (kept)
+				*kept = rn;
 			return NULL;
 		} else {
 			/* Resolve the nexthop recursively by finding matching
@@ -1100,6 +1144,18 @@ static void zebra_rnh_process_pseudowires(vrf_id_t vrfid, struct rnh *rnh)
  * take appropriate action; this involves notifying any clients and/or
  * scheduling dependent static routes for processing.
  */
+/* the last number that an answer was given */
+static uint32_t rnh_changes;
+
+/* Everybody who is on the registration hears what it has: the client, or the pseudowires */
+static void rnh_tell(struct zebra_vrf *zvrf, afi_t afi, struct route_node *nrn, struct rnh *rnh)
+{
+	const struct prefix *resolving = rnh->state ? &rnh->resolved_route : NULL;
+
+	zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, rnh, resolving, rnh->state);
+	zebra_rnh_process_pseudowires(zvrf->vrf->vrf_id, rnh);
+}
+
 static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 					 int force, struct route_node *nrn,
 					 struct rnh *rnh,
@@ -1107,6 +1163,7 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 					 struct route_entry *re)
 {
 	const struct prefix *resolving = prn ? &prn->p : NULL;
+	const enum zapi_nht_source source = re ? zebra_rnh_source(prn, re) : ZAPI_NHT_SOURCE_NO;
 	int state_changed = 0;
 
 	/* If we're resolving over a different route, resolution has changed or
@@ -1128,12 +1185,17 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 			rnh->resolved_route.family = family;
 		}
 
+		rnh->change = ++rnh_changes;
 		copy_state(rnh, re, nrn);
 		state_changed = 1;
-	} else if (compare_state(re, rnh->state)) {
+	} else if (compare_state(re, rnh->state) || source != rnh->source) {
+		/* the metric, for one, is the client's to compare */
+		if (!re || !rnh->state || !compare_valid_nexthops(re, rnh->state))
+			rnh->change = ++rnh_changes;
 		copy_state(rnh, re, nrn);
 		state_changed = 1;
 	}
+	rnh->source = source;
 	zebra_rnh_store_in_routing_table(rnh);
 
 	if (state_changed || force ||
@@ -1145,14 +1207,7 @@ static void zebra_rnh_eval_nexthop_entry(struct zebra_vrf *zvrf, afi_t afi,
 			zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, &rnh_empty, resolving,
 							  NULL);
 		}
-		/* NOTE: Use the "copy" of resolving route stored in 'rnh' i.e.,
-		 * rnh->state.
-		 */
-		/* Notify registered protocol clients. */
-		zebra_rnh_notify_protocol_clients(zvrf, afi, nrn, rnh, resolving, rnh->state);
-
-		/* Process pseudowires attached to this nexthop */
-		zebra_rnh_process_pseudowires(zvrf->vrf->vrf_id, rnh);
+		rnh_tell(zvrf, afi, nrn, rnh);
 	}
 }
 
@@ -1160,6 +1215,9 @@ enum zebra_rnh_look_step zebra_rnh_look_step(const struct zebra_rnh_look *look)
 {
 	if (look->silent)
 		return ZEBRA_RNH_LOOK_WAIT;
+	/* it can last, so a question that is asked again is not left waiting */
+	if (look->kept && look->same)
+		return look->force || look->owed ? ZEBRA_RNH_LOOK_REPEAT : ZEBRA_RNH_LOOK_NOTHING;
 	if (look->force || look->owed)
 		return ZEBRA_RNH_LOOK_TELL;
 	if (!look->resolved && !look->answered)
@@ -1168,21 +1226,47 @@ enum zebra_rnh_look_step zebra_rnh_look_step(const struct zebra_rnh_look *look)
 }
 
 /* Evaluate one registration */
+/*
+ * The kernel has the route of the last answer, behind a refused one. The group of
+ * it can have got other members since, or lost some. True if that is so.
+ */
+static bool rnh_kept_changed(struct rnh *rnh, const struct route_node *kept)
+{
+	const struct nexthop_group *nhg =
+		zebra_nhg_route_goes_by(rib_dest_from_rnode(kept)->kernel_nhe_id);
+	struct route_entry is = *rnh->state;
+	struct nhg_hash_entry nhe = *rnh->state->nhe;
+
+	if (!nhg)
+		return false;
+	nhe.nhg.nexthop = nhg->nexthop;
+	is.nhe = &nhe;
+	if (compare_valid_nexthops(&is, rnh->state))
+		return false;
+	state_goes_by(rnh->state, nhg);
+	rnh->change = ++rnh_changes;
+	return true;
+}
+
 static void zebra_rnh_evaluate_one(struct zebra_vrf *zvrf, afi_t afi, int force,
 				   struct route_node *nrn, struct rnh *rnh)
 {
 	const struct rnh_silent *was_silent = rnh_silent_of(rnh);
-	struct route_node *prn, *silent;
+	struct route_node *prn, *silent, *kept;
 	struct route_entry *re;
 	struct zebra_rnh_look look;
+	bool changed;
 	enum zebra_rnh_look_step step;
 
 	/* Identify route entry (RE) resolving this tracked entry. */
-	re = zebra_rnh_resolve_nexthop_entry(zvrf, afi, nrn, rnh, &prn, &silent);
+	re = zebra_rnh_resolve_nexthop_entry(zvrf, afi, nrn, rnh, &prn, &silent, &kept);
 
 	look = (struct zebra_rnh_look){
 		.resolved = re,
 		.silent = silent,
+		.kept = kept,
+		.same = kept && rnh->state && prefix_same(&rnh->resolved_route, &kept->p) &&
+			!rib_dest_from_rnode(kept)->kernel.passed,
 		.answered = rnh->state,
 		.owed = was_silent && was_silent->owed,
 		.force = force,
@@ -1193,7 +1277,10 @@ static void zebra_rnh_evaluate_one(struct zebra_vrf *zvrf, afi_t afi, int force,
 		return;
 	}
 	rnh_silent_end(rnh);
-	if (step != ZEBRA_RNH_LOOK_NOTHING)
+	changed = look.same && rnh_kept_changed(rnh, kept);
+	if (step == ZEBRA_RNH_LOOK_REPEAT || changed)
+		rnh_tell(zvrf, afi, nrn, rnh);
+	else if (step != ZEBRA_RNH_LOOK_NOTHING)
 		zebra_rnh_eval_nexthop_entry(zvrf, afi, step == ZEBRA_RNH_LOOK_TELL, nrn, rnh, prn,
 					     re);
 }
@@ -1244,7 +1331,7 @@ static void zebra_rnh_clear_nhc_flag(struct zebra_vrf *zvrf, afi_t afi,
 	/* Two registrations of a prefix can resolve over two routes */
 	frr_each (rnh_rbtree, &rnhc->rnh_rbtree, rnh) {
 		/* Identify route entry (RIB) resolving this tracked entry. */
-		re = zebra_rnh_resolve_nexthop_entry(zvrf, afi, nrn, rnh, &prn, NULL);
+		re = zebra_rnh_resolve_nexthop_entry(zvrf, afi, nrn, rnh, &prn, NULL, NULL);
 
 		if (re)
 			UNSET_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED);
@@ -1285,6 +1372,32 @@ void zebra_evaluate_rnh(struct zebra_vrf *zvrf, afi_t afi, int force,
 			if (nrn->info)
 				zebra_rnh_clear_nhc_flag(zvrf, afi, nrn);
 			nrn = route_next(nrn); /* this will also unlock nrn */
+		}
+	}
+}
+
+void zebra_rnh_look_at_all(void)
+{
+	static const safi_t safis[] = { SAFI_UNICAST, SAFI_MULTICAST };
+	struct route_table *table;
+	struct zebra_vrf *zvrf;
+	struct route_node *nrn;
+	struct vrf *vrf;
+	unsigned int i;
+	afi_t afi;
+
+	RB_FOREACH (vrf, vrf_id_head, &vrfs_by_id) {
+		zvrf = vrf->info;
+		if (!zvrf)
+			continue;
+		for (afi = AFI_IP; afi <= AFI_IP6; afi++) {
+			for (i = 0; i < array_size(safis); i++) {
+				table = get_rnh_table(vrf->vrf_id, afi, safis[i]);
+				for (nrn = table ? route_top(table) : NULL; nrn;
+				     nrn = route_next(nrn))
+					if (nrn->info)
+						zebra_rnh_evaluate_entry(zvrf, afi, 0, nrn);
+			}
 		}
 	}
 }
@@ -1364,6 +1477,13 @@ void zebra_rnh_node_cleanup(struct route_node *node)
 	node->info = NULL;
 }
 
+static void state_goes_by(struct route_entry *state, const struct nexthop_group *nhg)
+{
+	nexthops_free(state->nhe->nhg.nexthop);
+	state->nhe->nhg.nexthop = NULL;
+	nexthop_group_copy(&state->nhe->nhg, nhg);
+}
+
 static void copy_state(struct rnh *rnh, const struct route_entry *re,
 		       struct route_node *rn)
 {
@@ -1385,6 +1505,8 @@ static void copy_state(struct rnh *rnh, const struct route_entry *re,
 	state->status = re->status;
 
 	state->nhe = zebra_nhe_copy(re->nhe, 0);
+	if (re->nhe->kept)
+		state_goes_by(state, &re->nhe->kept->nhg);
 
 	rnh->state = state;
 }
@@ -1396,15 +1518,12 @@ static void copy_state(struct rnh *rnh, const struct route_entry *re,
 static struct nexthop *next_valid_primary_nh(struct route_entry *re,
 					     struct nexthop *nh)
 {
-	struct nexthop_group *nhg;
-
 	/* Default path: no special handling, just using the 'installed'
 	 * primary nexthops and the common validity test.
 	 */
-	if (nh == NULL) {
-		nhg = rib_get_fib_nhg(re);
-		nh = nhg->nexthop;
-	} else
+	if (nh == NULL)
+		nh = zebra_nhg_forwards(re->nhe)->nexthop;
+	else
 		nh = nexthop_next(nh);
 
 	while (nh) {
@@ -1503,6 +1622,11 @@ void zebra_rnh_answer_header(struct stream *s, const struct rnh *rnh,
 		.flags = rnh->flags & (ZEBRA_NHT_CONNECTED | ZEBRA_NHT_RESOLVE_VIA_DEFAULT),
 		.id = rnh->id,
 		.producer = producer,
+		.change = rnh->change,
+		/* a policy is no route of the tenant */
+		.source = rnh->state && producer != ZAPI_NHT_PRODUCER_POLICY_UP
+				  ? rnh->source
+				  : ZAPI_NHT_SOURCE_NO,
 	};
 
 	zapi_nht_answer_header_encode(s, &answer);
@@ -1767,6 +1891,9 @@ static void print_rnh(struct route_node *rn, struct vty *vty, json_object *json)
 						       zebra_route_string(rnh->state->type));
 				json_object_string_addf(json_resolution, "prefix", "%pFX",
 							&rnh->resolved_route);
+				if (rnh->source != ZAPI_NHT_SOURCE_NO)
+					json_object_string_add(json_resolution, "gatewaySource",
+							       zapi_nht_source_str(rnh->source));
 			} else {
 				if (!first_resolution)
 					vty_out(vty, "\n");

@@ -52,10 +52,12 @@ SOON = 4
 
 
 def numbers():
-    "The ZAPI version and the numbers of the messages of this tree by name"
+    """The ZAPI version of this tree, the size of the header of an answer, and the
+    numbers of the messages by name"""
     with open(ZCLIENT_H, encoding="utf-8") as header:
         text = header.read()
     version = int(re.search(r"#define ZSERV_VERSION\s+(\d+)", text).group(1))
+    size = re.search(r"#define ZAPI_NHT_ANSWER_HEADER_SIZE\s+(\d+)", text).group(1)
     enum = re.search(r"typedef enum \{(.*?)\} zebra_message_types_t;", text, re.S)
     body = re.sub(r"/\*.*?\*/", "", enum.group(1), flags=re.S)
     commands = {}
@@ -65,16 +67,16 @@ def numbers():
         assert match, entry
         number = int(match.group(2)) if match.group(2) else number + 1
         commands[match.group(1)] = number
-    return version, commands
+    return version, int(size), commands
 
 
 class Recorder:
     "A client of zebra that notes every answer"
 
     def __init__(self, r1):
-        version, commands = numbers()
+        version, header, commands = numbers()
         cmd = [sys.executable, os.path.join(CWD, "nht_recorder.py"), ZAPI_SOCKET]
-        cmd += [str(version)]
+        cmd += [str(version), str(header)]
         cmd += [
             str(commands["ZEBRA_" + name])
             for name in ("HELLO", "NEXTHOP_REGISTER", "NEXTHOP_UPDATE")

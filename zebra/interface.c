@@ -200,10 +200,12 @@ static void if_down_nhg_dependents(const struct interface *ifp)
 	struct nhg_connected *rb_node_dep = NULL;
 	struct zebra_if *zif = (struct zebra_if *)ifp->info;
 
+	zebra_nhg_kept_lose_device(ifp);
 	frr_each (nhg_connected_tree, &zif->nhg_dependents, rb_node_dep) {
 		frrtrace(2, frr_zebra, if_down_nhg_dependents, ifp, rb_node_dep->nhe);
 		zebra_nhg_check_valid(rb_node_dep->nhe);
 	}
+	zebra_nhg_kept_gone();
 }
 
 static void if_nhg_dependents_release(const struct interface *ifp)
@@ -211,6 +213,7 @@ static void if_nhg_dependents_release(const struct interface *ifp)
 	struct nhg_connected *rb_node_dep = NULL;
 	struct zebra_if *zif = (struct zebra_if *)ifp->info;
 
+	zebra_nhg_kept_lose_device(ifp);
 	frr_each(nhg_connected_tree, &zif->nhg_dependents, rb_node_dep) {
 		rb_node_dep->nhe->ifp = NULL; /* Null it out */
 		zebra_nhg_check_valid(rb_node_dep->nhe);
@@ -219,6 +222,7 @@ static void if_nhg_dependents_release(const struct interface *ifp)
 		    rb_node_dep->nhe->refcnt == 1)
 			zebra_nhg_decrement_ref(rb_node_dep->nhe);
 	}
+	zebra_nhg_kept_gone();
 }
 
 /*

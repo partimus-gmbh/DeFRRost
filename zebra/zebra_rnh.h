@@ -69,12 +69,15 @@ struct zebra_rnh_entry {
 	bool uninstall; /* the RIB has to take it from the dataplane then */
 	bool queued;	/* the dataplane has a request for it and did not answer yet */
 	bool installed; /* it is in the kernel */
+	bool refused;	/* the kernel refused it, and has the route that it was to replace */
+	bool lost;	/* the kernel lost the route that it had there, and took none since */
 };
 
 enum zebra_rnh_entry_word {
 	ZEBRA_RNH_ENTRY_NOTHING, /* it is none: another entry can answer, or a covering route */
 	ZEBRA_RNH_ENTRY_ANSWERS, /* its next hops are the answer */
 	ZEBRA_RNH_ENTRY_SILENT,	 /* nothing can be said about what it covers */
+	ZEBRA_RNH_ENTRY_KEPT,	 /* the kernel has the route of before, which zebra let go of */
 };
 
 /*
@@ -84,6 +87,10 @@ enum zebra_rnh_entry_word {
  * also when the entry is replaced or gone by then. An entry that goes is in the
  * kernel until the RIB looks at the prefix, and what the RIB sends then has a
  * result too.
+ *
+ * A route that took no other one's place is no route when the kernel refuses it.
+ * A replacement that is refused leaves the route of before there, and that can
+ * last: who was answered by it keeps the answer, and nobody else gets one.
  */
 extern enum zebra_rnh_entry_word zebra_rnh_entry_word(const struct zebra_rnh_entry *entry);
 
@@ -91,6 +98,8 @@ extern enum zebra_rnh_entry_word zebra_rnh_entry_word(const struct zebra_rnh_ent
 struct zebra_rnh_look {
 	bool resolved; /* a route answers */
 	bool silent;   /* nothing can be said */
+	bool kept;     /* the kernel has a route that zebra let go of */
+	bool same;     /* and the client's last answer is that route */
 	bool answered; /* the client's last answer is a route */
 	bool owed;     /* an evaluation by force could say nothing */
 	bool force;    /* this one is by force */
@@ -101,9 +110,23 @@ enum zebra_rnh_look_step {
 	ZEBRA_RNH_LOOK_NOTHING, /* no route, and it knows */
 	ZEBRA_RNH_LOOK_COMPARE, /* it is told if something changed */
 	ZEBRA_RNH_LOOK_TELL,	/* it is told */
+	ZEBRA_RNH_LOOK_REPEAT,	/* it is told its last answer once more */
 };
 
 extern enum zebra_rnh_look_step zebra_rnh_look_step(const struct zebra_rnh_look *look);
+
+/*
+ * The result of a request for a route of the prefix. entry: of the entry that
+ * zebra has now, not of one that it let go of since.
+ */
+extern void zebra_rnh_node_result(struct zebra_rnh_node *node, bool entry, bool taken);
+
+/*
+ * Whether the route may lead to a gateway (ZEBRA_FLAG_GATEWAY_SOURCE). Of a
+ * route of bgpd that no session sent to this zebra, nobody told it.
+ */
+extern enum zapi_nht_source zebra_rnh_source(const struct route_node *rn,
+					     const struct route_entry *re);
 
 /*
  * The registration of a prefix by a client session, NULL for the
@@ -149,6 +172,12 @@ extern void zebra_deregister_rnh_pseudowire(vrf_id_t vrf_id, struct zebra_pw *pw
 extern void zebra_remove_rnh_client(struct rnh *rnh, struct zserv *client);
 extern void zebra_evaluate_rnh(struct zebra_vrf *zvrf, afi_t afi, int force,
 			       const struct prefix *p, safi_t safi);
+/*
+ * Every registration of every VRF is evaluated, and who is answered otherwise
+ * hears it. Which one a group concerns cannot be told by where it resolves now:
+ * the member that it has left can be one that goes through the tracked address.
+ */
+extern void zebra_rnh_look_at_all(void);
 extern void zebra_print_rnh_table(vrf_id_t vrfid, afi_t afi, safi_t safi,
 				  struct vty *vty, const struct prefix *p,
 				  struct json_object *json);

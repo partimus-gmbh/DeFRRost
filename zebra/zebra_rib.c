@@ -188,6 +188,8 @@ enum wq_evpn_type {
 	WQ_EVPN_WRAPPER_TYPE_NEXT_HOP,
 	/* zebra's own: a look at the routes that name the tenant vrf_id (struct evpn_look) */
 	WQ_EVPN_WRAPPER_TYPE_LOOK,
+	/* every tracked next hop is looked at: the kernel goes by other members of a group */
+	WQ_EVPN_WRAPPER_TYPE_NHT,
 	WQ_EVPN_WRAPPER_TYPE_REMOTE_END,
 	WQ_EVPN_WRAPPER_TYPE_ES_WORD,
 	WQ_EVPN_WRAPPER_TYPE_ES_ROLE,
@@ -2053,6 +2055,44 @@ static void rib_process_result_import_table_del(const struct zebra_dplane_ctx *c
 	}
 }
 
+/* The kernel has no route of zebra for the prefix */
+static void rib_node_lost(struct route_node *rn)
+{
+	rib_dest_t *dest = rib_dest_from_rnode(rn);
+
+	if (dest) {
+		dest->kernel = (struct zebra_rnh_node){ .lost = true };
+		dest->kernel_nhe_id = 0;
+		dest->kernel_seq = 0;
+		dest->kernel_source = false;
+	}
+}
+
+/*
+ * The kernel took or refused the route that ctx asked for, with re the entry
+ * that asked. An IPv6 route takes the place of another one by a delete and an
+ * add, unless zebra runs with --v6-rr-semantics: refused, there is none.
+ */
+static void rib_node_result(struct route_node *rn, const struct route_entry *re,
+			    const struct zebra_dplane_ctx *ctx, bool taken)
+{
+	rib_dest_t *dest = rib_dest_from_rnode(rn);
+
+	if (!dest)
+		return;
+	if (!taken && rn->p.family == AF_INET6 && !zrouter.zav.v6_rr_semantics) {
+		rib_node_lost(rn);
+		return;
+	}
+	zebra_rnh_node_result(&dest->kernel, re && re == dest->selected_fib, taken);
+	if (taken) {
+		dest->kernel_nhe_id = dplane_ctx_get_nhe_id(ctx);
+		dest->kernel_seq = dplane_ctx_get_seq(ctx);
+		dest->kernel_source = CHECK_FLAG(dplane_ctx_get_flags(ctx),
+						 ZEBRA_FLAG_GATEWAY_SOURCE);
+	} else if (dest->kernel.refused)
+		zebra_nhg_route_kept(dest->kernel_nhe_id);
+}
 
 /*
  * Route-update results processing after async dataplane update.
@@ -2184,6 +2224,11 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 		/* it was taken, and dropped since with its nexthops */
 		bool dropped = re && status == ZEBRA_DPLANE_REQUEST_SUCCESS &&
 			       zebra_nhg_lost_since(re->nhe, seq);
+
+		if (dropped)
+			rib_node_lost(rn);
+		else
+			rib_node_result(rn, re, ctx, status == ZEBRA_DPLANE_REQUEST_SUCCESS);
 
 		if (dropped) {
 			UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED | ROUTE_ENTRY_FAILED);
@@ -2323,6 +2368,7 @@ static void rib_process_result(struct zebra_dplane_ctx *ctx)
 		 * so we're just notifying the route owner.
 		 */
 		if (status == ZEBRA_DPLANE_REQUEST_SUCCESS) {
+			rib_node_lost(rn);
 			if (re) {
 				UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
 				UNSET_FLAG(re->status, ROUTE_ENTRY_FAILED);
@@ -2628,7 +2674,8 @@ static void rib_evpn_next_hop_settle(vrf_id_t tenant, const struct ipaddr *vtep,
 /* w is a word of bgpd: of an instance by its VNI and incarnation, or of a segment. */
 static bool wq_evpn_is_bgpds(const struct wq_evpn_wrapper *w)
 {
-	return w->type != WQ_EVPN_WRAPPER_TYPE_NEXT_HOP && w->type != WQ_EVPN_WRAPPER_TYPE_LOOK;
+	return w->type != WQ_EVPN_WRAPPER_TYPE_NEXT_HOP && w->type != WQ_EVPN_WRAPPER_TYPE_LOOK &&
+	       w->type != WQ_EVPN_WRAPPER_TYPE_NHT;
 }
 
 /*
@@ -2683,6 +2730,8 @@ static int evpn_look_cmp(const struct evpn_look *a, const struct evpn_look *b)
 DECLARE_RBTREE_UNIQ(evpn_looks, struct evpn_look, item, evpn_look_cmp);
 
 static struct evpn_looks_head evpn_looks_wait = INIT_RBTREE_UNIQ(evpn_looks_wait);
+/* an item WQ_EVPN_WRAPPER_TYPE_NHT is in the queue */
+static bool nht_look_waits;
 
 static void evpn_looks_free(struct evpn_looks_head *looks)
 {
@@ -2789,6 +2838,10 @@ static void process_subq_evpn(struct listnode *lnode)
 		rib_evpn_next_hop_settle(w->vrf_id, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_LOOK) {
 		process_evpn_look(lnode);
+	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_NHT) {
+		/* whatever is asked for from here on gets an item of its own */
+		nht_look_waits = false;
+		zebra_rnh_look_at_all();
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_VRFROUTE) {
 		/* bgpd's own hold on it, for a segment: no table of the RIB */
 		struct evpn_nh_holder holder = { .p = w->prefix, .vrf_id = VRF_UNKNOWN };
@@ -3172,6 +3225,9 @@ static void process_subq_early_route_add(struct zebra_early_route *ere)
 		}
 	}
 
+	/* the kernel's echo knows of no gateway, and what is sent for it has to say it */
+	if (same && re->session == RIB_SESSION_KERNEL)
+		SET_FLAG(re->flags, CHECK_FLAG(same->flags, ZEBRA_FLAG_GATEWAY_SOURCE));
 	if (same)
 		re->session = rib_session_in_place_of(re->session, same->session);
 
@@ -3360,6 +3416,8 @@ static void process_subq_early_route_delete(struct zebra_early_route *ere)
 
 	dest = rib_dest_from_rnode(rn);
 	fib = dest->selected_fib;
+	if (ere->fromkernel && CHECK_FLAG(ere->re->flags, ZEBRA_FLAG_SELFROUTE))
+		rib_node_lost(rn);
 
 	struct nexthop *nh = NULL;
 
@@ -4164,6 +4222,19 @@ void zebra_rib_queue_evpn_look(vrf_id_t tenant, unsigned int work)
 	mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
+void zebra_rib_queue_nht_look(void)
+{
+	struct wq_evpn_wrapper *w;
+
+	if (nht_look_waits || !zrouter.ribq || zebra_router_in_shutdown())
+		return;
+	nht_look_waits = true;
+	w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(struct wq_evpn_wrapper));
+	w->type = WQ_EVPN_WRAPPER_TYPE_NHT;
+	w->vrf_id = VRF_UNKNOWN;
+	mq_add_handler(w, rib_meta_queue_evpn_add);
+}
+
 /*
  * Each EVPN next hop of the entry re of rn is looked at once the queue gets
  * to it (rib_evpn_next_hop_settle()), as one that a route of vrf_id holds.
@@ -4541,7 +4612,7 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 	/* Free the node wrapper object, and the struct it wraps */
 	for (ALL_LIST_ELEMENTS(l, node, nnode, w)) {
 		if (!all && (wq_evpn_is_bgpds(w) || w->type == WQ_EVPN_WRAPPER_TYPE_LOOK ||
-			     w->vrf_id != zvrf->vrf->vrf_id))
+			     w->type == WQ_EVPN_WRAPPER_TYPE_NHT || w->vrf_id != zvrf->vrf->vrf_id))
 			continue;
 
 		node->data = NULL;
@@ -4552,6 +4623,7 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 		meta_queue_item_gone(mq);
 	}
 	if (all) {
+		nht_look_waits = false;
 		evpn_looks_free(&evpn_looks_wait);
 		event_cancel(&t_evpn_df_words_over);
 	}
@@ -5606,13 +5678,19 @@ static void rib_update_handle_kernel_route_down_possibility(struct nhg_walk *wal
 	rib_delete_dropped(rib_table->afi, rib_table->safi, p, src_p, re, re->nhe);
 }
 
+/* A route of zebra's, which the kernel has by an answer */
+static bool rib_route_is_installed(const struct route_entry *re)
+{
+	return !RIB_SYSTEM_ROUTE(re) && CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
+}
+
 /*
  * The kernel dropped the route with the link of its last nexthop. Its daemon
  * need not notice, and need not be there.
  */
 static bool rib_route_went_with_device(struct nhg_walk *walk, const struct route_entry *re)
 {
-	return !RIB_SYSTEM_ROUTE(re) && CHECK_FLAG(re->status, ROUTE_ENTRY_INSTALLED) &&
+	return rib_route_is_installed(re) &&
 	       !zebra_nhg_kernel_keeps_route(walk, re->nhe, re->dplane_sequence);
 }
 
@@ -5672,14 +5750,36 @@ static void rib_answer_done(struct route_node *rn, const struct route_entry *dro
 }
 
 /* Schedule route nodes to be processed if they match the types */
+/*
+ * The route that the kernel took last went with its device. No entry says so while
+ * another one, or the same again, is with the dataplane or was refused.
+ */
+static bool rib_node_went_with_device(struct nhg_walk *walk, struct route_node *rn)
+{
+	const rib_dest_t *dest = rib_dest_from_rnode(rn);
+	struct nhg_hash_entry *nhe;
+
+	if (!dest || !dest->kernel.has)
+		return false;
+	nhe = zebra_nhg_lookup_id(dest->kernel_nhe_id);
+	return nhe && !zebra_nhg_kernel_keeps_route(walk, nhe, dest->kernel_seq);
+}
+
 static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 				  rib_update_types_t types, enum rib_update_event event)
 {
 	struct route_entry *re, *next;
-	bool re_changed = false, went = false;
+	bool re_changed = false;
+	/* the route of the last answer goes, also with a newer request on its way */
+	bool went = event == RIB_UPDATE_INTERFACE_DOWN && rib_node_went_with_device(walk, rn);
+
+	if (went)
+		rib_node_lost(rn);
 
 	RNODE_FOREACH_RE_SAFE (rn, re, next) {
-		if (event == RIB_UPDATE_INTERFACE_DOWN && rib_route_went_with_device(walk, re)) {
+		if (event == RIB_UPDATE_INTERFACE_DOWN &&
+		    (went ? rib_route_is_installed(re) : rib_route_went_with_device(walk, re))) {
+			rib_node_lost(rn);
 			UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
 			went = true;
 		} else if (event == RIB_UPDATE_KERNEL && rib_route_may_find_way(walk, re)) {
@@ -5700,10 +5800,15 @@ static void rib_update_route_node(struct nhg_walk *walk, struct route_node *rn,
 		}
 	}
 
-	/* another entry can take its place, or it has another device itself */
-	if (went)
+	/*
+	 * Another entry can take its place, or it has another device itself. Where
+	 * nothing is sent to the kernel no answer has who tracks it looked at.
+	 */
+	if (went) {
+		zebra_rib_queue_nht_look();
 		RNODE_FOREACH_RE (rn, re)
 			re_changed = re_changed || rib_route_is_missing(walk, rn, re);
+	}
 
 	if (re_changed)
 		rib_queue_add(rn);

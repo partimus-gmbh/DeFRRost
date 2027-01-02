@@ -6,12 +6,13 @@
 """
 A ZAPI client that asks zebra about next hops and writes down every answer.
 
-usage: nht_recorder.py SOCKET VERSION HELLO REGISTER UPDATE PROTOCOL
+usage: nht_recorder.py SOCKET VERSION HEADER HELLO REGISTER UPDATE PROTOCOL
 
-HELLO, REGISTER and UPDATE are the numbers of the three messages. Each line
-on stdin is an address to register. Each answer is a line of JSON on stdout,
-in the order zebra sent them: {"address": A, "nexthops": N, "after": SECONDS},
-the time counted from the register of the address.
+HEADER is the size of the header of an answer in bytes. HELLO, REGISTER and
+UPDATE are the numbers of the three messages. Each line on stdin is an address
+to register. Each answer is a line of JSON on stdout, in the order zebra sent
+them: {"address": A, "nexthops": N, "after": SECONDS}, the time counted from the
+register of the address.
 """
 
 import ipaddress
@@ -50,7 +51,7 @@ def prefix_at(body, at):
 
 def main():
     path = sys.argv[1]
-    version, hello, register, update, proto = map(int, sys.argv[2:7])
+    version, answer_header, hello, register, update, proto = map(int, sys.argv[2:8])
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(path)
     asked = {}
@@ -83,11 +84,11 @@ def main():
             return
         if command != update:
             continue
-        # message flags and SAFI, what was asked, what matched, the flags, the
-        # id and the producer, then type, instance, distance and metric
+        # message flags and SAFI, what was asked, what matched, the header of
+        # the answer, then type, instance, distance and metric
         address, at = prefix_at(body, 6)
         _, at = prefix_at(body, at)
-        nexthops = struct.unpack_from("!H", body, at + 10 + 8)[0]
+        nexthops = struct.unpack_from("!H", body, at + answer_header + 8)[0]
         after = time.monotonic() - asked[address]
         print(
             json.dumps({"address": address, "nexthops": nexthops, "after": after}),

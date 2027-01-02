@@ -46,6 +46,41 @@ DEFINE_MTYPE_STATIC(ZEBRA, NHG_CONNECTED, "Nexthop Group Connected");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_CTX, "Nexthop Group Context");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_FIB_MEMBERS, "Nexthop Group Members Sent");
 DEFINE_MTYPE_STATIC(ZEBRA, NHG_WALK_DEVICE, "Nexthop Group Walk Device");
+DEFINE_MTYPE_STATIC(ZEBRA, NHG_KEPT, "Nexthop Group Members Kept");
+
+DECLARE_DLIST(nhg_keepers, struct nhg_hash_entry, keepers_item);
+/* the entries with kept members */
+static struct nhg_keepers_head nhg_keepers = INIT_DLIST(nhg_keepers);
+
+static struct nhg_kept *nhg_kept_take(struct nhg_hash_entry *nhe)
+{
+	struct nhg_kept *kept = nhe->kept;
+
+	if (kept)
+		nhg_keepers_del(&nhg_keepers, nhe);
+	nhe->kept = NULL;
+	return kept;
+}
+
+static void nhg_kept_free(struct nhg_kept **kept)
+{
+	if (*kept)
+		nexthops_free((*kept)->nhg.nexthop);
+	XFREE(MTYPE_NHG_KEPT, *kept);
+}
+
+/* The entries of the members are free to go, the kernel has no group with them */
+static void nhg_kept_let_go(struct nhg_kept *kept)
+{
+	struct nhg_hash_entry *single;
+
+	for (uint16_t i = 0; kept && i < kept->count; i++) {
+		single = zebra_nhg_lookup_id(kept->id[i]);
+		if (single)
+			zebra_nhg_decrement_ref(single);
+	}
+	nhg_kept_free(&kept);
+}
 
 /* Map backup nexthop indices between two nhes */
 struct backup_nh_map_s {
@@ -1175,10 +1210,16 @@ static struct nhg_ctx *nhg_ctx_init(uint32_t id, struct nexthop *nh, struct nh_g
 }
 
 static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fib_event event);
+static bool nhg_same_active(const struct nexthop_group *a, const struct nexthop_group *b);
+static const struct nexthop *nhg_next_active(const struct nexthop *member);
+static void nhg_kept_lose(struct nhg_hash_entry *nhe, const struct interface *ifp);
+static void nhg_keep_as_sent(struct nhg_hash_entry *nhe);
+static bool nhg_has_routes(const struct nhg_hash_entry *nhe);
 static bool nhg_dropped_by_kernel(uint32_t id);
 static void nhg_fib_member_ready(struct nhg_hash_entry *nhe, const struct nhg_hash_entry *member);
 static void nhg_fib_member_lost(struct nhg_hash_entry *nhe);
 static void nhg_fib_gone(struct nhg_hash_entry *nhe);
+static void nhg_fib_given(struct nhg_hash_entry *nhe);
 
 /*
  * Which nexthops of a route are active is decided when the route is processed
@@ -1233,6 +1274,11 @@ static void zebra_nhg_set_valid(struct nhg_hash_entry *nhe, bool valid)
 
 			while (nexthop) {
 				if (nexthop_same_no_weight(nexthop, nhe->nhg.nexthop)) {
+					/* the routes on a daemon's group are not told */
+					if (PROTO_OWNED(rb_node_dep->nhe) &&
+					    !rb_node_dep->nhe->kept &&
+					    CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE))
+						zebra_rib_queue_nht_look();
 					nexthop_lost(nexthop);
 				} else {
 					/*
@@ -1435,6 +1481,10 @@ static void nhg_exchange(struct nhg_hash_entry *nhe, const struct nexthop_group 
 	const uint32_t refs = nhg_member_refs(true, nhe->refcnt);
 	struct nhg_connected *dep;
 
+	/* with kept ones nothing changes yet for who tracks a next hop through it */
+	if (!nhe->kept && nhe->refcnt && !nhg_same_active(&nhe->nhg, nhg))
+		zebra_rib_queue_nht_look();
+
 	/* nobody finds it by what it was */
 	if (nhe->id < ZEBRA_NHG_PROTO_LOWER && hash_lookup(zrouter.nhgs, nhe) == nhe)
 		hash_release(zrouter.nhgs, nhe);
@@ -1553,7 +1603,7 @@ static int nhg_ctx_process_new(struct nhg_ctx *ctx)
 	frrtrace(1, frr_zebra, nhg_ctx_process_new_nhe, id);
 
 	/* the kernel has it, whatever zebra asked for before */
-	nhe->fib.request = 0;
+	nhg_fib_given(nhe);
 	UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED | NEXTHOP_GROUP_REINSTALL);
 	SET_FLAG(nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL);
 	SET_FLAG(nhe->flags, NEXTHOP_GROUP_VALID);
@@ -2004,6 +2054,7 @@ void zebra_nhg_free(struct nhg_hash_entry *nhe)
 
 	event_cancel(&nhe->timer);
 	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
+	nhg_kept_let_go(nhg_kept_take(nhe));
 
 	if (nhe->id)
 		frrtrace(1, frr_zebra, zebra_nhg_free_nhe_refcount, nhe);
@@ -2019,6 +2070,7 @@ void zebra_nhg_free(struct nhg_hash_entry *nhe)
 void zebra_nhg_hash_free(void *p)
 {
 	struct nhg_hash_entry *nhe = p;
+	struct nhg_kept *kept;
 
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL) {
 		if (ZEBRA_NHG_IS_SINGLETON(nhe))
@@ -2032,6 +2084,8 @@ void zebra_nhg_hash_free(void *p)
 
 	event_cancel(&nhe->timer);
 	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
+	kept = nhg_kept_take(nhe);
+	nhg_kept_free(&kept);
 
 	nhg_named_leave(nhe);
 	nexthops_free(nhe->nhg.nexthop);
@@ -3478,9 +3532,9 @@ static uint32_t proto_nhg_nexthop_active_update(struct nexthop_group *nhg)
 			curr_active += nhg_has_in_use(nh);
 			continue;
 		}
-		/* Assume all others active for now */
-		UNSET_FLAG(nh->flags, NEXTHOP_FLAG_LOST);
-		SET_FLAG(nh->flags, NEXTHOP_FLAG_ACTIVE);
+		/* Assume all others active for now, one that lost its device is back with it */
+		if (!CHECK_FLAG(nh->flags, NEXTHOP_FLAG_LOST))
+			SET_FLAG(nh->flags, NEXTHOP_FLAG_ACTIVE);
 		curr_active++;
 	}
 
@@ -4059,10 +4113,34 @@ static void nhg_fib_set_state(struct nhg_hash_entry *nhe, const struct nhg_fib_s
 	COND_FLAG(nhe->flags, NEXTHOP_GROUP_REINSTALL, state->stale);
 }
 
+/* The members of an entry, which the kernel has or is to have. */
+static void nhg_fib_set_members(struct nhg_fib *fib, const struct nhg_fib_member *members,
+				uint16_t count)
+{
+	fib->members = NULL;
+	if (count) {
+		fib->members = XMALLOC(MTYPE_NHG_FIB_MEMBERS, count * sizeof(members[0]));
+		memcpy(fib->members, members, count * sizeof(members[0]));
+	}
+	fib->count = count;
+}
+
+/* The kernel has the entry with the members of now, and zebra did not ask for it */
+static void nhg_fib_given(struct nhg_hash_entry *nhe)
+{
+	struct nhg_fib_member members[MULTIPATH_NUM];
+	uint16_t count = nhg_fib_members_now(nhe, members);
+
+	for (uint16_t i = 0; i < count; i++)
+		members[i].held = true;
+	XFREE(MTYPE_NHG_FIB_MEMBERS, nhe->fib.members);
+	nhg_fib_set_members(&nhe->fib, members, count);
+	nhe->fib.request = 0;
+}
+
 /* Send the entry as it is now and remember what the request named. */
 static void nhg_fib_send(struct nhg_hash_entry *nhe)
 {
-	static uint64_t last_request;
 	struct nhg_fib_member members[MULTIPATH_NUM];
 	uint16_t count = nhg_fib_members_now(nhe, members);
 	const struct nhg_fib last = nhe->fib;
@@ -4085,13 +4163,8 @@ static void nhg_fib_send(struct nhg_hash_entry *nhe)
 		frrtrace(2, frr_zebra, zebra_nhg_install_kernel, nhe, 2);
 
 	nhg_fib_hold(&nhe->fib, members, count);
-	nhe->fib.members = NULL;
-	if (count) {
-		nhe->fib.members = XMALLOC(MTYPE_NHG_FIB_MEMBERS, count * sizeof(members[0]));
-		memcpy(nhe->fib.members, members, count * sizeof(members[0]));
-	}
-	nhe->fib.count = count;
-	nhe->fib.request = ++last_request;
+	nhg_fib_set_members(&nhe->fib, members, count);
+	nhe->fib.request = zebra_router_get_next_sequence();
 
 	ret = dplane_nexthop_add(nhe);
 	if (ret != ZEBRA_DPLANE_REQUEST_QUEUED) {
@@ -4130,11 +4203,155 @@ static bool nhg_any(uint32_t id)
 	return true;
 }
 
+/* No member is left of those the kernel had, others may be there */
+static void nhg_fib_all_lost(struct nhg_hash_entry *nhe)
+{
+	bool known = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED | NEXTHOP_GROUP_QUEUED |
+						    NEXTHOP_GROUP_REINSTALL);
+
+	nhg_fib_event(nhe, NHG_FIB_LOST);
+	if (known)
+		nhg_fib_event(nhe, NHG_FIB_WANTED);
+}
+
 /* Somebody deleted the object, whatever its devices are. */
 static void nhg_fib_gone(struct nhg_hash_entry *nhe)
 {
 	nhg_fib_holds(&nhe->fib, nhg_any);
 	nhe->fib.lost_at = zebra_router_get_next_sequence();
+	if (nhe->kept)
+		nhg_kept_lose(nhe, NULL);
+	/* the kernel dropped the routes by it too, and says nothing of them */
+	rib_update(RIB_UPDATE_INTERFACE_DOWN, ZEBRA_ROUTE_KERNEL);
+}
+
+/*
+ * What the kernel forwards by is not what was kept, and zebra knows of nothing
+ * else than the members that the entry has. Who tracks a next hop through it
+ * hears of them.
+ */
+static void nhg_kept_ends(struct nhg_hash_entry *nhe)
+{
+	if (!nhe->kept)
+		return;
+	if (!nhg_same_active(&nhe->kept->nhg, &nhe->nhg))
+		zebra_rib_queue_nht_look();
+	nhg_kept_let_go(nhg_kept_take(nhe));
+}
+
+/*
+ * The entry goes on with other members than the kernel has. The group there is
+ * made of the entries of its members: they stay as long as it does.
+ */
+static void nhg_keep(struct nhg_hash_entry *nhe, const struct nexthop_group *nhg, uint16_t count)
+{
+	struct nexthop *nexthop;
+
+	nhe->kept = XCALLOC(MTYPE_NHG_KEPT, sizeof(struct nhg_kept) + count * sizeof(uint32_t));
+	nexthop_group_copy(&nhe->kept->nhg, nhg);
+	for (ALL_NEXTHOPS(nhe->kept->nhg, nexthop))
+		UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_LOST);
+	nhg_keepers_add_tail(&nhg_keepers, nhe);
+}
+
+static void nhg_keep_member(struct nhg_kept *kept, uint32_t id)
+{
+	struct nhg_hash_entry *single = zebra_nhg_lookup_id(id);
+
+	if (!single)
+		return;
+	zebra_nhg_increment_ref(single);
+	kept->id[kept->count++] = id;
+}
+
+/* The members as they are now, those of the last request */
+static void nhg_keep_as_sent(struct nhg_hash_entry *nhe)
+{
+	nhg_keep(nhe, &nhe->nhg, nhe->fib.count);
+	for (uint16_t i = 0; i < nhe->fib.count; i++)
+		nhg_keep_member(nhe->kept, nhe->fib.members[i].id);
+}
+
+/*
+ * The member of a request for a group that the kernel took: it is in use, unless the
+ * kernel lost it since.
+ */
+static void nhg_kept_has(struct nhg_kept *kept, uint32_t id, uint64_t request)
+{
+	const struct nhg_hash_entry *single = zebra_nhg_lookup_id(id);
+	struct nexthop *nexthop;
+
+	if (!single || single->fib.lost_at > request || nhg_dropped_by_kernel(id))
+		return;
+	for (ALL_NEXTHOPS(kept->nhg, nexthop))
+		if (nexthop_same_no_weight(nexthop, single->nhg.nexthop))
+			SET_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+}
+
+/*
+ * The kernel took a daemon's group as a request had it, which can have other
+ * members since. Those of the request are what it goes by until the next answer.
+ */
+static void nhg_kernel_took(struct nhg_hash_entry *nhe, const struct zebra_dplane_ctx *ctx)
+{
+	const struct nh_grp *grp = dplane_ctx_get_nhe_nh_grp(ctx);
+	const uint16_t count = dplane_ctx_get_nhe_nh_grp_count(ctx);
+	struct nhg_kept *before;
+	struct nexthop *nexthop;
+
+	if (!PROTO_OWNED(nhe) || !count)
+		return;
+	before = nhg_kept_take(nhe);
+	nhg_keep(nhe, dplane_ctx_get_nhe_ng(ctx), count);
+	for (ALL_NEXTHOPS(nhe->kept->nhg, nexthop))
+		UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+	for (uint16_t i = 0; i < count; i++) {
+		nhg_keep_member(nhe->kept, grp[i].id);
+		nhg_kept_has(nhe->kept, grp[i].id, dplane_ctx_get_nhe_request(ctx));
+	}
+	if (!nhg_same_active(before ? &before->nhg : &nhe->nhg, &nhe->kept->nhg))
+		zebra_rib_queue_nht_look();
+	nhg_kept_let_go(before);
+	/* it lost them all since, and with them the object and the routes by it */
+	if (!nhg_next_active(nhe->kept->nhg.nexthop))
+		nhg_fib_gone(nhe);
+	if (nhg_same_active(&nhe->kept->nhg, &nhe->nhg))
+		nhg_kept_let_go(nhg_kept_take(nhe));
+}
+
+/* The kernel dropped these of the kept members, ifp NULL: all of them */
+static void nhg_kept_lose(struct nhg_hash_entry *nhe, const struct interface *ifp)
+{
+	struct nexthop *nexthop;
+
+	for (ALL_NEXTHOPS(nhe->kept->nhg, nexthop)) {
+		if (!CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE) ||
+		    (ifp && nexthop->ifindex != ifp->ifindex))
+			continue;
+		UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
+		zebra_rib_queue_nht_look();
+	}
+}
+
+void zebra_nhg_kept_lose_device(const struct interface *ifp)
+{
+	struct nhg_hash_entry *nhe;
+
+	frr_each (nhg_keepers, &nhg_keepers, nhe) {
+		if (!nhg_next_active(nhe->kept->nhg.nexthop))
+			continue;
+		nhg_kept_lose(nhe, ifp);
+		nhe->kept->gone = !nhg_next_active(nhe->kept->nhg.nexthop);
+	}
+}
+
+void zebra_nhg_kept_gone(void)
+{
+	struct nhg_hash_entry *nhe;
+
+	frr_each (nhg_keepers, &nhg_keepers, nhe)
+		if (nhe->kept->gone)
+			nhg_fib_all_lost(nhe);
 }
 
 /*
@@ -4148,6 +4365,12 @@ static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fi
 	bool usable = CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_VALID);
 	bool named = false;
 	enum nhg_fib_action action;
+
+	/* one of the members that are to come went: the object there is not of these */
+	if (event == NHG_FIB_LOST && nhe->kept && nhg_next_active(nhe->kept->nhg.nexthop))
+		event = NHG_FIB_OUTDATED;
+	if (event == NHG_FIB_LOST && nhe->kept)
+		nhe->kept->gone = false;
 
 	if (event == NHG_FIB_ACCEPTED || event == NHG_FIB_REFUSED) {
 		struct nhg_fib_member members[MULTIPATH_NUM];
@@ -4169,6 +4392,8 @@ static enum nhg_fib_action nhg_fib_event(struct nhg_hash_entry *nhe, enum nhg_fi
 		nhg_fib_holds(&nhe->fib, nhg_any);
 		nhe->fib.request = 0;
 	}
+	if (event == NHG_FIB_FORGOTTEN)
+		nhg_kept_ends(nhe);
 	if (action == NHG_FIB_SEND)
 		nhg_fib_send(nhe);
 	return action;
@@ -4434,12 +4659,7 @@ static void nhg_fib_member_lost(struct nhg_hash_entry *nhe)
 	struct nhg_fib_member members[MULTIPATH_NUM];
 
 	if (!nhg_fib_is_there(nhe)) {
-		/* no member is left of those the kernel had, others may be there */
-		bool known = CHECK_FLAG(nhe->flags, about);
-
-		nhg_fib_event(nhe, NHG_FIB_LOST);
-		if (known)
-			nhg_fib_event(nhe, NHG_FIB_WANTED);
+		nhg_fib_all_lost(nhe);
 		return;
 	}
 
@@ -4483,6 +4703,11 @@ void zebra_nhg_install_kernel(struct nhg_hash_entry *nhe, uint8_t type)
 
 void zebra_nhg_uninstall_kernel(struct nhg_hash_entry *nhe)
 {
+	if (CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEPS_ROUTE)) {
+		UNSET_FLAG(nhe->flags, NEXTHOP_GROUP_KEEPS_ROUTE);
+		zebra_rib_queue_nht_look();
+	}
+
 	/*
 	 * Clearly if the nexthop group is installed we should
 	 * remove it.  Additionally If the nexthop is already
@@ -4553,6 +4778,9 @@ void zebra_nhg_dplane_result(struct zebra_dplane_ctx *ctx)
 
 			return;
 		}
+
+		if (status == ZEBRA_DPLANE_REQUEST_SUCCESS)
+			nhg_kernel_took(nhe, ctx);
 
 		/*
 		 * The answer to a request before the last one, for this entry or
@@ -4743,6 +4971,31 @@ bool zebra_nhg_kernel_nexthops_enabled(void)
 	return g_nexthops_enabled;
 }
 
+void zebra_nhg_route_kept(uint32_t id)
+{
+	struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
+
+	if (nhe)
+		SET_FLAG(nhe->flags, NEXTHOP_GROUP_KEEPS_ROUTE);
+}
+
+bool zebra_nhg_keeps_route(uint32_t id)
+{
+	const struct nhg_hash_entry *nhe = zebra_nhg_lookup_id(id);
+
+	return nhe && CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_KEEPS_ROUTE);
+}
+
+const struct nexthop_group *zebra_nhg_route_goes_by(uint32_t id)
+{
+	const struct nhg_hash_entry *nhe;
+
+	if (!g_nexthops_enabled || (proto_nexthops_only && id < ZEBRA_NHG_PROTO_LOWER))
+		return NULL;
+	nhe = zebra_nhg_lookup_id(id);
+	return nhe ? zebra_nhg_forwards(nhe) : NULL;
+}
+
 /* Global control for use of activated backups for recursive resolution. */
 void zebra_nhg_set_recursive_use_backups(bool set)
 {
@@ -4890,6 +5143,26 @@ bool zebra_nhg_proto_del(uint32_t id, int type)
 	return true;
 }
 
+/* The first member that works from member on, one that lost its device does not */
+static const struct nexthop *nhg_next_active(const struct nexthop *member)
+{
+	while (member && !CHECK_FLAG(member->flags, NEXTHOP_FLAG_ACTIVE))
+		member = member->next;
+	return member;
+}
+
+static bool nhg_same_active(const struct nexthop_group *a, const struct nexthop_group *b)
+{
+	const struct nexthop *was = nhg_next_active(a->nexthop);
+	const struct nexthop *is = nhg_next_active(b->nexthop);
+
+	while (was && is && nexthop_same(was, is)) {
+		was = nhg_next_active(was->next);
+		is = nhg_next_active(is->next);
+	}
+	return !was && !is;
+}
+
 /* The first member in use from member on, NULL without one */
 static const struct nexthop *nhg_next_in_use(const struct nexthop *member)
 {
@@ -4898,19 +5171,24 @@ static const struct nexthop *nhg_next_in_use(const struct nexthop *member)
 	return member;
 }
 
-/* Whether the routes on a daemon's group have to be told that it has other members now */
-static bool nhg_members_tell(const struct nexthop_group *before, const struct nexthop_group *now)
+/* The members in use are the same */
+static bool nhg_same_in_use(const struct nexthop_group *a, const struct nexthop_group *b)
 {
-	const struct nexthop *was = nhg_next_in_use(before->nexthop);
-	const struct nexthop *is = nhg_next_in_use(now->nexthop);
-	bool could = was, can = is, same;
+	const struct nexthop *was = nhg_next_in_use(a->nexthop);
+	const struct nexthop *is = nhg_next_in_use(b->nexthop);
 
 	while (was && is && nexthop_same(was, is)) {
 		was = nhg_next_in_use(was->next);
 		is = nhg_next_in_use(is->next);
 	}
-	same = !was && !is;
-	return nhg_life_tells(could, can, same,
+	return !was && !is;
+}
+
+/* Whether the routes on a daemon's group have to be told that it has other members now */
+static bool nhg_members_tell(const struct nexthop_group *before, const struct nexthop_group *now)
+{
+	return nhg_life_tells(nhg_next_in_use(before->nexthop), nhg_next_in_use(now->nexthop),
+			      nhg_same_in_use(before, now),
 			      zrouter.zav.supports_nhgs && zebra_nhg_kernel_nexthops_enabled());
 }
 
@@ -4996,6 +5274,25 @@ static bool nhg_same_resilience(const struct nhg_resilience *a, const struct nhg
 }
 
 /*
+ * A daemon says its members without a look at the devices. Those over one that
+ * does not work are lost from the start, and come back with it.
+ */
+static void nhg_proto_members_look(struct nhg_hash_entry *nhe)
+{
+	struct nhg_connected *dep;
+	struct nexthop *nh;
+
+	frr_each (nhg_connected_tree, &nhe->nhg_depends, dep) {
+		if (CHECK_FLAG(dep->nhe->flags, NEXTHOP_GROUP_VALID) &&
+		    (!dep->nhe->ifp || if_is_operative(dep->nhe->ifp)))
+			continue;
+		for (nh = nhe->nhg.nexthop; nh; nh = nh->next)
+			if (nexthop_same_no_weight(nh, dep->nhe->nhg.nexthop))
+				nexthop_lost(nh);
+	}
+}
+
+/*
  * A daemon's group has the members of nhg from here on, in the entry that it
  * has. Its routes are marked if they have something to decide again, true then:
  * the caller sees to the walk that tells them. again: the dataplane is given the
@@ -5005,8 +5302,14 @@ static bool nhg_proto_exchange(struct nhg_hash_entry *nhe, const struct nexthop_
 			       afi_t afi, int type, bool again)
 {
 	bool tells = nhg_has_routes(nhe) && nhg_members_tell(&nhe->nhg, nhg);
+	const struct nhg_fib_state state = nhg_fib_get_state(nhe);
 	struct nhg_connected_tree_head depends;
+	struct nhg_fib_member members[MULTIPATH_NUM];
 	struct nexthop *nh;
+	uint16_t count;
+
+	if (nhg_fib_keeps(&state, nhe->kept))
+		nhg_keep_as_sent(nhe);
 
 	again = again || !nhg_same_resilience(&nhe->nhg.nhgr, &nhg->nhgr);
 	nhg_connected_tree_init(&depends);
@@ -5022,9 +5325,16 @@ static bool nhg_proto_exchange(struct nhg_hash_entry *nhe, const struct nexthop_
 	if (CHECK_FLAG(nhe->nhg.nexthop->flags, NEXTHOP_FLAG_ACTIVE))
 		SET_FLAG(nhe->flags, NEXTHOP_GROUP_VALID);
 	zebra_nhg_set_valid_if_active(nhe);
+	nhg_proto_members_look(nhe);
 	if (tells)
 		SET_FLAG(nhe->flags, NEXTHOP_GROUP_TELLS);
 	nhg_proto_send(nhe, again);
+	/* nothing was sent, as the kernel has these members */
+	count = nhg_fib_members_now(nhe, members);
+	if (count && CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_INSTALLED) &&
+	    !CHECK_FLAG(nhe->flags, NEXTHOP_GROUP_QUEUED | NEXTHOP_GROUP_REINSTALL) &&
+	    nhg_fib_named(&nhe->fib, members, count))
+		nhg_kept_ends(nhe);
 	return tells;
 }
 
@@ -5180,9 +5490,10 @@ struct nhg_hash_entry *zebra_nhg_proto_add(uint32_t id, int type, uint16_t insta
 	 * get one. The members that name an L3 instance are zebra's to decide,
 	 * and no daemon waits for that.
 	 */
-	if (is_new)
+	if (is_new) {
+		nhg_proto_members_look(nhe);
 		zebra_nhg_install_kernel(nhe, ZEBRA_ROUTE_MAX);
-	else if (nhg_proto_exchange(nhe, decided ? decided : nhg, afi, type, !decided))
+	} else if (nhg_proto_exchange(nhe, decided ? decided : nhg, afi, type, !decided))
 		zebra_rib_queue_evpn_look(VRF_UNKNOWN, EVPN_LOOK_TOLD);
 	nexthop_group_delete(&decided);
 
@@ -5390,9 +5701,10 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 		if (!nexthop_is_blackhole(nh) && ZEBRA_NHG_IS_SINGLETON(rb_node_dep->nhe) &&
 		    zebra_nhg_depends_is_empty(rb_node_dep->nhe)) {
 			struct nhg_connected *rb_node_dependent;
-			bool current =
-				CHECK_FLAG(rb_node_dep->nhe->flags, NEXTHOP_GROUP_INSTALLED) &&
-				!CHECK_FLAG(rb_node_dep->nhe->flags, NEXTHOP_GROUP_REINSTALL);
+			bool back, current = CHECK_FLAG(rb_node_dep->nhe->flags,
+							NEXTHOP_GROUP_INSTALLED) &&
+					     !CHECK_FLAG(rb_node_dep->nhe->flags,
+							 NEXTHOP_GROUP_REINSTALL);
 
 			/* What is on its way may have met the interface down */
 			if (CHECK_FLAG(rb_node_dep->nhe->flags, NEXTHOP_GROUP_QUEUED))
@@ -5406,22 +5718,32 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 			zebra_nhg_install_kernel(rb_node_dep->nhe,
 						 ZEBRA_ROUTE_MAX);
 
-			/* Don't need to modify dependents if nothing was lost */
-			if (current)
-				continue;
-
 			/* mark dependent uninstalled; when interface associated
 			 * singleton is installed, install dependent
 			 */
+			back = false;
 			frr_each_safe (nhg_connected_tree,
 				       &rb_node_dep->nhe->nhg_dependents,
 				       rb_node_dependent) {
-				struct nexthop *nhop_dependent;
+				struct nhg_hash_entry *group = rb_node_dependent->nhe;
+				struct nexthop *member;
 
-				for (nhop_dependent = rb_node_dependent->nhe->nhg.nexthop;
-				     nhop_dependent; nhop_dependent = nhop_dependent->next)
-					if (nexthop_same_no_weight(nhop_dependent, nh))
-						nexthop_is_back(nhop_dependent);
+				for (member = group->nhg.nexthop; member; member = member->next)
+					if (CHECK_FLAG(member->flags, NEXTHOP_FLAG_LOST) &&
+					    nexthop_same_no_weight(member, nh))
+						break;
+
+				/* Don't need to modify dependents if nothing was lost */
+				if (current && !member)
+					continue;
+
+				back = back || member;
+				/* the kernel has it without this one until it took the next request */
+				if (member && PROTO_OWNED(group) && !group->kept)
+					nhg_keep_as_sent(group);
+				for (; member; member = member->next)
+					if (nexthop_same_no_weight(member, nh))
+						nexthop_is_back(member);
 
 				if (IS_ZEBRA_DEBUG_NHG_DETAIL)
 					zlog_debug("%s dependent nhe (%pNG) flags (0x%x) Setting Reinstall flag",
@@ -5432,6 +5754,9 @@ void zebra_interface_nhg_reinstall(struct interface *ifp)
 				frrtrace(3, frr_zebra, zebra_interface_nhg_reinstall, ifp,
 					 rb_node_dependent->nhe, 2);
 			}
+			/* what follows the answer for one that was not there */
+			if (current && back)
+				zebra_nhg_handle_install(rb_node_dep->nhe, true);
 		}
 	}
 }

@@ -113,6 +113,14 @@ enum nhg_fib_action {
 extern enum nhg_fib_action nhg_fib_step(struct nhg_fib_state *state, enum nhg_fib_event event,
 					bool usable, bool named);
 
+/*
+ * The group gets other members. Whether the ones it had are kept beside them:
+ * they are what the kernel forwards by until it takes the others, and for good
+ * when it refuses them. state: before the exchange. keeps: some are kept already,
+ * which are older and stay.
+ */
+extern bool nhg_fib_keeps(const struct nhg_fib_state *state, bool keeps);
+
 /* The last request named exactly these members. */
 extern bool nhg_fib_named(const struct nhg_fib *fib, const struct nhg_fib_member *members,
 			  uint16_t count);
