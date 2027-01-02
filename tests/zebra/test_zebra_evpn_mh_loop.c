@@ -1866,6 +1866,41 @@ static void came_take(struct sys *s)
 	}
 }
 
+/* The port has a drop for a node that was no peer of the segment in this run. */
+static bool drops_for_another(const struct sys *s, const struct mdl_es *es)
+{
+	const struct mdl_look *look = shown(s, es->port);
+
+	for (uint8_t index = 1; look && index <= POOL; index++) {
+		const struct mdl_filter *f = mdl_row_find(&look->shown, MDL_BIAS_DROP, index);
+		unsigned int i;
+
+		if (!f || !content_right(f, MDL_BIAS_DROP, index))
+			continue;
+		for (i = 0; i < es->peer_count; i++)
+			if (ipaddr_is_same(&es->peers[i], &s->of.of[index]))
+				break;
+		if (i == es->peer_count && !peer_left(s, es->port, MDL_BIAS_DROP, index))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * bgpd has said to a run that has its configuration who forwards at the port, and has named
+ * each node that the port has a drop for: the drop of all is no more a question of the start.
+ */
+static bool port_told(const struct sys *s, ifindex_t ifindex)
+{
+	for (unsigned int e = 0; e < MDL_ES; e++)
+		if (s->node.es[e].port == ifindex && s->configured_since && peers_told(s, e) &&
+		    s->node.es[e].peer_count &&
+		    mdl_es_active(&s->heard, &s->node, &s->node.es[e]) &&
+		    !drops_for_another(s, &s->node.es[e]))
+			return true;
+	return false;
+}
+
 /*
  * The start keeps this filter, or a fact that is not known does. While it keeps the drop of
  * all at a port nothing passes there, and the path to that one stays with it.
@@ -1896,6 +1931,8 @@ static bool kept(const struct sys *s, ifindex_t ifindex, const struct mdl_filter
 	if (index && (index_doubtful(s, index) || address_other(s, f, index)))
 		return false;
 	if (!s->old[ifindex] && peer_left(s, ifindex, which, index))
+		return false;
+	if (which == MDL_NON_DF_DROP && port_told(s, ifindex))
 		return false;
 	return which != MDL_NON_DF_DROP || !s->gone[ifindex];
 }
@@ -3884,6 +3921,46 @@ static void path_old_drop(struct sys *s)
 	settle(s);
 }
 
+/* it goes as soon as bgpd has said who forwards, however long the start still lasts */
+static void path_old_drop_until_said(struct sys *s)
+{
+	struct mdl_node node = node_of(true, 2, 3, 0);
+
+	run_again(s, true, &node);
+	s->silent[0] = true;
+	s->start.echoed = false;
+	zebra_start(s);
+	run_for(s, 5 * SEC);
+	JUDGE(9, !s->over && mdl_row_find(&s->k.hooks[PORT], MDL_NON_DF_DROP, 0));
+	s->silent[0] = false;
+	s->node.es[0].not_df = false;
+	change(s);
+	run_for(s, 2 * SEC);
+	JUDGE(9, !s->over && !mdl_row_find(&s->k.hooks[PORT], MDL_NON_DF_DROP, 0));
+	s->start.echoed = true;
+	start_told(s);
+	settle(s);
+}
+
+/* it stays while one of the nodes that the port has drops for was not heard of */
+static void path_old_drop_one_peer(struct sys *s)
+{
+	struct mdl_node node = node_of(false, 2, 0, 0);
+
+	run_again(s, true, &node);
+	s->start.echoed = false;
+	zebra_start(s);
+	run_for(s, 5 * SEC);
+	JUDGE(9, !s->over && mdl_row_find(&s->k.hooks[PORT], MDL_NON_DF_DROP, 0));
+	peers_set(&s->node.es[0], 2, 3, 0);
+	change(s);
+	run_for(s, 2 * SEC);
+	JUDGE(9, !s->over && !mdl_row_find(&s->k.hooks[PORT], MDL_NON_DF_DROP, 0));
+	s->start.echoed = true;
+	start_told(s);
+	settle(s);
+}
+
 static void path_stray_on_access_port(struct sys *s)
 {
 	struct mdl_node node = node_of(true, 2, 3, 0);
@@ -4612,11 +4689,12 @@ struct order {
 
 /*
  * In each step one of the two peers comes or goes, or the role changes. What an earlier run
- * dropped for a peer that did not come yet stays, and so does the drop of all.
+ * dropped for a peer that did not come yet stays, and so does the drop of all. That one goes
+ * when this node forwards, each of them came and one is here.
  */
 static void order_run(struct sys *s, const struct order *order)
 {
-	bool here[2] = {}, came[2] = {}, not_df = false;
+	bool here[2] = {}, came[2] = {}, not_df = false, old = order->was_not_df;
 	unsigned int nth = order->nth, step, p;
 
 	start_waits(s, order->was_not_df, false, 0, 0);
@@ -4632,7 +4710,9 @@ static void order_run(struct sys *s, const struct order *order)
 		peers_are(s, not_df, here[0] ? 2 : 0, here[1] ? 3 : 0);
 		run_for(s, 2 * SEC);
 		JUDGE(9, !s->over && port_has(s, MDL_JUMP, 0));
-		JUDGE(9, !order->was_not_df || port_has(s, MDL_NON_DF_DROP, 0));
+		old = old && (not_df || !came[0] || !came[1] || (!here[0] && !here[1]));
+		JUDGE(9, !old || port_has(s, MDL_NON_DF_DROP, 0));
+		JUDGE(9, order->refused || port_has(s, MDL_NON_DF_DROP, 0) == (not_df || old));
 		for (p = 0; p < 2; p++) {
 			bool there = port_has(s, MDL_BIAS_DROP, p + 1);
 
@@ -4714,7 +4794,8 @@ static void path_two_histories(struct sys *s)
 	unsigned int old;
 
 	for (old = 0; old <= 1; old++) {
-		struct mdl_node node = node_of(true, 2, 3, 0);
+		/* the other peer is not heard of, so an old drop would wait for it */
+		struct mdl_node node = node_of(true, 2, 0, 0);
 
 		if (old) {
 			run_again(s, true, &node);
@@ -5007,6 +5088,8 @@ static const struct {
 } paths[] = {
 	{ "quiet", path_quiet },
 	{ "old drop", path_old_drop },
+	{ "old drop until said", path_old_drop_until_said },
+	{ "old drop, one peer", path_old_drop_one_peer },
 	{ "stray on access port", path_stray_on_access_port },
 	{ "access port unread", path_access_port_unread },
 	{ "foreign filter", path_foreign_filter },
@@ -5105,7 +5188,8 @@ static const struct {
 	path_fn run;
 	const char *name;
 } faults[] = {
-	{ FAULT_OLD_DROP_UNSAID, 1, path_old_drop, "an old drop is left out of the state" },
+	{ FAULT_OLD_DROP_UNSAID, 1, path_old_drop_until_said,
+	  "an old drop is left out of the state" },
 	{ FAULT_STRAY_UNSAID, 1, path_stray_on_access_port,
 	  "a marker on an access port is left out" },
 	{ FAULT_UNREAD_UNSAID, 1, path_access_port_unread,
@@ -5163,7 +5247,7 @@ static const struct {
 	  "a write that was not queued is not counted" },
 	{ FAULT_INDEX_DUE_AGAIN, 8, path_no_free_index,
 	  "an index that is still held asks for a pass each second" },
-	{ FAULT_NO_HOLD, 9, path_old_drop, "the start keeps nothing" },
+	{ FAULT_NO_HOLD, 9, path_old_drop_one_peer, "the start keeps nothing" },
 	{ FAULT_START_WITHOUT_CONFIG, 9, path_no_configuration,
 	  "the sixty seconds run without a configuration" },
 	{ FAULT_OLD_DROP_FOR_EVER, 9, path_old_drop_without_peer,
@@ -5187,7 +5271,7 @@ static const struct {
 	{ FAULT_START_KEEPS_STRAY, 9, path_stray_on_access_port,
 	  "the start keeps a marker on an access port" },
 	{ FAULT_OLD_BY_LATER, 9, path_two_histories, "a later look makes a drop an old one" },
-	{ FAULT_OLD_NEVER, 9, path_old_drop, "no drop is an old one" },
+	{ FAULT_OLD_NEVER, 9, path_old_drop_one_peer, "no drop is an old one" },
 	{ FAULT_BELL_SETS_BACK, 11, path_bells, "a bell sets the thirty seconds back" },
 	{ FAULT_BRIDGE_LEFT_OUT, 11, path_marker_moves,
 	  "the bridge of a marker that moved is not asked" },

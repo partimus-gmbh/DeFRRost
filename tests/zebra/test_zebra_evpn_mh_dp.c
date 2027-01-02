@@ -79,6 +79,8 @@ enum fault {
 	FAULT_CLEAR_AT_ONCE,
 	FAULT_NO_START,
 	FAULT_EVERY_DROP_OLD,
+	FAULT_ONE_WORD_IS_ALL,
+	FAULT_WORDS_NEVER_ALL,
 	FAULT_FAILED_LOOK_SHOWS_NONE,
 	FAULT_NEWCOMER_IGNORED,
 	/* the loop */
@@ -1846,6 +1848,10 @@ static void view_make(struct seen_by *v, const struct scene *s)
 		if (fault == FAULT_EVERY_DROP_OLD)
 			v->evidence.devs[i].old_drop = true;
 	}
+	if (fault == FAULT_ONE_WORD_IS_ALL)
+		v->ess[0].role.said_all = true;
+	if (fault == FAULT_WORDS_NEVER_ALL)
+		v->ess[0].role.said_all = false;
 	v->loop = s->loop;
 	if (fault == FAULT_WAIT_ANEW)
 		v->loop.waits = NULL;
@@ -2952,6 +2958,216 @@ static bool plan_start_closed(void)
 	return plan_is(&changed,
 		       "put port all-drop in, put port tagged-drop out, put port all-drop out") &&
 	       ok;
+}
+
+/* ---- what an earlier run left, and what this one has heard ---- */
+
+enum start_left {
+	LEFT_NONE,
+	/* the drop of all, as the node that forwards for none has it */
+	LEFT_ALL,
+	/* that of what has a tag, behind the accept of VLAN 10 */
+	LEFT_TAGGED,
+	LEFT_BOTH,
+	/* without the accept */
+	LEFT_BOTH_SHUT,
+	/* the drop of all, by this run */
+	LEFT_OWN,
+	LEFT_KINDS,
+};
+enum start_said {
+	SAID_NOTHING,
+	/* this node forwards for VLAN 10, and nobody knows yet for 20 */
+	SAID_PART,
+	/* for each, and a word is that of a session that is over */
+	SAID_KEPT,
+	/* for each, by two sessions */
+	SAID_TWICE,
+	SAID_FORWARDS,
+	/* for VLAN 10 alone */
+	SAID_SPLIT,
+	SAID_OTHER,
+	SAID_KINDS,
+};
+enum start_time { TIME_UNCONFIGURED, TIME_RUNS, TIME_OVER, TIME_KINDS };
+enum start_peers {
+	PEERS_NONE,
+	/* with what filters them, or one without it */
+	PEERS_HERE,
+	PEERS_BARE,
+	/* one of the two that the port has drops for */
+	PEERS_ONE,
+	PEERS_TOO_MANY,
+	PEERS_KINDS,
+};
+enum start_place {
+	PLACE_RIGHT,
+	/* nobody knows yet whether the VXLAN devices mark */
+	PLACE_NO_MODE,
+	/* they are not in the port's bridge */
+	PLACE_NO_VXLAN,
+	/* nobody knows yet in which bridge the port is */
+	PLACE_UNKNOWN,
+	PLACE_KINDS,
+};
+
+struct start_case {
+	enum start_left left;
+	enum start_said said;
+	enum start_time time;
+	enum start_peers peers;
+	enum start_place place;
+};
+
+static struct scene start_scene(const struct start_case *c)
+{
+	struct scene s = scene_bare();
+	struct zevpn_role_answer *role = &s.es.role;
+	const bool split = c->said == SAID_PART || c->said == SAID_SPLIT;
+
+	show_clears(&s);
+	show_markers(&s, VX);
+	show_markers(&s, VX_2);
+	show(&s, PORT, ZEBRA_TC_ROW_JUMP, OUT, 0, 0);
+	show(&s, PORT, ZEBRA_TC_ROW_BIAS_DROP, OUT, 1, 0);
+	if (c->peers != PEERS_BARE)
+		show(&s, PORT, ZEBRA_TC_ROW_BIAS_DROP, OUT, 2, 0);
+	if (c->left != LEFT_NONE && c->left != LEFT_TAGGED)
+		show(&s, PORT, ZEBRA_TC_ROW_NON_DF_DROP, OUT, 0, 0);
+	if (c->left == LEFT_TAGGED || c->left == LEFT_BOTH || c->left == LEFT_BOTH_SHUT)
+		show(&s, PORT, ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP, OUT, 0, 0);
+	if (c->left == LEFT_TAGGED || c->left == LEFT_BOTH)
+		show_accept(&s, PORT, ZEBRA_TC_VLANS_CHAIN, 10);
+	s.looked[PORT - BR] = c->left == LEFT_OWN;
+
+	s.es.session = c->said == SAID_TWICE ? 0 : 7;
+	role->role = c->said == SAID_KEPT || c->said == SAID_TWICE || c->said == SAID_FORWARDS
+			     ? ZEVPN_ROLE_DF
+			     : ZEVPN_ROLE_NOT_DF;
+	role->reason = c->said == SAID_NOTHING ? ZEVPN_ROLE_NO_WORD : ZEVPN_ROLE_ELECTED;
+	role->some = split;
+	role->said_all = c->said >= SAID_TWICE;
+	if (split)
+		s.es.vlans = (struct zevpn_dp_vlans){
+			.answers = vids(10, 10, 10),
+			.evis = vids(10, 20, 20),
+			.port_seen = true,
+			.untagged = vids(10, 10, 10),
+		};
+	if (c->peers == PEERS_NONE || c->peers == PEERS_TOO_MANY)
+		memset(role->peers, 0, sizeof(role->peers));
+	if (c->peers == PEERS_NONE)
+		role->peer_count = 0;
+	if (c->peers == PEERS_ONE) {
+		role->peers[1] = addr(0);
+		role->peer_count = 1;
+	}
+	if (c->peers == PEERS_TOO_MANY)
+		role->peer_count = ES_VTEP_MAX_CNT + 1;
+	s.es.peer_routed = c->peers != PEERS_NONE;
+
+	s.loop.start_over = c->time == TIME_OVER;
+	s.loop.configured_since = c->time == TIME_UNCONFIGURED ? 0 : s.now - SEC;
+	if (c->place == PLACE_NO_VXLAN)
+		s.devs[VX - BR].bridge = s.devs[VX_2 - BR].bridge = IFINDEX_INTERNAL;
+	if (c->place == PLACE_NO_MODE)
+		s.devs[VX - BR].kind = s.devs[VX_2 - BR].kind = ZEVPN_DP_KIND_VXLAN_UNKNOWN;
+	if (c->place == PLACE_UNKNOWN)
+		s.devs[PORT - BR].bridge_known = false;
+	return s;
+}
+
+static bool plan_drops_row(const struct zevpn_dp_plan *plan, enum zebra_tc_row row)
+{
+	enum tc_filter_parent hook;
+
+	for (unsigned int i = 0; i < darr_len(plan->writes); i++) {
+		const struct zevpn_dp_write *w = &plan->writes[i];
+
+		if (w->ifindex == PORT && w->op == ZEVPN_DP_DELETE &&
+		    zebra_tc_row_of(&w->own.key, w->own.kind, false, &hook).row == row)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * A drop of an earlier run goes when the start is over, or when bgpd has said all of the port
+ * to this run and the other nodes are known: no matter how long the node as a whole still
+ * waits. A drop that is wanted stays, and so does each until what keeps the frames of the
+ * peers out is there.
+ */
+static bool start_case_right(const struct start_case *c)
+{
+	const bool split = c->said == SAID_PART || c->said == SAID_SPLIT;
+	const bool forwards = c->said == SAID_KEPT || c->said == SAID_TWICE ||
+			      c->said == SAID_FORWARDS;
+	const bool active = c->place == PLACE_RIGHT || c->place == PLACE_NO_MODE;
+	const bool both = c->left == LEFT_BOTH || c->left == LEFT_BOTH_SHUT;
+	const bool all = c->left == LEFT_ALL || c->left == LEFT_OWN || both;
+	const bool tagged = c->left == LEFT_TAGGED || both;
+	const bool knows = c->said >= SAID_FORWARDS && c->time != TIME_UNCONFIGURED && active &&
+			   (c->peers == PEERS_HERE || c->peers == PEERS_BARE);
+	/* without the marks nothing shows that the one drop stops what the other one does */
+	const bool may = c->place != PLACE_UNKNOWN && (c->place != PLACE_NO_MODE || forwards) &&
+			 (c->time == TIME_OVER || c->left == LEFT_OWN || knows);
+	const bool waits = active && (c->peers == PEERS_BARE ||
+				      (c->place == PLACE_NO_MODE &&
+				       (c->peers == PEERS_HERE || c->peers == PEERS_ONE)));
+	const bool all_wanted = active && !forwards && !split;
+	const bool tagged_wanted = active && split;
+	/*
+	 * The one drop goes when the other is there, and for a port without a tag that
+	 * nobody knows when no accept is in front of that
+	 */
+	const bool instead_of_all = !tagged_wanted || both;
+	const bool instead_of_tagged = all_wanted ? c->left == LEFT_BOTH_SHUT : !waits;
+	struct scene s = start_scene(c);
+	struct zevpn_dp_plan plan;
+	struct seen_by v;
+	bool ok, goes_all, goes_tagged;
+
+	scene_enter(&s);
+	view_make(&v, &s);
+	zevpn_dp_decide(&plan, &v.view, s.now);
+	goes_all = plan_drops_row(&plan, ZEBRA_TC_ROW_NON_DF_DROP);
+	goes_tagged = plan_drops_row(&plan, ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP);
+	ok = goes_all == (all && !all_wanted && may && !waits && instead_of_all) &&
+	     goes_tagged == (tagged && !tagged_wanted && may && instead_of_tagged);
+	/* whatever goes, those of the peers stay */
+	if (active && (c->peers == PEERS_HERE || c->peers == PEERS_BARE))
+		ok = ok && !plan_drops_row(&plan, ZEBRA_TC_ROW_BIAS_DROP) &&
+		     !plan_drops_row(&plan, ZEBRA_TC_ROW_JUMP);
+	if (!ok && fault == FAULT_NONE) {
+		char text[1024];
+
+		plan_text(text, sizeof(text), &plan);
+		printf("  left %u, said %u, time %u, peers %u, place %u: %s\n", c->left, c->said,
+		       c->time, c->peers, c->place, text);
+	}
+	zevpn_dp_plan_fini(&plan);
+	darr_free(v.evidence.devs);
+	scene_fini(&s);
+	return ok;
+}
+
+static bool plan_start_every_word(void)
+{
+	bool ok = true;
+
+	for (unsigned int i = 0;
+	     i < LEFT_KINDS * SAID_KINDS * TIME_KINDS * PEERS_KINDS * PLACE_KINDS; i++) {
+		unsigned int rest = i;
+		struct start_case c;
+
+		c.left = rest % LEFT_KINDS, rest /= LEFT_KINDS;
+		c.said = rest % SAID_KINDS, rest /= SAID_KINDS;
+		c.time = rest % TIME_KINDS, rest /= TIME_KINDS;
+		c.peers = rest % PEERS_KINDS, rest /= PEERS_KINDS;
+		c.place = rest;
+		ok = start_case_right(&c) && ok;
+	}
+	return ok;
 }
 
 /* An accept is at home on a port alone. Without a record nobody knows what the device is. */
@@ -6115,6 +6331,8 @@ int main(void)
 	check("index: a device that came during the pass", index_newcomers());
 	check("plan: a gateway's drop stays", plan_gateway_drop());
 	check("plan: the drop of the run before, in the start", plan_start_drop());
+	check("plan: the drop of the run before, by all that this run has heard",
+	      plan_start_every_word());
 	check("plan: what nobody wants yet, in the start", plan_start_unwanted());
 	check("plan: the indexes of the run before", plan_start_indexes());
 	check("plan: the bridge cannot be read", plan_bridge_unread());
@@ -6265,6 +6483,10 @@ int main(void)
 	check_fault("fault: the start holds nothing", FAULT_NO_START, plan_start_drop);
 	check_fault("fault: the start holds the drop of this run", FAULT_EVERY_DROP_OLD,
 		    plan_start_drop);
+	check_fault("fault: one word is said for each EVI", FAULT_ONE_WORD_IS_ALL,
+		    plan_start_every_word);
+	check_fault("fault: the words for each EVI are not heard", FAULT_WORDS_NEVER_ALL,
+		    plan_start_every_word);
 	check_fault("fault: a look that failed shows no clear", FAULT_FAILED_LOOK_SHOWS_NONE,
 		    plan_bridge_unread);
 	check_fault("fault: a look goes out beside a write", FAULT_LOOK_BESIDE_WRITE,
