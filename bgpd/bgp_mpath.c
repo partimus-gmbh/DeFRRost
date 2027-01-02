@@ -55,115 +55,87 @@ int bgp_maximum_paths_set(struct bgp *bgp, afi_t afi, safi_t safi, int peertype,
 	return 0;
 }
 
-/*
- * bgp_interface_same
- *
- * Return true if ifindex for ifp1 and ifp2 are the same, else return false.
- */
-static int bgp_interface_same(struct interface *ifp1, struct interface *ifp2)
+/* An IPv6 next hop, global alone or with a link-local one, in a VPN family or not. */
+static bool bgp_attr_nexthop_is_ipv6(const struct attr *attr)
 {
-	if (!ifp1 && !ifp2)
-		return 1;
-
-	if (!ifp1 && ifp2)
-		return 0;
-
-	if (ifp1 && !ifp2)
-		return 0;
-
-	return (ifp1->ifindex == ifp2->ifindex);
+	switch (attr->mp_nexthop_len) {
+	case BGP_ATTR_NHLEN_IPV6_GLOBAL:
+	case BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL:
+	case BGP_ATTR_NHLEN_VPNV6_GLOBAL:
+	case BGP_ATTR_NHLEN_VPNV6_GLOBAL_AND_LL:
+		return true;
+	default:
+		return false;
+	}
 }
 
+/* The IPv4 next hop of the family's own attribute, or the plain one. */
+static const struct in_addr *bgp_attr_nexthop_ipv4(const struct attr *attr)
+{
+	return attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV4 ||
+			       attr->mp_nexthop_len == BGP_ATTR_NHLEN_VPNV4
+		       ? &attr->mp_nexthop_global_in
+		       : &attr->nexthop;
+}
+
+/* The link-local next hop is the one that is used. */
+static bool bgp_attr_nexthop_uses_ll(const struct attr *attr)
+{
+	return (attr->mp_nexthop_len == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL ||
+		attr->mp_nexthop_len == BGP_ATTR_NHLEN_VPNV6_GLOBAL_AND_LL) &&
+	       !CHECK_FLAG(attr->nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
+}
+
+/* The VRF that a leaked path's next hop is in, "" for a path that has none of its own. */
+static const char *bgp_path_info_nexthop_vrf(const struct bgp_path_info *path)
+{
+	const struct bgp *bgp_orig = path->extra && path->extra->vrfleak
+					     ? path->extra->vrfleak->bgp_orig
+					     : NULL;
+
+	if (path->attr->nh_type == NEXTHOP_TYPE_BLACKHOLE || !bgp_orig || !bgp_orig->name)
+		return "";
+	return bgp_orig->name;
+}
 
 /*
  * bgp_path_info_nexthop_cmp
  *
  * Compare the nexthops of two paths. Return value is less than, equal to,
  * or greater than zero if bpi1 is respectively less than, equal to,
- * or greater than bpi2.
+ * or greater than bpi2: one order of all next hops, the same after a restart.
  */
-int bgp_path_info_nexthop_cmp(struct bgp_path_info *bpi1,
-			      struct bgp_path_info *bpi2)
+int bgp_path_info_nexthop_cmp(struct bgp_path_info *bpi1, struct bgp_path_info *bpi2)
 {
+	const struct attr *attr1 = bpi1->attr, *attr2 = bpi2->attr;
+	bool ll1 = bgp_attr_nexthop_uses_ll(attr1), ll2 = bgp_attr_nexthop_uses_ll(attr2);
+	bool v6 = bgp_attr_nexthop_is_ipv6(attr1);
 	int compare;
-	struct in6_addr addr1, addr2;
 
-	compare = IPV4_ADDR_CMP(&bpi1->attr->nexthop, &bpi2->attr->nexthop);
-	if (!compare) {
-		if (bpi1->attr->mp_nexthop_len == bpi2->attr->mp_nexthop_len) {
-			switch (bpi1->attr->mp_nexthop_len) {
-			case BGP_ATTR_NHLEN_IPV4:
-			case BGP_ATTR_NHLEN_VPNV4:
-				compare = IPV4_ADDR_CMP(
-					&bpi1->attr->mp_nexthop_global_in,
-					&bpi2->attr->mp_nexthop_global_in);
-				break;
-			case BGP_ATTR_NHLEN_IPV6_GLOBAL:
-			case BGP_ATTR_NHLEN_VPNV6_GLOBAL:
-				compare = IPV6_ADDR_CMP(
-					&bpi1->attr->mp_nexthop_global,
-					&bpi2->attr->mp_nexthop_global);
-				break;
-			case BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL:
-				addr1 = (CHECK_FLAG(bpi1->attr->nh_flags,
-						    BGP_ATTR_NH_MP_PREFER_GLOBAL))
-						? bpi1->attr->mp_nexthop_global
-						: bpi1->attr->mp_nexthop_local;
-				addr2 = (CHECK_FLAG(bpi2->attr->nh_flags,
-						    BGP_ATTR_NH_MP_PREFER_GLOBAL))
-						? bpi2->attr->mp_nexthop_global
-						: bpi2->attr->mp_nexthop_local;
+	compare = IPV4_ADDR_CMP(&attr1->nexthop, &attr2->nexthop);
+	if (!compare)
+		compare = numcmp(v6, bgp_attr_nexthop_is_ipv6(attr2));
+	if (compare)
+		return compare;
 
-				if (!CHECK_FLAG(bpi1->attr->nh_flags,
-						BGP_ATTR_NH_MP_PREFER_GLOBAL) &&
-				    !CHECK_FLAG(bpi2->attr->nh_flags,
-						BGP_ATTR_NH_MP_PREFER_GLOBAL))
-					compare = !bgp_interface_same(
-						bpi1->peer->ifp,
-						bpi2->peer->ifp);
+	if (v6) {
+		compare = IPV6_ADDR_CMP(ll1 ? &attr1->mp_nexthop_local : &attr1->mp_nexthop_global,
+					ll2 ? &attr2->mp_nexthop_local : &attr2->mp_nexthop_global);
+		/* one neighbor sends a link-local next hop too, the other one does not */
+		if (!compare)
+			compare = numcmp(attr1->mp_nexthop_len, attr2->mp_nexthop_len);
+		/* one link-local address on two links is two next hops */
+		if (!compare)
+			compare = numcmp(ll1, ll2);
+		if (!compare && ll1)
+			compare = strcmp(bpi1->peer->ifp ? bpi1->peer->ifp->name : "",
+					 bpi2->peer->ifp ? bpi2->peer->ifp->name : "");
+	} else
+		compare = IPV4_ADDR_CMP(bgp_attr_nexthop_ipv4(attr1), bgp_attr_nexthop_ipv4(attr2));
+	if (compare)
+		return compare;
 
-				if (!compare)
-					compare = IPV6_ADDR_CMP(&addr1, &addr2);
-				break;
-			}
-		}
-
-		/* This can happen if one IPv6 peer sends you global and
-		 * link-local
-		 * nexthops but another IPv6 peer only sends you global
-		 */
-		else if (bpi1->attr->mp_nexthop_len
-				 == BGP_ATTR_NHLEN_IPV6_GLOBAL
-			 || bpi1->attr->mp_nexthop_len
-				    == BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL) {
-			compare = IPV6_ADDR_CMP(&bpi1->attr->mp_nexthop_global,
-						&bpi2->attr->mp_nexthop_global);
-			if (!compare) {
-				if (bpi1->attr->mp_nexthop_len
-				    < bpi2->attr->mp_nexthop_len)
-					compare = -1;
-				else
-					compare = 1;
-			}
-		}
-	}
-
-	/*
-	 * If both nexthops are same then check
-	 * if they belong to same VRF
-	 */
-	if (!compare && bpi1->attr->nh_type != NEXTHOP_TYPE_BLACKHOLE) {
-		if (bpi1->extra && bpi1->extra->vrfleak &&
-		    bpi1->extra->vrfleak->bgp_orig && bpi2->extra &&
-		    bpi2->extra->vrfleak && bpi2->extra->vrfleak->bgp_orig) {
-			if (bpi1->extra->vrfleak->bgp_orig->vrf_id !=
-			    bpi2->extra->vrfleak->bgp_orig->vrf_id) {
-				compare = 1;
-			}
-		}
-	}
-
-	return compare;
+	return strcmp(bgp_path_info_nexthop_vrf(bpi1), bgp_path_info_nexthop_vrf(bpi2));
 }
 
 /*

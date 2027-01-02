@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Copyright (c) 2026 Robin Christ for partimus GmbH
+#
+import frrtest
+
+
+class TestBgpBestPathOrder(frrtest.TestMultiOut):
+    program = "./test_bgp_best_path_order"
+
+
+# The cases in the order the program prints them.
+for case in [
+    "which path wins where only its source is left",
+    "every pair and triple, no option",
+    "the order of insertion, no option",
+    "every pair and triple, compare-routerid",
+    "the order of insertion, compare-routerid",
+    "every pair and triple, as-path ignore",
+    "the order of insertion, as-path ignore",
+    "every pair and triple, multipath-relax",
+    "the order of insertion, multipath-relax",
+    "every pair and triple, peer-type multipath-relax",
+    "the order of insertion, peer-type multipath-relax",
+    "every pair and triple, imported attributes",
+    "the order of insertion, imported attributes",
+    "every pair and triple, MPLS over SRv6",
+    "the order of insertion, MPLS over SRv6",
+    "every pair and triple, deterministic-med",
+    "the order of insertion, deterministic-med",
+    "every pair and triple, sessions down",
+    "the order of insertion, sessions down",
+    "every pair and triple, one session of each type down",
+    "the order of insertion, one session of each type down",
+    "every pair and triple, LLGR_STALE",
+    "the order of insertion, LLGR_STALE",
+    "the paths of a MAC",
+    "the paths of a MAC behind one segment, two by two",
+]:
+    TestBgpBestPathOrder.okfail("best path order, %s" % case)

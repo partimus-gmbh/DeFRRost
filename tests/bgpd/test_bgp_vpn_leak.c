@@ -7325,21 +7325,19 @@ static void freed_stale_case(void)
 }
 
 /*
- * Two paths of one neighbor with nothing between them: the one sorted last is
- * selected, and what changed last is sorted first. A path that changes twice
- * counts with its later change.
+ * Two paths of one neighbor with nothing between them but their path
+ * identifiers: the lower one is selected, whichever of them changed last.
  */
 static void tied_changes_case(void)
 {
 	static const struct {
 		const char *name;
 		uint32_t changed[3];
-		uint32_t best;
 	} changes[] = {
-		{ "1, then 2", { 1, 2 }, 1 },
-		{ "2, then 1", { 2, 1 }, 2 },
-		{ "1, then 2, then 1", { 1, 2, 1 }, 2 },
-		{ "2, then 1, then 2", { 2, 1, 2 }, 1 },
+		{ "1, then 2", { 1, 2 } },
+		{ "2, then 1", { 2, 1 } },
+		{ "1, then 2, then 1", { 1, 2, 1 } },
+		{ "2, then 1, then 2", { 2, 1, 2 } },
 	};
 	struct bgp_dest *dest;
 	unsigned int i, j;
@@ -7356,8 +7354,7 @@ static void tied_changes_case(void)
 		for (j = 0; j < array_size(changes[i].changed) && changes[i].changed[j]; j++)
 			tied_mark(dest, changes[i].changed[j]);
 		run_queues();
-		probe_due(changes[i].name, "the path id of the best path", best_id(dest),
-			  changes[i].best);
+		probe_due(changes[i].name, "the path id of the best path", best_id(dest), 1);
 	}
 	probe_end_case("the order of the paths of a prefix", "equal paths, changed in turn");
 	tied_end();

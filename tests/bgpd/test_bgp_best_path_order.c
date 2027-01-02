@@ -1,0 +1,791 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The order of the paths of one destination (bgp_path_info_cmp()): of two
+ * paths one is the better one, in whichever order they are compared, no
+ * three paths beat each other in a circle, and the path a destination
+ * selects (bgp_best_selection()) is the same in whichever order its paths
+ * came.
+ *
+ * On a model bgpd with the tenants BLUE, GREEN and RED. The first table is
+ * GREEN's IPv4 unicast. It holds each kind of path that can be there: of
+ * neighbors of every type, twice of one neighbor with path identifiers,
+ * networks, aggregates and redistributed routes, imports from EVPN and from
+ * the VPN by two route distinguishers and of two EVPN routes to one prefix,
+ * routes of BLUE and RED leaked through the VPN, received there, imported
+ * there and made there, one of them with a label and with an SRv6 SID. All
+ * attributes are equal, so that only what a path is and where it comes from
+ * is left. Every pair and every triple is compared, in each state that the
+ * last steps read (which path is selected, sessions down, stale paths) and
+ * with each option of the selection that reaches them.
+ *
+ * The second table is the one of the MACs of a VNI: the paths of a MAC by
+ * next hop, sequence number, proxy and sticky mark, and Ethernet segment.
+ */
+
+#include <zebra.h>
+
+#include "memory.h"
+#include "prefix.h"
+#include "printfrr.h"
+#include "sockunion.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_community.h"
+#include "bgpd/bgp_copy.h"
+#include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_label.h"
+#include "bgpd/bgp_mpath.h"
+#include "bgpd/bgp_path.h"
+#include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_table.h"
+#include "bgpd/bgp_vpn_export.h"
+
+#include "tests/bgpd/test_bgp_model_process.h"
+
+#define PATHS_MAX 40
+
+static struct bgp *bgp, *blue, *green, *red;
+static struct peer *ebgp[2], *ibgp[2], *oad[2];
+static struct bgp_table *table;
+
+static char case_bad[4096];
+static int failed;
+
+static void bad(const char *fmt, ...) PRINTFRR(1, 2);
+static void bad(const char *fmt, ...)
+{
+	size_t len = strlen(case_bad);
+	va_list ap;
+
+	if (len > sizeof(case_bad) - 300)
+		return;
+	len += snprintfrr(case_bad + len, sizeof(case_bad) - len, "  ");
+	va_start(ap, fmt);
+	len += vsnprintfrr(case_bad + len, sizeof(case_bad) - len, fmt, ap);
+	va_end(ap);
+	snprintfrr(case_bad + len, sizeof(case_bad) - len, "\n");
+}
+
+static void end(const char *name)
+{
+	if (!case_bad[0])
+		printf("best path order, %s: OK\n", name);
+	else {
+		printf("best path order, %s: failed\n%s", name, case_bad);
+		failed = 1;
+	}
+	case_bad[0] = '\0';
+}
+
+/* What a path of the table is made of: again for each destination it is put into. */
+struct recipe {
+	const char *name;
+	struct peer *peer;
+	/* the source of an import, NULL: a path of the table's own instance */
+	struct bgp_path_info *parent;
+	uint32_t path_id;
+	uint8_t type;
+	uint8_t sub_type;
+};
+
+static struct recipe recipes[PATHS_MAX];
+static unsigned int n_recipes;
+
+/* The paths and destinations that the imports come from, for the end. */
+static struct bgp_path_info *sources[PATHS_MAX];
+static unsigned int n_sources;
+
+static struct attr *equal_attr;
+
+static struct bgp_path_info *path_add(struct bgp_dest *dest, struct peer *peer, uint8_t type,
+				      uint8_t sub_type, uint32_t path_id,
+				      struct bgp_path_info *parent, enum bgp_copy_kind kind,
+				      uint8_t transport)
+{
+	struct bgp_path_info *pi = info_make(type, sub_type, 0, peer, bgp_attr_intern(equal_attr),
+					     dest);
+
+	pi->addpath_rx_id = path_id;
+	if (parent) {
+		bgp_path_info_extra_get(pi)->vrfleak =
+			XCALLOC(MTYPE_BGP_ROUTE_EXTRA_VRFLEAK,
+				sizeof(struct bgp_path_info_extra_vrfleak));
+		bgp_path_info_leak_parent_set(pi, parent, kind, transport);
+	}
+	bgp_path_info_flags_init(pi, BGP_PATH_VALID);
+	bgp_path_info_add(dest, pi);
+	bgp_path_dest_selection_taken(dest);
+	return pi;
+}
+
+static void path_drop(struct bgp_path_info *pi)
+{
+	struct bgp_dest *dest = pi->net;
+
+	bgp_path_info_reap(dest, pi);
+	bgp_path_dest_selection_taken(dest);
+	bgp_dest_unlock_node(dest);
+}
+
+/* A path in a RIB that the table imports from, directly or over another one. */
+static struct bgp_path_info *source_add(struct bgp *inst, afi_t afi, safi_t safi, const char *rd,
+					const struct prefix *p, struct peer *peer, uint8_t sub_type,
+					uint32_t path_id, struct bgp_path_info *parent,
+					enum bgp_copy_kind kind, uint8_t transport)
+{
+	struct prefix_rd prd = {};
+	struct bgp_dest *dest;
+
+	assert(n_sources < array_size(sources));
+	if (rd)
+		assert(str2prefix_rd(rd, &prd));
+	dest = bgp_afi_node_get(inst->rib[afi][safi], afi, safi, p, rd ? &prd : NULL);
+	sources[n_sources] = path_add(dest, peer, ZEBRA_ROUTE_BGP, sub_type, path_id, parent, kind,
+				      transport);
+	return sources[n_sources++];
+}
+
+static void recipe_add(const char *name, struct peer *peer, uint8_t type, uint8_t sub_type,
+		       uint32_t path_id, struct bgp_path_info *parent)
+{
+	struct recipe *r = &recipes[n_recipes++];
+
+	assert(n_recipes <= array_size(recipes));
+	r->name = name;
+	r->peer = peer;
+	r->type = type;
+	r->sub_type = sub_type;
+	r->path_id = path_id;
+	r->parent = parent;
+}
+
+static struct bgp_path_info *cook(struct bgp_dest *dest, const struct recipe *r)
+{
+	/* the destination is held once for each of its paths */
+	bgp_dest_lock_node(dest);
+	return path_add(dest, r->peer, r->type, r->sub_type, r->path_id, r->parent,
+			BGP_COPY_VRF_IMPORT, 0);
+}
+
+static struct prefix the_prefix;
+
+static struct bgp_path_info *received(struct peer *peer, struct prefix_evpn *evp, const char *rd)
+{
+	return source_add(bgp, AFI_L2VPN, SAFI_EVPN, rd, (struct prefix *)evp, peer,
+			  BGP_ROUTE_NORMAL, 0, NULL, 0, 0);
+}
+
+static struct bgp_path_info *vpn(struct bgp_path_info *parent, struct bgp *from, const char *rd,
+				 uint8_t transport)
+{
+	return source_add(bgp, AFI_IP, SAFI_MPLS_VPN, rd, &the_prefix, from->peer_self,
+			  BGP_ROUTE_IMPORTED, 0, parent, BGP_COPY_VPN_EXPORT, transport);
+}
+
+static struct bgp_path_info *tenant(struct bgp *inst, struct peer *peer, uint8_t sub_type,
+				    struct bgp_path_info *parent)
+{
+	return source_add(inst, AFI_IP, SAFI_UNICAST, NULL, &the_prefix, peer, sub_type, 0, parent,
+			  BGP_COPY_EVPN_IMPORT, 0);
+}
+
+static void imports(const char *name, struct bgp_path_info *parent)
+{
+	recipe_add(name, green->peer_self, ZEBRA_ROUTE_BGP, BGP_ROUTE_IMPORTED, 0, parent);
+}
+
+static void recipes_make(void)
+{
+	struct prefix_evpn type5 = {}, type5_tag, type2 = {};
+	struct bgp_path_info *evpn, *in_red, *in_blue, *local;
+
+	str2prefix("10.9.0.0/24", &the_prefix);
+	type5.family = AF_EVPN;
+	type5.prefixlen = EVPN_ROUTE_PREFIXLEN;
+	type5.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE;
+	type5.prefix.prefix_addr.ip_prefix_length = 24;
+	type5.prefix.prefix_addr.ip.ipa_type = IPADDR_V4;
+	type5.prefix.prefix_addr.ip.ipaddr_v4 = the_prefix.u.prefix4;
+	type5_tag = type5;
+	type5_tag.prefix.prefix_addr.eth_tag = 7;
+	type2.family = AF_EVPN;
+	type2.prefixlen = EVPN_ROUTE_PREFIXLEN;
+	type2.prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
+	type2.prefix.macip_addr.mac.octet[0] = 2;
+	type2.prefix.macip_addr.ip.ipa_type = IPADDR_V4;
+	type2.prefix.macip_addr.ip.ipaddr_v4 = the_prefix.u.prefix4;
+
+	recipe_add("network", green->peer_self, ZEBRA_ROUTE_BGP, BGP_ROUTE_STATIC, 0, NULL);
+	recipe_add("aggregate", green->peer_self, ZEBRA_ROUTE_BGP, BGP_ROUTE_AGGREGATE, 0, NULL);
+	recipe_add("redistributed connected", green->peer_self, ZEBRA_ROUTE_CONNECT,
+		   BGP_ROUTE_REDISTRIBUTE, 0, NULL);
+	recipe_add("redistributed static", green->peer_self, ZEBRA_ROUTE_STATIC,
+		   BGP_ROUTE_REDISTRIBUTE, 0, NULL);
+
+	recipe_add("ebgp 1, id 1", ebgp[0], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 1, NULL);
+	recipe_add("ebgp 1, id 2", ebgp[0], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 2, NULL);
+	recipe_add("ebgp 2", ebgp[1], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, NULL);
+	recipe_add("ibgp 1, id 1", ibgp[0], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 1, NULL);
+	recipe_add("ibgp 1, id 2", ibgp[0], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 2, NULL);
+	recipe_add("ibgp 2", ibgp[1], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, NULL);
+	recipe_add("oad 1", oad[0], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, NULL);
+	recipe_add("oad 2", oad[1], ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, NULL);
+
+	evpn = received(ibgp[0], &type5, "192.0.2.21:5");
+	imports("evpn of ibgp 1, rd :5", evpn);
+	imports("evpn of ibgp 1, rd :6", received(ibgp[0], &type5, "192.0.2.21:6"));
+	imports("evpn of ibgp 1, rd :5, tag 7", received(ibgp[0], &type5_tag, "192.0.2.21:5"));
+	imports("evpn of ibgp 1, rd :5, type 2", received(ibgp[0], &type2, "192.0.2.21:5"));
+	imports("evpn of ibgp 2, rd :5", received(ibgp[1], &type5, "192.0.2.21:5"));
+	imports("evpn of ebgp 1, rd :5", received(ebgp[0], &type5, "192.0.2.21:5"));
+	imports("evpn of ebgp 1, rd :6", received(ebgp[0], &type5, "192.0.2.21:6"));
+	imports("evpn of ebgp 2, rd :6", received(ebgp[1], &type5, "192.0.2.21:6"));
+	imports("vpn of ibgp 1, rd :5",
+		source_add(bgp, AFI_IP, SAFI_MPLS_VPN, "192.0.2.21:5", &the_prefix, ibgp[0],
+			   BGP_ROUTE_NORMAL, 0, NULL, 0, 0));
+
+	in_red = tenant(red, red->peer_self, BGP_ROUTE_IMPORTED, evpn);
+	in_blue = tenant(blue, blue->peer_self, BGP_ROUTE_IMPORTED, evpn);
+	imports("the evpn route over RED", vpn(in_red, red, "192.0.2.1:1", BGP_VPN_EXPORT_MPLS));
+	imports("the evpn route over RED, SRv6",
+		vpn(in_red, red, "192.0.2.1:1", BGP_VPN_EXPORT_SRV6));
+	/* the later name has the lower route distinguisher */
+	imports("the evpn route over BLUE", vpn(in_blue, blue, "192.0.2.1:2", BGP_VPN_EXPORT_MPLS));
+	local = tenant(red, red->peer_self, BGP_ROUTE_STATIC, NULL);
+	imports("a network of RED", vpn(local, red, "192.0.2.1:1", BGP_VPN_EXPORT_MPLS));
+	local = tenant(red, red->peer_self, BGP_ROUTE_AGGREGATE, NULL);
+	imports("an aggregate of RED", vpn(local, red, "192.0.2.1:1", BGP_VPN_EXPORT_MPLS));
+	local = tenant(blue, blue->peer_self, BGP_ROUTE_STATIC, NULL);
+	imports("a network of BLUE", vpn(local, blue, "192.0.2.1:2", BGP_VPN_EXPORT_MPLS));
+}
+
+/* What the last steps read beside the paths. */
+struct state {
+	const char *name;
+	uint64_t bgp_flags;
+	/* all routes of the neighbors stale, their sessions down */
+	bool stale;
+	/* of the first neighbor of each type alone */
+	bool stale_first;
+	/* the attribute with the community LLGR_STALE */
+	bool llgr;
+};
+
+static const struct state states[] = {
+	{ .name = "no option" },
+	{ .name = "compare-routerid", .bgp_flags = BGP_FLAG_COMPARE_ROUTER_ID },
+	{ .name = "as-path ignore", .bgp_flags = BGP_FLAG_ASPATH_IGNORE },
+	{ .name = "multipath-relax", .bgp_flags = BGP_FLAG_ASPATH_MULTIPATH_RELAX },
+	{ .name = "peer-type multipath-relax", .bgp_flags = BGP_FLAG_PEERTYPE_MULTIPATH_RELAX },
+	{ .name = "imported attributes", .bgp_flags = BGP_FLAG_BESTPATH_USE_IMPORTED_ATTRS },
+	{ .name = "MPLS over SRv6", .bgp_flags = BGP_FLAG_BESTPATH_PREFER_MPLS_OVER_SRV6 },
+	{ .name = "deterministic-med", .bgp_flags = BGP_FLAG_DETERMINISTIC_MED },
+	{ .name = "sessions down", .stale = true },
+	{ .name = "one session of each type down", .stale_first = true },
+	{ .name = "LLGR_STALE", .llgr = true },
+};
+
+static void session(struct peer *peer, uint32_t id, bool down)
+{
+	struct peer_connection *connection = peer->connection;
+
+	if (connection->su_remote)
+		sockunion_free(connection->su_remote);
+	connection->su_remote = down ? NULL : sockunion_dup(&connection->su);
+	peer->remote_id.s_addr = down ? 0 : htonl(id);
+	connection->status = down ? Idle : Established;
+	/* a graceful restart of the neighbor holds its paths */
+	if (down)
+		SET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
+	else
+		UNSET_FLAG(peer->sflags, PEER_STATUS_NSF_WAIT);
+}
+
+static void state_set(const struct state *s)
+{
+	unsigned int i;
+
+	green->flags |= s->bgp_flags;
+	/* both of a type with one identifier: their addresses are left */
+	for (i = 0; i < 2; i++) {
+		bool down = s->stale || (s->stale_first && i == 0);
+
+		session(ebgp[i], 0x0a000001, down);
+		session(ibgp[i], 0x0a000002, down);
+		session(oad[i], 0x0a000003, down);
+	}
+}
+
+static void path_stale(struct bgp_path_info *pi)
+{
+	if (pi->sub_type == BGP_ROUTE_NORMAL && !pi->peer->connection->su_remote)
+		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_STALE);
+	else
+		bgp_path_info_unset_flag(pi->net, pi, BGP_PATH_STALE);
+	bgp_path_dest_selection_taken(pi->net);
+}
+
+static bool better(struct bgp *inst, struct bgp_path_info *a, struct bgp_path_info *b, afi_t afi,
+		   safi_t safi, enum bgp_path_selection_reason *reason)
+{
+	char buf[PREFIX2STR_BUFFER] = "";
+	int equal;
+
+	*reason = bgp_path_selection_none;
+	return bgp_path_info_cmp(inst, a, b, &equal, NULL, false, buf, afi, safi, reason);
+}
+
+/* Every pair and every triple of the n paths. */
+static void ordered(const char *where, struct bgp *inst, struct bgp_path_info **pi,
+		    const char *const *names, unsigned int n, afi_t afi, safi_t safi)
+{
+	static bool wins[PATHS_MAX][PATHS_MAX];
+	enum bgp_path_selection_reason ab, ba;
+	unsigned int a, b, c;
+
+	for (a = 0; a < n; a++)
+		for (b = a + 1; b < n; b++) {
+			wins[a][b] = better(inst, pi[a], pi[b], afi, safi, &ab);
+			wins[b][a] = better(inst, pi[b], pi[a], afi, safi, &ba);
+			if (wins[a][b] == wins[b][a])
+				bad("%s: %s and %s: %s wins (%s, %s)", where, names[a], names[b],
+				    wins[a][b] ? "each" : "none", bgp_path_selection_reason2str(ab),
+				    bgp_path_selection_reason2str(ba));
+			else if (ab != ba || ab == bgp_path_selection_none ||
+				 ab == bgp_path_selection_default)
+				bad("%s: %s and %s: the reason is %s and %s", where, names[a],
+				    names[b], bgp_path_selection_reason2str(ab),
+				    bgp_path_selection_reason2str(ba));
+		}
+	for (a = 0; a < n; a++)
+		for (b = a + 1; b < n; b++)
+			for (c = a + 1; c < n; c++)
+				if (c != b && wins[a][b] && wins[b][c] && wins[c][a])
+					bad("%s: %s over %s over %s over the first", where,
+					    names[a], names[b], names[c]);
+}
+
+/* The path that a destination with these three selects, one put in behind the other. */
+static const struct recipe *selected_of(const struct recipe *const r[3])
+{
+	static uint32_t serial;
+	struct bgp_maxpaths_cfg mpath = { .maxpaths_ebgp = 1, .maxpaths_ibgp = 1 };
+	struct bgp_path_info_pair result = {};
+	const struct recipe *winner = NULL;
+	struct bgp_path_info *pi[3];
+	struct bgp_dest *dest;
+	struct prefix p = { .family = AF_INET, .prefixlen = 32 };
+	unsigned int i;
+
+	p.u.prefix4.s_addr = htonl(0x0b000000 | (++serial & 0xffff));
+	dest = bgp_node_get(table, &p);
+	for (i = 0; i < 3; i++) {
+		pi[i] = cook(dest, r[i]);
+		path_stale(pi[i]);
+	}
+	bgp_best_selection(green, dest, &mpath, &result, AFI_IP, SAFI_UNICAST);
+	for (i = 0; i < 3; i++)
+		if (result.new == pi[i])
+			winner = r[i];
+	for (i = 0; i < 3; i++)
+		path_drop(pi[i]);
+	bgp_dest_unlock_node(dest);
+	return winner;
+}
+
+static void insertion_case(void)
+{
+	static const uint8_t orders[6][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 },
+					      { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
+	unsigned int a, b, c, o;
+
+	for (a = 0; a < n_recipes; a++)
+		for (b = a + 1; b < n_recipes; b++)
+			for (c = b + 1; c < n_recipes; c++) {
+				const struct recipe *const set[3] = { &recipes[a], &recipes[b],
+								      &recipes[c] };
+				const struct recipe *first = NULL;
+
+				for (o = 0; o < array_size(orders); o++) {
+					const struct recipe *const r[3] = { set[orders[o][0]],
+									    set[orders[o][1]],
+									    set[orders[o][2]] };
+					const struct recipe *won = selected_of(r);
+
+					if (!o)
+						first = won;
+					if (!won || won != first) {
+						bad("%s, %s, %s: %s, and in the order %s, %s, %s: %s",
+						    set[0]->name, set[1]->name, set[2]->name,
+						    first ? first->name : "none", r[0]->name,
+						    r[1]->name, r[2]->name,
+						    won ? won->name : "none");
+						break;
+					}
+				}
+			}
+}
+
+static void unicast_cases(void)
+{
+	struct attr *plain = equal_attr, attr;
+	struct bgp_path_info *pi[PATHS_MAX];
+	const char *names[PATHS_MAX];
+	struct bgp_dest *dest;
+	unsigned int i, s, sel;
+	uint64_t flags = green->flags;
+	char where[200];
+
+	for (s = 0; s < array_size(states); s++) {
+		green->flags = flags;
+		state_set(&states[s]);
+		for (i = 0; i < n_sources; i++)
+			path_stale(sources[i]);
+		if (states[s].llgr) {
+			bgp_attr_dup_into(&attr, plain);
+			bgp_attr_add_llgr_community(&attr);
+			equal_attr = bgp_attr_intern(&attr);
+		}
+
+		dest = bgp_node_get(table, &the_prefix);
+		for (i = 0; i < n_recipes; i++) {
+			pi[i] = cook(dest, &recipes[i]);
+			names[i] = recipes[i].name;
+			path_stale(pi[i]);
+		}
+		/* none selected, or each in turn, its sources as well as those of others */
+		for (sel = 0; sel <= n_recipes; sel++) {
+			for (i = 0; i < n_sources; i++)
+				bgp_dest_select(sources[i]->net, sel ? sources[i] : NULL);
+			bgp_dest_select(dest, sel ? pi[sel - 1] : NULL);
+			snprintfrr(where, sizeof(where), "%s, selected: %s", states[s].name,
+				   sel ? names[sel - 1] : "none");
+			ordered(where, green, pi, names, n_recipes, AFI_IP, SAFI_UNICAST);
+		}
+		for (i = 0; i < n_sources; i++)
+			bgp_dest_select(sources[i]->net, NULL);
+		for (i = 0; i < n_recipes; i++)
+			path_drop(pi[i]);
+		bgp_dest_unlock_node(dest);
+		snprintfrr(where, sizeof(where), "every pair and triple, %s", states[s].name);
+		end(where);
+
+		insertion_case();
+		snprintfrr(where, sizeof(where), "the order of insertion, %s", states[s].name);
+		end(where);
+
+		if (states[s].llgr) {
+			bgp_attr_unintern(&equal_attr);
+			equal_attr = plain;
+		}
+	}
+	green->flags = flags;
+	state_set(&states[0]);
+}
+
+/* Which of two is the better one, where the attributes do not say it. */
+static void choice(struct bgp_path_info **pi, const char *winner, const char *loser,
+		   const char *why)
+{
+	enum bgp_path_selection_reason reason;
+	unsigned int i, w = n_recipes, l = n_recipes;
+
+	for (i = 0; i < n_recipes; i++) {
+		if (!strcmp(recipes[i].name, winner))
+			w = i;
+		if (!strcmp(recipes[i].name, loser))
+			l = i;
+	}
+	assert(w < n_recipes && l < n_recipes);
+	if (!better(green, pi[w], pi[l], AFI_IP, SAFI_UNICAST, &reason))
+		bad("%s loses to %s (%s)", winner, loser, bgp_path_selection_reason2str(reason));
+	if (strcmp(bgp_path_selection_reason2str(reason), why))
+		bad("%s and %s: the reason is %s, not %s", winner, loser,
+		    bgp_path_selection_reason2str(reason), why);
+}
+
+static void choices_case(void)
+{
+	struct bgp_path_info *pi[PATHS_MAX];
+	struct bgp_dest *dest = bgp_node_get(table, &the_prefix);
+	unsigned int i;
+
+	for (i = 0; i < n_recipes; i++)
+		pi[i] = cook(dest, &recipes[i]);
+
+	/* a route made here over one that was made in another tenant */
+	choice(pi, "network", "a network of RED", "Local Route");
+	choice(pi, "redistributed static", "a network of RED", "Local Route");
+	/* the order of the kinds of local routes */
+	choice(pi, "network", "aggregate", "Path Source");
+	choice(pi, "network", "redistributed connected", "Path Source");
+	choice(pi, "redistributed connected", "redistributed static", "Path Source");
+	/* the fewer imports */
+	choice(pi, "ibgp 1, id 1", "evpn of ibgp 1, rd :5", "Path Source");
+	choice(pi, "evpn of ibgp 1, rd :6", "the evpn route over RED", "Path Source");
+	/* the source: tenant, route distinguisher, prefix, then the path identifier */
+	choice(pi, "a network of BLUE", "a network of RED", "Path Source");
+	choice(pi, "the evpn route over BLUE", "the evpn route over RED", "Path Source");
+	choice(pi, "evpn of ibgp 1, rd :5", "evpn of ibgp 1, rd :6", "Path Source");
+	choice(pi, "evpn of ibgp 1, rd :5, type 2", "evpn of ibgp 1, rd :5", "Path Source");
+	choice(pi, "evpn of ibgp 1, rd :5", "evpn of ibgp 1, rd :5, tag 7", "Path Source");
+	choice(pi, "ibgp 1, id 1", "ibgp 1, id 2", "Path Source");
+	/* the option prefer-mpls-over-srv6 turns this one */
+	choice(pi, "the evpn route over RED, SRv6", "the evpn route over RED", "Path Source");
+	/* two neighbors are told apart before that */
+	choice(pi, "evpn of ibgp 1, rd :5", "evpn of ibgp 2, rd :5", "Neighbor IP");
+	/* the external path that is selected here, not the one selected where it comes from */
+	bgp_dest_select(dest, NULL);
+	for (i = 0; i < n_recipes; i++)
+		if (!strcmp(recipes[i].name, "evpn of ebgp 1, rd :6"))
+			bgp_dest_select(dest, pi[i]);
+	choice(pi, "evpn of ebgp 1, rd :6", "evpn of ebgp 1, rd :5", "Older Path");
+
+	bgp_dest_select(dest, NULL);
+	for (i = 0; i < n_recipes; i++)
+		path_drop(pi[i]);
+	bgp_dest_unlock_node(dest);
+	end("which path wins where only its source is left");
+}
+
+/* The paths of a MAC in the table of a VNI. */
+struct mac_path {
+	char name[80];
+	/* 0: an IPv4 next hop, 1: IPv6, 2: IPv6 with a link-local one, 3: with one preferred to it */
+	unsigned int family;
+	unsigned int host;
+	unsigned int neighbor;
+	uint32_t seq;
+	bool sticky;
+	bool segment;
+	bool proxy;
+	bool local;
+	struct bgp_path_info *pi;
+};
+
+static struct mac_path macs[PATHS_MAX];
+static unsigned int n_macs;
+
+static void v6(struct in6_addr *address, const char *base, unsigned int host)
+{
+	assert(inet_pton(AF_INET6, base, address) == 1);
+	address->s6_addr[15] = host;
+}
+
+static void mac_add(struct bgp_dest *dest, struct mac_path m)
+{
+	static const esi_t esi = { .val = { 3, 0, 1, 2, 3, 4, 5, 0, 0, 1 } };
+	struct attr attr = {};
+	struct peer *peer = m.local ? bgp->peer_self : ibgp[m.neighbor];
+
+	assert(n_macs < array_size(macs));
+	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
+	attr.nexthop.s_addr = INADDR_ANY;
+	if (!m.family) {
+		attr.nexthop.s_addr = htonl(0xc0000200 | m.host);
+		attr.mp_nexthop_global_in = attr.nexthop;
+		attr.mp_nexthop_len = BGP_ATTR_NHLEN_IPV4;
+	} else {
+		v6(&attr.mp_nexthop_global, "2001:db8::", m.host);
+		v6(&attr.mp_nexthop_local, "fe80::", 9 - m.host);
+		attr.mp_nexthop_len = m.family == 1 ? BGP_ATTR_NHLEN_IPV6_GLOBAL
+						    : BGP_ATTR_NHLEN_IPV6_GLOBAL_AND_LL;
+		if (m.family == 3)
+			SET_FLAG(attr.nh_flags, BGP_ATTR_NH_MP_PREFER_GLOBAL);
+	}
+	if (m.seq)
+		bgp_attr_set_mm_seqnum(&attr, m.seq);
+	if (m.sticky)
+		bgp_attr_set_evpn_flags(&attr, ATTR_EVPN_FLAG_STICKY);
+	if (m.segment)
+		bgp_attr_set_esi(&attr, &esi);
+	if (m.proxy)
+		bgp_attr_set_es_flags(&attr, ATTR_ES_PROXY_ADVERT);
+
+	snprintfrr(m.name, sizeof(m.name), "%s%s %u of %s %u, seq %u%s%s%s",
+		   m.local ? "local " : "",
+		   m.family == 0   ? "IPv4"
+		   : m.family == 1 ? "IPv6"
+		   : m.family == 2 ? "IPv6 link-local"
+				   : "IPv6 global preferred",
+		   m.host, m.local ? "self" : "ibgp", m.neighbor + 1, m.seq,
+		   m.sticky ? ", sticky" : "", m.segment ? ", segment" : "",
+		   m.proxy ? ", proxy" : "");
+	m.pi = info_make(ZEBRA_ROUTE_BGP, m.local ? BGP_ROUTE_STATIC : BGP_ROUTE_NORMAL, 0, peer,
+			 bgp_attr_intern(&attr), dest);
+	m.pi->addpath_rx_id = n_macs + 1;
+	bgp_dest_lock_node(dest);
+	bgp_path_info_add(dest, m.pi);
+	bgp_path_dest_selection_taken(dest);
+	macs[n_macs++] = m;
+}
+
+static void macs_checked(const char *what, bool segment)
+{
+	struct bgp_path_info *pi[PATHS_MAX];
+	const char *names[PATHS_MAX];
+	unsigned int i, j;
+
+	for (i = 0; i < n_macs; i++) {
+		pi[i] = macs[i].pi;
+		names[i] = macs[i].name;
+	}
+	for (i = 0; i < n_macs; i++)
+		for (j = i; j < n_macs; j++) {
+			int ij = bgp_path_info_nexthop_cmp(pi[i], pi[j]);
+			int ji = bgp_path_info_nexthop_cmp(pi[j], pi[i]);
+
+			if ((ij > 0) != (ji < 0) || (ij < 0) != (ji > 0))
+				bad("the next hops of %s and %s: %d and %d", names[i], names[j],
+				    ij, ji);
+		}
+	/*
+	 * With a segment only two by two: a path of this router wins over any
+	 * other one of its segment, but not over a higher sequence number of a
+	 * third path.
+	 */
+	if (segment)
+		for (i = 0; i < n_macs; i++)
+			for (j = i + 1; j < n_macs; j++) {
+				struct bgp_path_info *two[2] = { pi[i], pi[j] };
+				const char *two_names[2] = { names[i], names[j] };
+
+				ordered(what, bgp, two, two_names, 2, AFI_L2VPN, SAFI_EVPN);
+			}
+	else
+		ordered(what, bgp, pi, names, n_macs, AFI_L2VPN, SAFI_EVPN);
+	while (n_macs)
+		path_drop(macs[--n_macs].pi);
+	end(what);
+}
+
+static void mac_cases(void)
+{
+	static struct interface eth[2] = { { .name = "eth1", .ifindex = 7 },
+					   { .name = "eth2", .ifindex = 3 } };
+	struct bgp_table *vni = bgp_table_init(bgp, AFI_L2VPN, SAFI_EVPN);
+	struct prefix_evpn evp = { .family = AF_EVPN, .prefixlen = EVPN_ROUTE_PREFIXLEN };
+	struct bgp_dest *dest;
+	unsigned int family, host, neighbor, i;
+
+	vni->owner_selects = true;
+	evp.prefix.route_type = BGP_EVPN_MAC_IP_ROUTE;
+	evp.prefix.macip_addr.mac.octet[0] = 2;
+	dest = bgp_node_get(vni, (struct prefix *)&evp);
+
+	for (i = 0; i < 2; i++)
+		ibgp[i]->ifp = &eth[i];
+	for (family = 0; family < 4; family++)
+		for (host = 1; host < 3; host++)
+			for (neighbor = 0; neighbor < 2; neighbor++)
+				mac_add(dest, (struct mac_path){ .family = family,
+								 .host = host,
+								 .neighbor = neighbor });
+	for (i = 0; i < 4; i++)
+		mac_add(dest, (struct mac_path){ .host = 1 + i % 2, .seq = 1, .sticky = i / 2 });
+	mac_add(dest, (struct mac_path){ .host = 1, .sticky = true });
+	/* the same again, told apart by its path identifier alone */
+	mac_add(dest, (struct mac_path){ .host = 1 });
+	macs_checked("the paths of a MAC", false);
+
+	for (i = 0; i < 16; i++)
+		mac_add(dest, (struct mac_path){ .host = 1 + i % 2,
+						 .segment = true,
+						 .local = i & 2,
+						 .proxy = i & 4,
+						 .seq = i / 8 });
+	macs_checked("the paths of a MAC behind one segment, two by two", true);
+
+	for (i = 0; i < 2; i++)
+		ibgp[i]->ifp = NULL;
+	bgp_dest_unlock_node(dest);
+	bgp_table_unlock(vni);
+}
+
+static struct peer *lookup(const char *address)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	assert(!str2sockunion(address, &su));
+	peer = peer_lookup(bgp, &su);
+	assert(peer);
+	return peer;
+}
+
+int main(void)
+{
+	static const char *const tree[] = {
+		"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",",
+		"\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",",
+		"\"neighbor\":[{\"address\":\"192.0.2.11\",\"remote-as\":65011},",
+		"{\"address\":\"192.0.2.12\",\"remote-as\":65011},",
+		"{\"address\":\"192.0.2.13\",\"remote-as\":65011},",
+		"{\"address\":\"192.0.2.14\",\"remote-as\":65011},",
+		"{\"address\":\"192.0.2.21\",\"remote-as\":65001},",
+		"{\"address\":\"192.0.2.22\",\"remote-as\":65001}]}},",
+		"{\"name\":\"BLUE\",\"type\":\"tenant\",\"linux-vrf\":\"BLUE\",",
+		"\"frr-bgp:bgp\":{\"autonomous-system\":65001}},",
+		"{\"name\":\"GREEN\",\"type\":\"tenant\",\"linux-vrf\":\"GREEN\",",
+		"\"frr-bgp:bgp\":{\"autonomous-system\":65001}},",
+		"{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"RED\",",
+		"\"frr-bgp:bgp\":{\"autonomous-system\":65001}}]}",
+	};
+	char text[2048] = "";
+	struct attr attr = {};
+	unsigned int i;
+
+	for (i = 0; i < array_size(tree); i++)
+		strlcat(text, tree[i], sizeof(text));
+	model_process_startup();
+	if (!model_committed(text)) {
+		printf("the commit refused: %s\n", model_refusal());
+		return 2;
+	}
+	bgp = bgp_get_default();
+	blue = bgp_lookup_by_name("BLUE");
+	green = bgp_lookup_by_name("GREEN");
+	red = bgp_lookup_by_name("RED");
+	assert(bgp && blue && green && red);
+	ebgp[0] = lookup("192.0.2.11");
+	ebgp[1] = lookup("192.0.2.12");
+	oad[0] = lookup("192.0.2.13");
+	oad[1] = lookup("192.0.2.14");
+	ibgp[0] = lookup("192.0.2.21");
+	ibgp[1] = lookup("192.0.2.22");
+	for (i = 0; i < 2; i++)
+		oad[i]->sub_sort = BGP_PEER_EBGP_OAD;
+	state_set(&states[0]);
+
+	table = bgp_table_init(green, AFI_IP, SAFI_UNICAST);
+	table->owner_selects = true;
+	bgp_attr_default_set(&attr, green, BGP_ORIGIN_IGP);
+	equal_attr = bgp_attr_intern(&attr);
+	recipes_make();
+
+	choices_case();
+	unicast_cases();
+	mac_cases();
+
+	while (n_sources)
+		path_drop(sources[--n_sources]);
+	bgp_attr_unintern(&equal_attr);
+	bgp_table_unlock(table);
+	for (i = 0; i < 2; i++) {
+		session(ebgp[i], 0, true);
+		session(ibgp[i], 0, true);
+		session(oad[i], 0, true);
+		UNSET_FLAG(ebgp[i]->sflags, PEER_STATUS_NSF_WAIT);
+		UNSET_FLAG(ibgp[i]->sflags, PEER_STATUS_NSF_WAIT);
+		UNSET_FLAG(oad[i]->sflags, PEER_STATUS_NSF_WAIT);
+		oad[i]->sub_sort = 0;
+	}
+	model_process_shutdown();
+	return failed;
+}
