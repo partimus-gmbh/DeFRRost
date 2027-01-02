@@ -718,17 +718,19 @@ def resolve(tgen, requester, via, family):
     return target
 
 
-def loss_probe(tgen, src, target, what):
-    """Ten pings from src to target in one go. Loss is reported as a
-    warning and returned, not failed: the caller decides."""
-    out = run_ping(tgen.gears[src], target, count=10)
-    m = re.search(r"(\d+)% packet loss", out)
-    loss = int(m.group(1)) if m else 100
-    if loss:
-        msg = "%s: %s -> %s lost %d%%: %s" % (what, src, target, loss, out.strip())
-        logger.warning(msg)
-        warnings.warn(msg)
-    return loss
+def loss_probe(tgen, src, target, what, seconds=3):
+    """Ten echo requests a second from src to target for seconds. Returns how
+    many got no reply. Duplicates are recorded in DUPS."""
+    out = tgen.gears[src].cmd_raises(
+        "%s %s %s %d"
+        % (sys.executable, os.path.join(CWD, "echo_sender.py"), target, seconds)
+    )
+    result = json.loads(out)
+    if result["duplicates"]:
+        DUPS.append("%s -> %s: %s" % (src, target, result))
+    if result["lost"]:
+        logger.warning("%s: %s -> %s: %s", what, src, target, result)
+    return len(result["lost"])
 
 
 def hm_announce(tgen):
