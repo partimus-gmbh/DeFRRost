@@ -167,6 +167,7 @@ static const struct tcase cases[] = {
 		      " BGP-LS Attribute (29): 1\n"
 		      " LARGE_COMMUNITY (32): 1\n"
 		      " OTC (35): 1\n"
+		      " D_PATH (36): 1\n"
 		      " Next Hop Dependent Characteristics (39): 1\n"
 		      " PREFIX_SID (40): 1\n" },
 	{ .description = "flag bits 1 and 64 only",
@@ -204,6 +205,7 @@ static const struct tcase cases[] = {
 		      " BGP-LS Attribute (29): 3\n"
 		      " LARGE_COMMUNITY (32): 3\n"
 		      " OTC (35): 3\n"
+		      " D_PATH (36): 3\n"
 		      " Next Hop Dependent Characteristics (39): 3\n"
 		      " PREFIX_SID (40): 3\n" },
 };

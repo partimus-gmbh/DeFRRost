@@ -42,6 +42,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_encap_types.h"
 #include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_dpath_path.h"
 #include "bgpd/bgp_errors.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_zebra.h"
@@ -2650,6 +2651,7 @@ static struct bgp_evpn_type5_facts type5_path_facts(struct bgp_evpn_type5_facts 
 	facts.suppressed = bgp_path_suppressed(pi);
 	facts.selected = bgp_path_is_selected(pi);
 	facts.evpn_import = type5_source_from_evpn(bgp_vrf, afi, pi, skipped);
+	facts.dpath_stays = bgp_dpath_path_stays(bgp_vrf, pi);
 	return facts;
 }
 

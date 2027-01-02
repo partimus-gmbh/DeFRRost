@@ -516,7 +516,11 @@ bottom until one of the factors can be used.
 
    When one route is locally redistributed and another route is either locally
    aggregated or received from another BGP speaker, prefer the route with a
-   lower admin distance.
+   lower admin distance. Where the two have the same local preference and have
+   passed a different number of domains, the one with the fewer domains is
+   preferred before that (:ref:`bgp-domain-path`), unless the other one has the
+   higher weight. The best of the redistributed
+   routes is compared with the best of all others.
 
 1. **Weight check**
 
@@ -525,6 +529,10 @@ bottom until one of the factors can be used.
 2. **Local preference check**
 
    Prefer higher local preference routes to lower.
+
+   Then prefer the route that has passed fewer domains (D-PATH). In a VRF with a
+   domain id prefer the VRF's own route to one that this router leaked into it, and
+   that one to a route that another router leaked (:ref:`bgp-domain-path`).
 
 3. **Local route check**
 
@@ -2246,8 +2254,11 @@ the other tenant alone does not take them.
        "address-family":{"ipv4-unicast":{"vpn-leaking":{
          "import-from-instance":[{"instance":"s"}]}}}}}]}
 
-With the AS of the fabric in both tenants the AS path does not tell a route of
-one tenant from its copy that came back from the other one. That is not
+Or give each tenant a domain id (:ref:`bgp-domain-path`). A route then says itself
+through which tenants it has come, whatever the AS numbers are.
+
+With the AS of the fabric in both tenants and without domain ids nothing tells a
+route of one tenant from its copy that came back from the other one. That is not
 supported. Three things go wrong with a prefix of a leaf that has one of the
 tenants alone, for example the LAN of a leaf with ``s`` and without ``t``:
 
@@ -2272,8 +2283,9 @@ tenants alone, for example the LAN of a leaf with ``s`` and without ``t``:
 
 Where the tenants have to keep the AS of the fabric, each of these ends all three:
 
+- A domain id for each tenant on all leaves that leak (:ref:`bgp-domain-path`).
 - ``readvertise-evpn-routes disable`` of the ``ip-prefix-routes`` of both tenants, for
-  IPv4 and for IPv6, on these leaves. Of two leaves one is enough. A leaf that has only
+  IPv4 and for IPv6, on these leaves. All but one of them is enough. A leaf that has only
   one of the tenants and does not import by itself learns the prefixes of the other
   tenant from a leaf that announces them again. So leave one leaf without
   ``disable`` where there are such leaves: with ``disable`` on all of them they do not
@@ -2296,6 +2308,108 @@ outage: the AS that the import puts in front of the path does not count in the
 comparison. With ``"best-path":{"use-imported-attributes":true}`` in both
 tenants it counts, and each one leaves by its own router, except on a leaf where
 only the other tenant has its router.
+
+.. _bgp-domain-path:
+
+Domain ids: a route says which tenants it has passed
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The BGP Domain Path attribute (D-PATH, :rfc:`10039`) lists the domains that a route
+has passed. In an EVPN fabric each tenant is a domain. A leaf that leaks a route
+from one tenant to another one is a gateway between the two and writes the id of
+the tenant it leaves into the route. No leaf hands a route on into a tenant whose
+id it has already, so a withdrawn prefix goes from every tenant, and two leaves do
+not prefer each other's copies.
+
+A tenant takes part where it has an id. Write the same one on every leaf that has
+the tenant, and another one for each tenant:
+
+.. code-block:: json
+
+   {"frr-vrf:vrf":[
+     {"name":"s","frr-services:l3vpn":{"domain":[{"name":"dc",
+       "domain-path-id":{"global-admin":65000,"local-admin":101}}]}},
+     {"name":"t","frr-services:l3vpn":{"domain":[{"name":"dc",
+       "domain-path-id":{"global-admin":65000,"local-admin":102}}]}}]}
+
+Or let every leaf make the ids of the L3VNIs. With L3VNI 4001 and 4002 the tenants
+have the ids ``4001:1`` and ``4002:1``, and an id that is written goes before:
+
+.. code-block:: json
+
+   {"frr-services:services":{"domain":[{"name":"dc",
+     "auto-domain-path-id":{"from-l3vni":{"local-admin":1}}}]}}
+
+With an id
+
+- a tenant prefers its own route to one that this leaf leaked into it, and that one to
+  one that another leaf leaked, where the three have passed as many domains. That is
+  a step of this router beside "locally originated first" and not one of :rfc:`10039`.
+  A tenant without an id has it not;
+- a leaf writes the id only where a route leaks from one tenant to another. A route
+  that a tenant announces into its own fabric has no mark of it;
+- a route that has been in a tenant before is used there when nothing better is
+  left, and stays on this leaf;
+- with ``gateway-ip`` a tenant announces each route of its own, and of the leaked
+  ones only the best route;
+- an aggregate has the domains of its routes if all of them have passed the same
+  ones. Else it goes to no other domain: not into the fabric, not into the VPN and not
+  into another tenant. Its routes are announced beside it, also with ``summary-only``,
+  and a router of a customer gets both. A tenant that has ``10.1.0.0/24`` itself and
+  ``10.1.1.0/24`` from another tenant announces both into the fabric and not
+  ``10.1.0.0/16``.
+
+A commit is refused where
+
+- an id is ``0:0``, or two tenants of a node have the same one;
+- one of two tenants that leak to each other has an id and the other one has none.
+  The default VRF counts as a tenant once it has an id. Without one it is none, and
+  a leak with it is taken;
+- a tenant with an id leaks by the VPN table: ``import-from-vpn`` or
+  ``export-to-vpn``.
+
+What an id does not do:
+
+- **Ids belong on all leaking leaves at once.** One leaf that still leaks without ids
+  does no harm. With two of them all is as without ids: withdrawn prefixes can stay
+  and hosts can lose traffic. No commit sees what another leaf has, nor that ``s``
+  is ``65000:101`` on one leaf and ``65000:111`` on the next one.
+- **A route map that sets the local preference or the weight** of leaked or announced
+  routes stands in front of the domains. If leaf 1 makes what leaf 2 leaked the better
+  route, and leaf 2 what leaf 1 leaked, the two can prefer each other, change their
+  routes for ever and lose packets. Set the same on both, or none.
+- Two leaves that redistribute one prefix from an IGP into a tenant and hear each other
+  by eBGP can go on changing their best route, with and without ids: a route by eBGP
+  has distance 20, one of OSPF 110. That takes no leak. Set the distances so that
+  the IGP's route is the better one, or redistribute on one leaf.
+- In a fabric with an AS for each leaf the AS path refuses routes as before. A leaf
+  that has ``t`` alone gets nothing of ``s`` from a border leaf over a spine, which does
+  not take a route with its own AS again. With ``allow-own-as`` on the leaves and the
+  spine it does, and the ids end the loop that this opens.
+- While a session of a full iBGP mesh is down, a leaf can lack a prefix that others
+  have from the fabric, as without leaks.
+
+The number of an ``auto-domain-path-id`` is an L3VNI and nothing says so. Compare the
+ids before two networks are connected: ``65001:102`` can be L3VNI 65001 here and the AS
+65001 there, and a route is then taken for one that has been here before.
+
+``show bgp vrf NAME ipv4 unicast PREFIX`` has a line with the domains, the last one that
+the route has passed first, each with the kind of route it was there:
+
+.. code-block:: frr
+
+   D-PATH: 65000:101:evpn
+
+In JSON a path has ``dPath``, and in a VRF with an id ``dPathOrigin`` (``home``,
+``thisDomain``, ``leakedHere`` or ``gateway``). ``dPathLoopedBy`` names the id of this VRF
+where the route has it already. ``dPathNotAnnounced`` and ``dPathNotLeaked`` say why it
+does not go out: ``domainPathLoop``, ``domainPathNotBest`` for a leaked route that is not
+the best one, or ``domainPathNotKnown`` for an aggregate of different domains. The text has
+the same words in a line ``D-PATH keeps it here``.
+
+An UPDATE whose D-PATH is malformed, or that has one beside a route that is neither of
+EVPN nor of an IP VPN, is treated as a withdrawal of its routes. The session stays. The
+routes of a neighbor in IPv4 or IPv6 unicast are sent without the attribute.
 
 .. _bgp-vrf-leak-load-sharing:
 
@@ -2334,7 +2448,8 @@ sum or the number of the paths, and with ``generate-as-set`` the merged AS path
 with its communities and origin.
 
 There is no setting for this. For load sharing between two places give both of
-them the prefix in one VRF.
+them the prefix in one VRF. In a VRF with a domain id its own route is the best one,
+and none shares the load with a leaked one (:ref:`bgp-domain-path`).
 
 .. _bgp-l3-service-over-srv6:
 

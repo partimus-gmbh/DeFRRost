@@ -72,6 +72,13 @@ EVENTS = [
     "another primary IP",
     "the domain moves",
     "the domain is back",
+    "domain ids of D-PATH",
+    "another domain id for RED",
+    "another domain id for BLUE",
+    "no domain ids",
+    "the route of the leaf was in RED before",
+    "the route of the leaf was in BLUE before",
+    "the route of the leaf was in no other tenant",
 ]
 
 CHECKS = []

@@ -35,6 +35,7 @@
 #include "bgpd/bgp_cfg.h"
 #include "bgpd/bgp_commit_hold.h"
 #include "bgpd/bgp_debug.h"
+#include "bgpd/bgp_dpath_path.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_evpn.h"
 #include "bgpd/bgp_evpn_df.h"
@@ -49,6 +50,7 @@
 #include "bgpd/bgp_evpn_link_bind.h"
 #include "bgpd/bgp_evpn_private.h"
 #include "bgpd/bgp_model.h"
+#include "bgpd/bgp_model_dpath.h"
 #include "bgpd/bgp_rd.h"
 #include "bgpd/bgp_rd_index.h"
 #include "bgpd/bgp_zebra.h"
@@ -1620,6 +1622,16 @@ static void mevpn_vrf_rts_apply(struct bgp *bgp_vrf, const struct lyd_node *entr
 	mevpn_rt_config_fini(&rts);
 }
 
+/* The domain id of bgp_vrf from its tenant (NULL: none). */
+static void mevpn_vrf_dpath_apply(struct bgp *bgp_vrf, const struct lyd_node *tenant)
+{
+	struct bgp_dpath_tenant want = {};
+
+	if (tenant)
+		bgp_model_dpath_tenant(tenant, &want);
+	bgp_dpath_tenant_set(bgp_vrf, &want);
+}
+
 /* The RD and the primary IP and MAC of bgp_vrf from ip and its entry (NULL: none). */
 static void mevpn_vrf_rd_pip_apply(struct bgp *bgp_vrf, const struct mevpn_ipvrf *ip,
 				   const struct lyd_node *entry)
@@ -1759,6 +1771,7 @@ static void mevpn_ipvrf_settings_apply(struct bgp *bgp_vrf, struct mevpn_ipvrf *
 	enum evpn_gw_mode gateways = EVPN_GW_MODE_DISABLED;
 	bool asymmetric = false, strip = false;
 
+	mevpn_vrf_dpath_apply(bgp_vrf, tenant);
 	mevpn_vrf_rd_pip_apply(bgp_vrf, ip, entry);
 	/* the format of the IP-VRF's auto route targets is the instance's */
 	mevpn_vrf_rts_apply(bgp_vrf, entry);

@@ -239,6 +239,9 @@ struct attr_extra {
 
 	/* IPv6 Extended Communities attribute. */
 	struct ecommunity *ipv6_ecommunity;
+
+	/* The domains that the route has passed (RFC 10039) */
+	struct bgp_dpath_wire *dpath;
 };
 
 extern struct attr_extra *bgp_attr_extra_get(struct attr *attr);
@@ -436,6 +439,7 @@ enum bgp_attr_parse_ret {
 };
 
 struct bpacket_attr_vec_arr;
+struct bgp_dpath_wire;
 
 /* Room for the prefixes of an UPDATE in a warning about it */
 #define BGP_UPDATE_RX_PREFIXES 512
@@ -803,6 +807,29 @@ static inline void bgp_attr_set_aigp_tlvs(struct attr *attr, struct bgp_aigp_tlv
 		bgp_attr_set(attr, BGP_ATTR_AIGP);
 	else
 		bgp_attr_unset(attr, BGP_ATTR_AIGP);
+}
+
+static inline struct bgp_dpath_wire *bgp_attr_get_dpath(const struct attr *attr)
+{
+	return attr->extra ? attr->extra->dpath : NULL;
+}
+
+/* What attr had before is the caller's, as with the other parts */
+static inline void bgp_attr_set_dpath(struct attr *attr, struct bgp_dpath_wire *dpath)
+{
+	struct bgp_dpath_wire *old = bgp_attr_get_dpath(attr);
+
+	if (dpath)
+		(old ? attr->extra : bgp_attr_extra_get(attr))->dpath = dpath;
+	else if (old) {
+		attr->extra->dpath = NULL;
+		bgp_attr_extra_put(attr);
+	}
+
+	if (dpath)
+		bgp_attr_set(attr, BGP_ATTR_D_PATH);
+	else
+		bgp_attr_unset(attr, BGP_ATTR_D_PATH);
 }
 
 static inline uint64_t bgp_attr_get_aigp_metric(const struct attr *attr)

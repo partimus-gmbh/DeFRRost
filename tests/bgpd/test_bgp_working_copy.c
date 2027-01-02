@@ -44,6 +44,7 @@
 #include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_community_alias.h"
+#include "bgpd/bgp_dpath_wire.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_encap_tlv.h"
 #include "bgpd/bgp_encap_types.h"
@@ -88,6 +89,7 @@ enum part {
 	PART_SRV6_L2,
 	PART_SRV6_L3,
 	PART_AIGP,
+	PART_DPATH,
 	PARTS,
 };
 
@@ -107,6 +109,7 @@ static const char *const part_names[PARTS] = {
 	[PART_SRV6_L2] = "SRv6 L2 service",
 	[PART_SRV6_L3] = "SRv6 L3 service",
 	[PART_AIGP] = "AIGP TLVs",
+	[PART_DPATH] = "D-PATH",
 };
 
 /* A part: where it is, its count, and a sum over all that it owns. */
@@ -149,6 +152,7 @@ static void see(struct view *view, const struct attr *attr)
 	const struct transit *transit = bgp_attr_get_transit(attr);
 	const struct bgp_ls_attr *ls = bgp_attr_get_ls_attr(attr);
 	const struct bgp_attr_encap_subtlv *tlv;
+	const struct bgp_dpath_wire *dpath = bgp_attr_get_dpath(attr);
 	const struct bgp_nhc *nhc = bgp_attr_get_nhc(attr);
 	const struct bgp_nhc_tlv *nhc_tlv;
 
@@ -178,6 +182,7 @@ static void see(struct view *view, const struct attr *attr)
 	SEE(PART_SRV6_L2, l2, ADD(&l2->sid, sizeof(l2->sid)));
 	SEE(PART_SRV6_L3, l3, ADD(&l3->sid, sizeof(l3->sid)));
 	SEE(PART_AIGP, aigp, ADD(aigp->metric, aigp->count * sizeof(aigp->metric[0])));
+	SEE(PART_DPATH, dpath, ADD(dpath->octets, dpath->size));
 }
 
 /* The first thing that differs between two looks at one attribute, NULL for none. */
@@ -200,6 +205,9 @@ static void full_attr(struct attr *attr)
 {
 	static const uint8_t transit[] = { 0xe0, 99, 2, 1, 2 };
 	static const uint8_t ecom6[IPV6_ECOMMUNITY_SIZE] = { 0x00, 0x02, 0x20, 0x01, 0x0d, 0xb8 };
+	/* two segments of one domain */
+	static const uint8_t dpath[] = { 1, 0, 0, 0xfd, 0xe8, 0, 101, 70,
+					 1, 0, 0, 0xfd, 0xe8, 0, 102, 0 };
 	struct bgp_encap_type_vxlan vxlan = { .vnid = 100 };
 	struct bgp_attr_srv6_service *service;
 	struct bgp_attr_srv6_vpn *vpn;
@@ -273,6 +281,7 @@ static void full_attr(struct attr *attr)
 	bgp_attr_set_srv6_l3service(attr, service);
 
 	bgp_attr_set_aigp_metric(attr, 77);
+	bgp_attr_set_dpath(attr, bgp_dpath_wire_read(dpath, sizeof(dpath)));
 }
 
 /* What the copy is made of. */
@@ -336,6 +345,7 @@ static size_t memory_held(void)
 		MTYPE_BGP_NHC_TLV,    MTYPE_BGP_NHC_TLV_VAL, MTYPE_BGP_EVPN_OVERLAY,
 		MTYPE_BGP_LS_ATTR,    MTYPE_BGP_SRV6_VPN,    MTYPE_BGP_SRV6_SERVICE,
 		MTYPE_BGP_AIGP_TLVS,  MTYPE_BGP_ROUTE_EXTRA, MTYPE_BGP_ROUTE_EXTRA_EVPN,
+		MTYPE_BGP_DPATH,
 	};
 	size_t held = 0;
 	unsigned int i;

@@ -12,6 +12,9 @@ class TestBgpBestPathOrder(frrtest.TestMultiOut):
 # The cases in the order the program prints them.
 for case in [
     "which path wins where only its source is left",
+    "a tenant with a domain id prefers its own routes",
+    "a redistributed route and two neighbors, in every order",
+    "the fewer domains before the distance",
     "which paths share the load",
     "every pair and triple, no option",
     "the order of insertion, no option",
@@ -46,6 +49,12 @@ for case in [
     "every pair and triple, LLGR_STALE",
     "the order of insertion, LLGR_STALE",
     "the order of insertion, load sharing, LLGR_STALE",
+    "every pair and triple, a domain id",
+    "the order of insertion, a domain id",
+    "the order of insertion, load sharing, a domain id",
+    "every pair and triple, a domain id and load sharing across types",
+    "the order of insertion, a domain id and load sharing across types",
+    "the order of insertion, load sharing, a domain id and load sharing across types",
     "the paths of a MAC",
     "the paths of a MAC behind one segment, two by two",
     "the paths of an address, two MACs bound",
