@@ -113,10 +113,8 @@ ospf_external_info_add(struct ospf *ospf, uint8_t type, unsigned short instance,
 	/* If old info exists, -- discard new one or overwrite with new one? */
 	if (rn && rn->info) {
 		new = rn->info;
-		if ((new->ifindex == ifindex)
-		    && (new->nexthop.s_addr == nexthop.s_addr)
-		    && (new->tag == tag)
-		    && (new->metric == metric)) {
+		if ((new->ifindex == ifindex) && (new->nexthop.s_addr == nexthop.s_addr) &&
+		    (new->orig_tag == tag) && (new->metric == metric)) {
 			route_unlock_node(rn);
 			return NULL; /* NULL => no LSA to refresh */
 		}
@@ -137,8 +135,6 @@ ospf_external_info_add(struct ospf *ospf, uint8_t type, unsigned short instance,
 	new->orig_tag = tag;
 	new->aggr_route = NULL;
 	new->metric = metric;
-	new->min_metric = 0;
-	new->max_metric = OSPF_LS_INFINITY;
 
 	/* we don't unlock rn from the get() because we're attaching the info */
 	if (rn)

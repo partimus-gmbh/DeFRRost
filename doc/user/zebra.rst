@@ -380,7 +380,8 @@ once to every such VRF, including the default VRF.
 that decide which routes may resolve the nexthops a protocol tracks: one
 per protocol in the list ``protocol``, and ``all-protocols`` for every
 protocol without an entry. A route the route-map denies resolves none of
-the protocol's nexthops.
+the protocol's nexthops. Only the answer of the route-map counts here, what
+it sets has no effect, and ``zebra`` logs that.
 
 The nexthop groups zebra creates are router wide settings
 (:ref:`zebra-router-model`). ``nexthop-group keep-time`` is the time zebra
@@ -1443,8 +1444,10 @@ and the kernel table, imports that table: ``ipv4-unicast`` or
 ``ipv6-unicast`` into the main URIB, ``ipv4-multicast`` or
 ``ipv6-multicast`` into the MRIB. ``distance`` overrides the default
 distance of the imported routes. ``route-map`` filters the routes that are
-imported, without it every route of the table is. The table is one of 1
-to 251: the kernel reserves 252 to 255. ``distance`` is 15 by default.
+imported, without it every route of the table is. Only the answer of the
+route-map counts, what it sets has no effect, and ``zebra`` logs that. The
+table is one of 1 to 251: the kernel reserves 252 to 255. ``distance`` is
+15 by default.
 A commit that imports the main table ``zebra`` runs with (its start option
 ``-R``, the state leaf ``main-table`` of ``frr-router``) is refused. An
 import of it that ``zebra`` finds committed when it starts, made while it

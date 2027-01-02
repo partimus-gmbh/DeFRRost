@@ -1075,6 +1075,9 @@ Redistribution
    the 'always' keyword is given then the default is always advertised, even
    when there is no default present in the routing table.
 
+   The route-map decides which routes let the default be originated. What it
+   sets has no effect, neither on those routes nor on the default.
+
 .. _ospf-distribute-list:
 
 .. clicmd:: distribute-list NAME out <kernel|connected|static|isis|bgp|table|openfabric>

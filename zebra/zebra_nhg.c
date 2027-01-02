@@ -3278,6 +3278,7 @@ static unsigned nexthop_active_check(struct route_node *rn,
 	struct zebra_vrf *zvrf;
 	uint32_t mtu = 0;
 	vrf_id_t vrf_id;
+	union g_addr rmap_src = {};
 
 	srcdest_rnode_prefixes(rn, &p, &src_p);
 
@@ -3388,17 +3389,17 @@ skip_check:
 		family = info->afi;
 	}
 
-	memset(&nexthop->rmap_src.ipv6, 0, sizeof(union g_addr));
-
 	zvrf = zebra_vrf_lookup_by_id(re->vrf_id);
 	if (!zvrf) {
 		if (IS_ZEBRA_DEBUG_RIB_DETAILED)
 			zlog_debug("        %s: zvrf is NULL", __func__);
+		nexthop->rmap_src = rmap_src;
 		return CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
 	}
 
-	/* It'll get set if required inside */
-	ret = zebra_route_map_check(family, re, p, nexthop, zvrf);
+	ret = zebra_route_map_check(family, re, p, nexthop, zvrf, &rmap_src);
+	/* of the map that accepts it, none after a deny */
+	nexthop->rmap_src = rmap_src;
 	if (ret == RMAP_DENYMATCH) {
 		if (IS_ZEBRA_DEBUG_RIB) {
 			zlog_debug(

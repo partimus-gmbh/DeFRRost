@@ -32,9 +32,17 @@ static uint32_t zebra_rmap_update_timer = ZEBRA_RMAP_DEFAULT_UPDATE_TIMER;
 static struct event *zebra_t_rmap_update = NULL;
 char *zebra_import_table_routemap[AFI_MAX][SAFI_MAX][ZEBRA_KERNEL_TABLE_MAX];
 
+/*
+ * What a walk over one of zebra's route-maps reads and what it writes. The
+ * next hop can be a member of a group that other routes share: a walk only
+ * reads it. The caller makes the object for one walk, takes src after an accept
+ * and drops it after a deny, which can follow a set of an earlier entry.
+ */
 struct zebra_rmap_obj {
-	struct nexthop *nexthop;
-	struct route_entry *re;
+	const struct nexthop *nexthop;
+	const struct route_entry *re;
+	/* the source of "set src", all zero without one */
+	union g_addr src;
 };
 
 /* 'match tag TAG'
@@ -350,6 +358,20 @@ int ip_protocol_rm_del(struct zebra_vrf *zvrf, const char *rmap, int rtype,
 	return CMD_SUCCESS;
 }
 
+/* The user asks the map for its answer alone: say that a set does nothing. */
+static void rm_log_sets(const struct route_map *map, const char *user)
+{
+	const struct route_map_index *entry;
+
+	for (entry = map ? map->head : NULL; entry; entry = entry->next) {
+		if (!entry->set_list.head)
+			continue;
+		zlog_warn("route-map %s of %s: \"set %s\" of entry %d has no effect there",
+			  map->name, user, entry->set_list.head->cmd->str, entry->pref);
+		return;
+	}
+}
+
 int ip_nht_rm_add(struct zebra_vrf *zvrf, const char *rmap, int rtype, int afi)
 {
 
@@ -364,6 +386,7 @@ int ip_nht_rm_add(struct zebra_vrf *zvrf, const char *rmap, int rtype, int afi)
 	NHT_RM_MAP(zvrf, afi, rtype) =
 		route_map_lookup_by_name(NHT_RM_NAME(zvrf, afi, rtype));
 	route_map_counter_increment(NHT_RM_MAP(zvrf, afi, rtype));
+	rm_log_sets(NHT_RM_MAP(zvrf, afi, rtype), "next hop tracking");
 
 	if (NHT_RM_MAP(zvrf, afi, rtype))
 		zebra_evaluate_rnh(zvrf, afi, 1, NULL, SAFI_UNICAST);
@@ -881,7 +904,7 @@ route_set_src(void *rule, const struct prefix *prefix, void *object)
 	struct zebra_rmap_obj *rm_data;
 
 	rm_data = (struct zebra_rmap_obj *)object;
-	rm_data->nexthop->rmap_src = *(union g_addr *)rule;
+	rm_data->src = *(union g_addr *)rule;
 
 	return RMAP_OKAY;
 }
@@ -1007,6 +1030,7 @@ static void zebra_nht_rm_update(const char *rmap)
 	char afi_ip = 0;
 	char afi_ipv6 = 0;
 	struct route_map *old = NULL;
+	bool bound = false;
 
 	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
 		zvrf = vrf->info;
@@ -1015,6 +1039,7 @@ static void zebra_nht_rm_update(const char *rmap)
 		for (i = 0; i <= ZEBRA_ROUTE_MAX; i++) {
 			rmap_name = NHT_RM_NAME(zvrf, AFI_IP, i);
 			if (rmap_name && (strcmp(rmap_name, rmap) == 0)) {
+				bound = true;
 				if (IS_ZEBRA_DEBUG_EVENT)
 					zlog_debug(
 						"%s : AFI_IP rmap %s, route type %s",
@@ -1046,6 +1071,7 @@ static void zebra_nht_rm_update(const char *rmap)
 
 			rmap_name = NHT_RM_NAME(zvrf, AFI_IP6, i);
 			if (rmap_name && (strcmp(rmap_name, rmap) == 0)) {
+				bound = true;
 				if (IS_ZEBRA_DEBUG_EVENT)
 					zlog_debug(
 						"%s : AFI_IP6 rmap %s, route type %s",
@@ -1076,6 +1102,23 @@ static void zebra_nht_rm_update(const char *rmap)
 			}
 		}
 	}
+
+	if (bound)
+		rm_log_sets(route_map_lookup_by_name(rmap), "next hop tracking");
+}
+
+static bool rm_of_import_table(const char *rmap)
+{
+	const char *name;
+
+	for (afi_t afi = AFI_IP; afi < AFI_MAX; afi++)
+		for (safi_t safi = SAFI_UNICAST; safi < SAFI_MAX; safi++)
+			for (uint32_t id = 0; id < ZEBRA_KERNEL_TABLE_MAX; id++) {
+				name = zebra_import_table_routemap[afi][safi][id];
+				if (name && strmatch(name, rmap))
+					return true;
+			}
+	return false;
 }
 
 static void zebra_route_map_process_update_cb(char *rmap_name)
@@ -1086,6 +1129,8 @@ static void zebra_route_map_process_update_cb(char *rmap_name)
 	zebra_import_table_rm_update(rmap_name);
 	zebra_rib_table_rm_update(rmap_name);
 	zebra_nht_rm_update(rmap_name);
+	if (rm_of_import_table(rmap_name))
+		rm_log_sets(route_map_lookup_by_name(rmap_name), "a table import");
 }
 
 static void zebra_route_map_update_timer(struct event *event)
@@ -1154,18 +1199,14 @@ void zebra_routemap_finish(void)
 	route_map_finish();
 }
 
-route_map_result_t zebra_route_map_check(afi_t family, struct route_entry *re,
-					 const struct prefix *p,
-					 struct nexthop *nexthop,
-					 struct zebra_vrf *zvrf)
+route_map_result_t zebra_route_map_check(afi_t family, const struct route_entry *re,
+					 const struct prefix *p, const struct nexthop *nexthop,
+					 struct zebra_vrf *zvrf, union g_addr *src)
 {
 	struct route_map *rmap = NULL;
 	char *rm_name;
 	route_map_result_t ret = RMAP_PERMITMATCH;
-	struct zebra_rmap_obj rm_obj;
-
-	rm_obj.nexthop = nexthop;
-	rm_obj.re = re;
+	struct zebra_rmap_obj rm_obj = { .nexthop = nexthop, .re = re };
 
 	if (re->type >= 0 && re->type < ZEBRA_ROUTE_MAX) {
 		rm_name = PROTO_RM_NAME(zvrf, family, re->type);
@@ -1181,11 +1222,12 @@ route_map_result_t zebra_route_map_check(afi_t family, struct route_entry *re,
 		if (rm_name && !rmap)
 			return RMAP_DENYMATCH;
 	}
-	if (rmap) {
+	if (rmap)
 		ret = route_map_apply(rmap, p, &rm_obj);
-	}
+	if (ret != RMAP_DENYMATCH)
+		*src = rm_obj.src;
 
-	return (ret);
+	return ret;
 }
 
 char *zebra_get_import_table_route_map(afi_t afi, safi_t safi, uint32_t table)
@@ -1198,6 +1240,7 @@ void zebra_add_import_table_route_map(afi_t afi, safi_t safi, const char *rmap_n
 	if (zebra_import_table_routemap[afi][safi][table])
 		XFREE(MTYPE_ROUTE_MAP_NAME, zebra_import_table_routemap[afi][safi][table]);
 	zebra_import_table_routemap[afi][safi][table] = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap_name);
+	rm_log_sets(route_map_lookup_by_name(rmap_name), "a table import");
 }
 
 void zebra_del_import_table_route_map(afi_t afi, safi_t safi, uint32_t table)
@@ -1205,40 +1248,34 @@ void zebra_del_import_table_route_map(afi_t afi, safi_t safi, uint32_t table)
 	XFREE(MTYPE_ROUTE_MAP_NAME, zebra_import_table_routemap[afi][safi][table]);
 }
 
-route_map_result_t zebra_import_table_route_map_check(int family,
-						      struct route_entry *re,
+/*
+ * The answer of a table import's map and that of next hop tracking are all that
+ * counts: neither takes what the map sets (rm_log_sets()).
+ */
+route_map_result_t zebra_import_table_route_map_check(int family, const struct route_entry *re,
 						      const struct prefix *p,
-						      struct nexthop *nexthop,
+						      const struct nexthop *nexthop,
 						      const char *rmap_name)
 {
 	struct route_map *rmap = NULL;
 	route_map_result_t ret = RMAP_DENYMATCH;
-	struct zebra_rmap_obj rm_obj;
-
-	rm_obj.nexthop = nexthop;
-	rm_obj.re = re;
+	struct zebra_rmap_obj rm_obj = { .nexthop = nexthop, .re = re };
 
 	if (re->type >= 0 && re->type < ZEBRA_ROUTE_MAX)
 		rmap = route_map_lookup_by_name(rmap_name);
-	if (rmap) {
+	if (rmap)
 		ret = route_map_apply(rmap, p, &rm_obj);
-	}
 
-	return (ret);
+	return ret;
 }
 
-route_map_result_t zebra_nht_route_map_check(afi_t afi, int client_proto,
-					     const struct prefix *p,
-					     struct zebra_vrf *zvrf,
-					     struct route_entry *re,
-					     struct nexthop *nexthop)
+route_map_result_t zebra_nht_route_map_check(afi_t afi, int client_proto, const struct prefix *p,
+					     struct zebra_vrf *zvrf, const struct route_entry *re,
+					     const struct nexthop *nexthop)
 {
 	struct route_map *rmap = NULL;
 	route_map_result_t ret = RMAP_PERMITMATCH;
-	struct zebra_rmap_obj rm_obj;
-
-	rm_obj.nexthop = nexthop;
-	rm_obj.re = re;
+	struct zebra_rmap_obj rm_obj = { .nexthop = nexthop, .re = re };
 
 	if (client_proto >= 0 && client_proto < ZEBRA_ROUTE_MAX)
 		rmap = NHT_RM_MAP(zvrf, afi, client_proto);

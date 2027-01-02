@@ -110,10 +110,10 @@ static void ospf_route_map_event(const char *name)
 static enum route_map_cmd_result_t
 route_match_ip_nexthop(void *rule, const struct prefix *prefix, void *object)
 {
-	struct external_info *ei = object;
+	const struct ospf_route_map_object *obj = object;
 	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	p.u.prefix4 = ei->nexthop;
+	p.u.prefix4 = obj->ei->nexthop;
 	return route_map_match_access_list(AFI_IP, rule, &p);
 }
 
@@ -144,10 +144,10 @@ static enum route_map_cmd_result_t
 route_match_ip_next_hop_prefix_list(void *rule, const struct prefix *prefix,
 				    void *object)
 {
-	struct external_info *ei = object;
+	const struct ospf_route_map_object *obj = object;
 	struct prefix p = { .family = AF_INET, .prefixlen = IPV4_MAX_BITLEN };
 
-	p.u.prefix4 = ei->nexthop;
+	p.u.prefix4 = obj->ei->nexthop;
 	return route_map_match_prefix_list(AFI_IP, rule, &p, false);
 }
 
@@ -175,16 +175,10 @@ static enum route_map_cmd_result_t
 route_match_ip_next_hop_type(void *rule, const struct prefix *prefix,
 			     void *object)
 {
-	struct external_info *ei = object;
+	const struct ospf_route_map_object *obj = object;
 
-	if (prefix->family == AF_INET) {
-		ei = (struct external_info *)object;
-		if (!ei)
-			return RMAP_NOMATCH;
-
-		if (ei->nexthop.s_addr == INADDR_ANY && !ei->ifindex)
-			return RMAP_MATCH;
-	}
+	if (prefix->family == AF_INET && obj->ei->nexthop.s_addr == INADDR_ANY && !obj->ei->ifindex)
+		return RMAP_MATCH;
 	return RMAP_NOMATCH;
 }
 
@@ -268,10 +262,10 @@ static const struct route_map_rule_cmd
 static enum route_map_cmd_result_t
 route_match_interface(void *rule, const struct prefix *prefix, void *object)
 {
+	const struct ospf_route_map_object *obj = object;
+	const struct external_info *ei = obj->ei;
 	struct interface *ifp;
-	struct external_info *ei;
 
-	ei = object;
 	ifp = if_lookup_by_name((char *)rule, ei->ospf->vrf_id);
 
 	if (ifp == NULL || ifp->ifindex != ei->ifindex)
@@ -305,13 +299,12 @@ static const struct route_map_rule_cmd route_match_interface_cmd = {
 static enum route_map_cmd_result_t
 route_match_tag(void *rule, const struct prefix *prefix, void *object)
 {
+	const struct ospf_route_map_object *obj = object;
 	route_tag_t *tag;
-	struct external_info *ei;
 
 	tag = rule;
-	ei = object;
 
-	return ((ei->tag == *tag) ? RMAP_MATCH : RMAP_NOMATCH);
+	return ((obj->tag == *tag) ? RMAP_MATCH : RMAP_NOMATCH);
 }
 
 /* Route map commands for tag matching. */
@@ -333,30 +326,29 @@ struct ospf_metric {
 static enum route_map_cmd_result_t
 route_set_metric(void *rule, const struct prefix *prefix, void *object)
 {
+	struct ospf_route_map_object *obj = object;
 	struct ospf_metric *metric;
-	struct external_info *ei;
 
 	/* Fetch routemap's rule information. */
 	metric = rule;
-	ei = object;
 
 	/* Set metric out value. */
 	if (!metric->used)
 		return RMAP_OKAY;
 
-	ROUTEMAP_METRIC(ei) = ei->metric;
+	ROUTEMAP_METRIC(obj) = obj->ei->metric;
 
 	if (metric->type == metric_increment)
-		ROUTEMAP_METRIC(ei) += metric->metric;
+		ROUTEMAP_METRIC(obj) += metric->metric;
 	else if (metric->type == metric_decrement)
-		ROUTEMAP_METRIC(ei) -= metric->metric;
+		ROUTEMAP_METRIC(obj) -= metric->metric;
 	else if (metric->type == metric_absolute)
-		ROUTEMAP_METRIC(ei) = metric->metric;
+		ROUTEMAP_METRIC(obj) = metric->metric;
 
-	if ((uint32_t)ROUTEMAP_METRIC(ei) < ei->min_metric)
-		ROUTEMAP_METRIC(ei) = ei->min_metric;
-	if ((uint32_t)ROUTEMAP_METRIC(ei) > ei->max_metric)
-		ROUTEMAP_METRIC(ei) = ei->max_metric;
+	if ((uint32_t)ROUTEMAP_METRIC(obj) < obj->min_metric)
+		ROUTEMAP_METRIC(obj) = obj->min_metric;
+	if ((uint32_t)ROUTEMAP_METRIC(obj) > obj->max_metric)
+		ROUTEMAP_METRIC(obj) = obj->max_metric;
 
 	return RMAP_OKAY;
 }
@@ -410,30 +402,46 @@ static const struct route_map_rule_cmd route_set_metric_cmd = {
 	route_set_metric_free,
 };
 
+/*
+ * The bounds hold for the metric that an entry set. Where none did it is the one the
+ * route is advertised with, and a route that keeps to them has none of the map.
+ */
+static void metric_keep_bounds(struct ospf_route_map_object *obj)
+{
+	const struct external_info *ei = obj->ei;
+	const bool def = is_default_prefix4(&ei->p);
+	uint32_t metric = ROUTEMAP_METRIC(obj);
+
+	if (ROUTEMAP_METRIC(obj) == -1)
+		metric = metric_value(ei->ospf, def ? DEFAULT_ROUTE : ei->type,
+				      def ? 0 : ei->instance);
+	if (metric < obj->min_metric)
+		ROUTEMAP_METRIC(obj) = obj->min_metric;
+	else if (metric > obj->max_metric)
+		ROUTEMAP_METRIC(obj) = obj->max_metric;
+}
+
 /* `set min-metric METRIC' */
 /* Set min-metric to attribute. */
 static enum route_map_cmd_result_t
 route_set_min_metric(void *rule, const struct prefix *prefix, void *object)
 {
+	struct ospf_route_map_object *obj = object;
 	uint32_t *min_metric;
-	struct external_info *ei;
 
 	/* Fetch routemap's rule information. */
 	min_metric = rule;
-	ei = object;
 
-	ei->min_metric = *min_metric;
+	obj->min_metric = *min_metric;
 
-	if (ei->min_metric > OSPF_LS_INFINITY)
-		ei->min_metric = OSPF_LS_INFINITY;
+	if (obj->min_metric > OSPF_LS_INFINITY)
+		obj->min_metric = OSPF_LS_INFINITY;
 
 	/* the bound set last holds: a lower maximum gives way */
-	if (ei->max_metric < ei->min_metric)
-		ei->max_metric = ei->min_metric;
+	if (obj->max_metric < obj->min_metric)
+		obj->max_metric = obj->min_metric;
 
-	if ((uint32_t)ROUTEMAP_METRIC(ei) < ei->min_metric)
-		ROUTEMAP_METRIC(ei) = ei->min_metric;
-
+	metric_keep_bounds(obj);
 	return RMAP_OKAY;
 }
 
@@ -474,25 +482,22 @@ static const struct route_map_rule_cmd route_set_min_metric_cmd = {
 static enum route_map_cmd_result_t
 route_set_max_metric(void *rule, const struct prefix *prefix, void *object)
 {
+	struct ospf_route_map_object *obj = object;
 	uint32_t *max_metric;
-	struct external_info *ei;
 
 	/* Fetch routemap's rule information. */
 	max_metric = rule;
-	ei = object;
 
-	ei->max_metric = *max_metric;
+	obj->max_metric = *max_metric;
 
-	if (ei->max_metric > OSPF_LS_INFINITY)
-		ei->max_metric = OSPF_LS_INFINITY;
+	if (obj->max_metric > OSPF_LS_INFINITY)
+		obj->max_metric = OSPF_LS_INFINITY;
 
 	/* the bound set last holds: a higher minimum gives way */
-	if (ei->min_metric > ei->max_metric)
-		ei->min_metric = ei->max_metric;
+	if (obj->min_metric > obj->max_metric)
+		obj->min_metric = obj->max_metric;
 
-	if ((uint32_t)ROUTEMAP_METRIC(ei) > ei->max_metric)
-		ROUTEMAP_METRIC(ei) = ei->max_metric;
-
+	metric_keep_bounds(obj);
 	return RMAP_OKAY;
 }
 
@@ -532,15 +537,14 @@ static const struct route_map_rule_cmd route_set_max_metric_cmd = {
 static enum route_map_cmd_result_t
 route_set_metric_type(void *rule, const struct prefix *prefix, void *object)
 {
+	struct ospf_route_map_object *obj = object;
 	uint32_t *metric_type;
-	struct external_info *ei;
 
 	/* Fetch routemap's rule information. */
 	metric_type = rule;
-	ei = object;
 
 	/* Set metric out value. */
-	ROUTEMAP_METRIC_TYPE(ei) = *metric_type;
+	ROUTEMAP_METRIC_TYPE(obj) = *metric_type;
 
 	return RMAP_OKAY;
 }
@@ -581,14 +585,13 @@ static const struct route_map_rule_cmd route_set_metric_type_cmd = {
 static enum route_map_cmd_result_t
 route_set_tag(void *rule, const struct prefix *prefix, void *object)
 {
+	struct ospf_route_map_object *obj = object;
 	route_tag_t *tag;
-	struct external_info *ei;
 
 	tag = rule;
-	ei = object;
 
 	/* Set tag value */
-	ei->tag = *tag;
+	obj->tag = *tag;
 
 	return RMAP_OKAY;
 }

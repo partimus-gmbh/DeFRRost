@@ -637,7 +637,7 @@ const struct routemap_context_info routemap_contexts[ROUTEMAP_CTX_END] = {
 					   "bgpd/bgp_evpn.c type5_map_denies" },
 	[ROUTEMAP_CTX_ZEBRA_PROTOCOL] = { "zebra-protocol", D_ZEBRA, ROUTEMAP_SETS_ALL,
 					  "zebra/zebra_routemap.c zebra_route_map_check" },
-	[ROUTEMAP_CTX_ZEBRA_IMPORT_TABLE] = { "zebra-import-table", D_ZEBRA, ROUTEMAP_SETS_ALL,
+	[ROUTEMAP_CTX_ZEBRA_IMPORT_TABLE] = { "zebra-import-table", D_ZEBRA, ROUTEMAP_SETS_NONE,
 					      "zebra/zebra_routemap.c zebra_import_table_route_map_check" },
 	[ROUTEMAP_CTX_ZEBRA_NHT] = { "zebra-nht", D_ZEBRA, ROUTEMAP_SETS_NONE,
 				     "zebra/zebra_routemap.c zebra_nht_route_map_check" },
