@@ -1420,6 +1420,28 @@ tests_zebra_test_zebra_services_deliveries_SOURCES = tests/zebra/test_zebra_serv
 EXTRA_DIST += tests/zebra/test_zebra_services_deliveries.py
 
 
+# what an event of all gateway sets costs with many of them, counted by basic block
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_services_many
+endif
+tests_zebra_test_zebra_services_many_CFLAGS = $(TESTS_CFLAGS) -fsanitize-coverage=trace-pc
+tests_zebra_test_zebra_services_many_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_services_many_LDFLAGS = $(AM_LDFLAGS) \
+	-Wl,--wrap=dplane_tc_qdisc_install -Wl,--wrap=dplane_tc_filter_add \
+	-Wl,--wrap=dplane_tc_filter_delete -Wl,--wrap=dplane_intf_addr_request \
+	-Wl,--wrap=dplane_ctx_get_req_id -Wl,--wrap=zebra_tc_filters_known \
+	-Wl,--wrap=zebra_tc_filters_known_on -Wl,--wrap=zebra_if_pd_set \
+	-Wl,--wrap=zfdb_gw_ask -Wl,--wrap=zfdb_gw_find -Wl,--wrap=zfdb_gw_pass_ends \
+	-Wl,--wrap=zebra_evpn_adv_vni_ready -Wl,--wrap=zserv_find_client \
+	-Wl,--wrap=zserv_send_message -Wl,--wrap=zebra_dplane_get_work_limit \
+	-Wl,--wrap=zebra_rib_dplane_results_count
+tests_zebra_test_zebra_services_many_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_services_many_SOURCES = tests/zebra/test_zebra_services_many.c
+EXTRA_DIST += tests/zebra/test_zebra_services_many.py
+
+
 # how long the kernel has had a request, without I/O, and what tells of it
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_req_clock

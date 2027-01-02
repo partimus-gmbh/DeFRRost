@@ -15,13 +15,17 @@
 #ifndef _ZEBRA_VRRP_INST_H
 #define _ZEBRA_VRRP_INST_H
 
+#include "typesafe.h"
 #include "zclient.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+PREDECL_RBTREE_UNIQ(zsvc_vrrp_insts);
+
 struct zsvc_vrrp_inst {
+	struct zsvc_vrrp_insts_item item; /* in zebra's records, by key */
 	struct zapi_svc_vrrp_key key;
 	bool sent;			   /* binding was sent to the vrrpd client */
 	struct zapi_svc_vrrp_binding bind; /* the binding as of the last pass */
