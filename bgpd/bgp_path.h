@@ -158,11 +158,6 @@ extern void bgp_path_dest_selections_check(void);
  */
 enum bgp_path_attr_set_how {
 	BGP_PATH_ATTR_SET_ROUTE = 0,
-	/*
-	 * Only state of this node carried in the attribute changes, nothing
-	 * that is sent or selected on: no change of the route, no selection.
-	 */
-	BGP_PATH_ATTR_SET_LOCAL = 1 << 0,
 };
 
 /*

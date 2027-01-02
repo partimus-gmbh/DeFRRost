@@ -1149,8 +1149,8 @@ int bgp_path_info_cmp(struct bgp *bgp, struct bgp_path_info *new,
 		 */
 		new_proxy = bgp_evpn_attr_is_proxy(newattr);
 		old_proxy = bgp_evpn_attr_is_proxy(existattr);
-		if (same_esi && bgp_evpn_attr_is_local_es(newattr) &&
-				old_proxy != new_proxy) {
+		if (same_esi && old_proxy != new_proxy &&
+		    bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(newattr))) {
 			if (!new_proxy) {
 				*reason = bgp_path_selection_evpn_non_proxy;
 				if (debug)
@@ -13063,7 +13063,7 @@ static void route_vty_out_detail_es_info(struct vty *vty,
 					 json_object *json_path)
 {
 	char esi_buf[ESI_STR_LEN];
-	bool es_local = !!CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_IS_LOCAL);
+	bool es_local = bgp_evpn_es_answers_local(bgp_evpn_attr_get_esi(attr));
 	bool peer_router = !!CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_PEER_ROUTER);
 	bool peer_active = !!CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_PEER_ACTIVE);
 	bool peer_proxy = !!CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_PEER_PROXY);
@@ -13318,6 +13318,7 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 		struct bgp_path_info *parent_ri;
 		struct bgp_dest *dest;
 		const struct prefix_rd *parent_rd;
+		enum bgp_evpn_es_group group;
 
 		parent_ri =
 			(struct bgp_path_info *)path->extra->vrfleak->parent;
@@ -13341,23 +13342,17 @@ void route_vty_out_detail(struct vty *vty, struct bgp *bgp, struct bgp_dest *bn,
 						(struct prefix_evpn *)bgp_dest_get_prefix(dest),
 						has_srv6_service ? "Label" : "VNI", evpn_label_buf);
 				}
-				if (CHECK_FLAG(bgp_attr_get_es_flags(attr), ATTR_ES_L3_NHG) &&
-				    !json_paths) {
+				group = bgp_evpn_path_answers_group(path, NULL);
+				if (group != BGP_EVPN_ES_GROUP_NONE && !json_paths) {
 					vty_out(vty, ", L3NHG %s",
-						CHECK_FLAG(bgp_attr_get_es_flags(attr),
-							   ATTR_ES_L3_NHG_ACTIVE)
-							? "active"
-							: "inactive");
+						group == BGP_EVPN_ES_GROUP_USED ? "active"
+										: "inactive");
 					vty_out(vty, "\n");
 				} else if (json_paths) {
 					json_object_boolean_add(json_path, "l3nhg",
-								CHECK_FLAG(bgp_attr_get_es_flags(
-										   attr),
-									   ATTR_ES_L3_NHG));
+								group != BGP_EVPN_ES_GROUP_NONE);
 					json_object_boolean_add(json_path, "l3nhgActive",
-								CHECK_FLAG(bgp_attr_get_es_flags(
-										   attr),
-									   ATTR_ES_L3_NHG_ACTIVE));
+								group == BGP_EVPN_ES_GROUP_USED);
 				}
 			} else {
 				/*
