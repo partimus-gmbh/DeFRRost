@@ -117,19 +117,10 @@ static void vrrp_svc_config_clear(struct vrrp_svc_config *cfg)
 	memset(cfg, 0, sizeof(*cfg));
 }
 
+/* The device in whatever VRF it is */
 static struct interface *vrrp_svc_if(ifindex_t ifindex)
 {
-	struct vrf *vrf;
-	struct interface *ifp;
-
-	if (!ifindex)
-		return NULL;
-	RB_FOREACH (vrf, vrf_name_head, &vrfs_by_name) {
-		ifp = if_lookup_by_index(ifindex, vrf->vrf_id);
-		if (ifp)
-			return ifp;
-	}
-	return NULL;
+	return if_lookup_by_index(ifindex, VRF_UNKNOWN);
 }
 
 /* A set has the device of ifindex: zebra named it as held, bound or not. */
