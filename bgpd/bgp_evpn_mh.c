@@ -464,7 +464,8 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
 	struct attr *attr_new = NULL;
 	struct prefix_evpn *evp;
 	/* an EAD per EVI route is its VNI's, an ES or EAD per ES route its ES's */
-	const void *publisher = vpn ? (const void *)vpn : (const void *)es;
+	struct bgp_evpn_publisher publisher = vpn ? bgp_evpn_publisher_bd(vpn)
+						  : bgp_evpn_publisher_es(es);
 
 	*ri = NULL;
 	evp = (struct prefix_evpn *)bgp_dest_get_prefix(dest);
@@ -568,6 +569,11 @@ int bgp_evpn_mh_route_update(struct bgp *bgp, struct bgp_evpn_es *es, struct evp
  *
  * Note: vpn is applicable only to EAD-EVI routes (NULL for EAD-ES and
  * ESR).
+ *
+ * The publication in the global table is found by its publisher under the
+ * global key, and withdrawn also where the ES or VNI table holds no entry
+ * under p: an EAD key there holds the originator, which can have changed
+ * since the route went out, the global key does not.
  */
 static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es, struct evpn_bd *vpn,
 				    struct bgp_evpn_es_frag *es_frag, struct prefix_evpn *p)
@@ -580,25 +586,17 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es, str
 	struct bgp_table *rt_table;
 	struct prefix_rd *prd;
 	/* the publisher bgp_evpn_mh_route_update() marks the route with */
-	const void *publisher;
+	struct bgp_evpn_publisher publisher;
 
 	if (vpn) {
 		rt_table = vpn->ip_table;
 		prd = &vpn->evi->prd;
-		publisher = vpn;
+		publisher = bgp_evpn_publisher_bd(vpn);
 	} else {
 		rt_table = es->route_table;
 		prd = &es_frag->prd;
-		publisher = es;
+		publisher = bgp_evpn_publisher_es(es);
 	}
-
-	/* First, locate the route node within the ESI or VNI.
-	 * If it doesn't exist, there is nothing to do.
-	 * Note: there is no RD here.
-	 */
-	dest = bgp_node_lookup(rt_table, (struct prefix *)p);
-	if (!dest)
-		return 0;
 
 	if (BGP_DEBUG(evpn_mh, EVPN_MH_RT))
 		zlog_debug(
@@ -628,6 +626,11 @@ static int bgp_evpn_mh_route_delete(struct bgp *bgp, struct bgp_evpn_es *es, str
 			bgp_process(bgp, global_dest, pi, afi, safi);
 		bgp_dest_unlock_node(global_dest);
 	}
+
+	/* the route node within the ESI or VNI, if any (there is no RD here) */
+	dest = bgp_node_lookup(rt_table, (struct prefix *)p);
+	if (!dest)
+		return 0;
 
 	/*
 	 * Delete route entry in the ESI or VNI routing table by the selection
@@ -663,7 +666,7 @@ static bool bgp_evpn_vni_has_local_ead_evi(struct bgp *bgp, struct evpn_bd *vpn)
 	for (dest = bgp_table_top(vpn->ip_table); dest; dest = bgp_route_next(dest)) {
 		evp = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
 		if (evp->prefix.route_type == BGP_EVPN_AD_ROUTE &&
-		    bgp_evpn_published_path(bgp, dest, vpn)) {
+		    bgp_evpn_published_path(bgp, dest, bgp_evpn_publisher_bd(vpn))) {
 			bgp_dest_unlock_node(dest);
 			return true;
 		}
@@ -707,7 +710,8 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 			if (evp->prefix.route_type != BGP_EVPN_AD_ROUTE)
 				continue;
 
-			pi = delete_evpn_route_entry(bgp, afi, safi, bd, vpn);
+			pi = delete_evpn_route_entry(bgp, afi, safi, bd,
+						     bgp_evpn_publisher_bd(vpn));
 			if (pi)
 				bgp_process(bgp, bd, pi, afi, safi);
 		}
@@ -2175,6 +2179,7 @@ static struct bgp_evpn_es *bgp_evpn_es_new(struct bgp *bgp, const esi_t *esi)
 	struct bgp_evpn_es *es;
 
 	es = XCALLOC(MTYPE_BGP_EVPN_ES, sizeof(struct bgp_evpn_es));
+	es->incarnation = bgp_evpn_incarnation_next();
 
 	/* set the ESI */
 	memcpy(&es->esi, esi, sizeof(esi_t));
@@ -2566,10 +2571,9 @@ static void bgp_evpn_local_es_activate(struct bgp *bgp, struct bgp_evpn_es *es,
 }
 
 /* Process ES link oper-up by generating ES-EAD and ESR */
-static void bgp_evpn_local_es_up(struct bgp *bgp, struct bgp_evpn_es *es,
-				 bool regen_esr)
+static void bgp_evpn_local_es_up(struct bgp *bgp, struct bgp_evpn_es *es, bool regen_esr,
+				 bool regen_ead)
 {
-	bool regen_ead = false;
 	bool active = false;
 
 	if (!CHECK_FLAG(es->flags, BGP_EVPNES_OPER_UP)) {
@@ -2687,6 +2691,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 	struct bgp_evpn_es *es;
 	bool new_es = true;
 	bool regen_esr = false;
+	bool regen_ead = false;
 
 	/* create the new es */
 	es = bgp_evpn_es_find(esi);
@@ -2701,7 +2706,12 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 		zlog_debug("add local es %s orig-ip %pIA df_pref %u %s", es->esi_str,
 			   &originator_ip, df_pref, bypass ? "bypass" : "");
 
-	/* Handle tunnel IP (originator_ip) change for an existing local ES */
+	/*
+	 * Handle tunnel IP (originator_ip) change for an existing local ES:
+	 * the ES, EAD per ES and EAD per EVI routes carry it, and the keys of
+	 * the ES and VNI tables hold it. All are withdrawn under the old one
+	 * and originated again under the new one below.
+	 */
 	if (!new_es && !ipaddr_is_same(&es->originator_ip, &originator_ip)) {
 		if (BGP_DEBUG(evpn_mh, EVPN_MH_ES))
 			zlog_debug("local es %s tunnel-ip changed from %pIA to %pIA", es->esi_str,
@@ -2718,9 +2728,12 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 					 "%u failed to delete type-4 route for ESI %s",
 					 bgp->vrf_id, es->esi_str);
 			}
+			bgp_evpn_ead_es_route_delete(bgp, es);
 		}
+		bgp_evpn_local_type1_evi_route_del(bgp, es);
 
 		regen_esr = true;
+		regen_ead = true;
 	}
 
 	es->originator_ip = originator_ip;
@@ -2748,7 +2761,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 	 * can be generated even if the link is inactive.
 	 */
 	if (oper_up)
-		bgp_evpn_local_es_up(bgp, es, regen_esr);
+		bgp_evpn_local_es_up(bgp, es, regen_esr, regen_ead);
 	else
 		bgp_evpn_local_es_down(bgp, es);
 
@@ -3003,6 +3016,7 @@ static void bgp_evpn_es_show_entry_detail(struct vty *vty,
 
 		/* Add the "brief" info first */
 		bgp_evpn_es_show_entry(vty, es, json);
+		json_object_int_add(json, "incarnation", es->incarnation);
 		if (CHECK_FLAG(es->flags,
 			       (BGP_EVPNES_OPER_UP | BGP_EVPNES_ADV_EVI |
 				BGP_EVPNES_BYPASS))) {

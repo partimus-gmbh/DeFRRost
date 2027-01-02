@@ -2492,14 +2492,15 @@ static int bgp_announce_nexthop_family(struct peer *peer, afi_t afi, safi_t safi
 }
 
 /*
- * Whether pi is the path of a network of bgp: this node's static path that
- * no L2VNI, Ethernet segment or IP-VRF published.
+ * A network's EVPN path has an EVPN extra too (bgp_path_info_extra_get()
+ * makes one, zeroed, for every EVPN path): its publisher is of kind none.
  */
-static bool bgp_path_is_network(const struct bgp *bgp, const struct bgp_path_info *pi)
+bool bgp_path_is_network(const struct bgp *bgp, const struct bgp_path_info *pi)
 {
 	return pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
 	       pi->sub_type == BGP_ROUTE_STATIC &&
-	       !(pi->extra && pi->extra->evpn && pi->extra->evpn->publisher);
+	       !(pi->extra && pi->extra->evpn &&
+		 pi->extra->evpn->publisher.kind != BGP_EVPN_PUBLISHER_NONE);
 }
 
 bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
@@ -8982,9 +8983,7 @@ static struct bgp_path_info *bgp_static_path(struct bgp *bgp, struct bgp_dest *d
 	struct bgp_path_info *pi;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
-		    pi->sub_type == BGP_ROUTE_STATIC &&
-		    !(pi->extra && pi->extra->evpn && pi->extra->evpn->publisher))
+		if (bgp_path_is_network(bgp, pi))
 			return pi;
 	return NULL;
 }

@@ -61,6 +61,13 @@ struct bgp_evpn_es_frag {
 struct bgp_evpn_es {
 	/* Ethernet Segment Identifier */
 	esi_t esi;
+	/*
+	 * Which Ethernet segment this is among all that the process made
+	 * (bgp_evpn_incarnation_next(), never 0), fixed for its life: a later
+	 * one at the same address or of the same ESI has another. Read, never
+	 * followed.
+	 */
+	uint64_t incarnation;
 	char esi_str[ESI_STR_LEN];
 
 	/* es flags */
