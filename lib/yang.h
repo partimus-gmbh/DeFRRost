@@ -327,6 +327,41 @@ extern unsigned int yang_snode_num_keys(const struct lysc_node *snode);
 extern char *yang_dnode_get_path(const struct lyd_node *dnode, char *xpath,
 				size_t xpath_len);
 
+/*
+ * The nodes yang_dnode_find_by_names() found: count siblings side by side
+ * from first on. looked_at is the number of data nodes it had to look at.
+ */
+struct yang_dnode_hits {
+	struct lyd_node *first;
+	uint32_t count;
+	uint32_t looked_at;
+};
+
+/*
+ * Find what a path of names selects, without an XPath evaluation: libyang
+ * walks over every top-level sibling of the tree for each evaluation. The
+ * steps of such a path are names, with or without their module, "." and "..".
+ *
+ * dnode
+ *    Base libyang data node to operate on.
+ *
+ * path
+ *    The path. A name without a module means what it means to XPath: the node
+ *    of the parent's own module if that is a leaf or a container, else a node
+ *    of any module.
+ *
+ * limit
+ *    Stop after this many nodes.
+ *
+ * hits
+ *    What was found, nothing included.
+ *
+ * Returns:
+ *    false if the path is no such path or the tree around it is one where the
+ *    names alone do not decide: XPath has the answer then.
+ */
+extern bool yang_dnode_find_by_names(const struct lyd_node *dnode, const char *path,
+				     uint32_t limit, struct yang_dnode_hits *hits);
 
 /*
  * Find a libyang data node by its YANG data path.

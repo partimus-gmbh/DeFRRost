@@ -858,4 +858,5 @@ void zebra_vrf_init(void)
 
 	hook_register(zserv_client_close, release_daemon_table_chunks);
 	hook_register(vrf_number_ended, zebra_vrf_number_over);
+	zebra_router_vrf_init();
 }

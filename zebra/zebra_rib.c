@@ -3789,6 +3789,11 @@ static int mq_add_handler(void *data,
 		return -1;
 	}
 
+#ifdef DEV_BUILD
+	assertf(zapi_handler_may_queue(),
+		"a message's handler queues something, zserv_handlers[] does not say so");
+#endif
+
 	/*
 	 * The RIB queue should normally be either empty or holding the only
 	 * work_queue_item element. In the latter case this element would

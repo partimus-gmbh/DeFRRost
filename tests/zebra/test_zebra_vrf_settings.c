@@ -526,6 +526,46 @@ static void action(const char *name, const char *const *names, const char *want)
 
 #define EVENTS(...) ((const char *const[]){ __VA_ARGS__, NULL })
 
+#define MANY_VRFS 2000
+
+/* One setting of each kind for each of MANY_VRFS VRFs: set, kept, changed */
+static void all_vrfs(void)
+{
+	static char names[MANY_VRFS][ZVS_VRF_SIZE];
+	struct zvs_setting *applied = NULL, *wanted = NULL;
+	struct zvs_vrf *vrfs = NULL, *vrf;
+	const char *const round_values[] = { values[1], values[1], values[2] };
+	const unsigned int round_ops[] = { 2 * MANY_VRFS, 0, 4 * MANY_VRFS };
+	clock_t start = clock();
+	bool ok = true;
+
+	for (unsigned int v = 0; v < MANY_VRFS; v++) {
+		snprintfrr(names[v], sizeof(names[v]), "t%u", v);
+		vrf = darr_append(vrfs);
+		vrf->name = names[v];
+		vrf->generation = MANY_VRFS - v;
+	}
+	for (unsigned int r = 0; r < array_size(round_values); r++) {
+		struct zvs_op *ops = NULL;
+
+		darr_setlen(wanted, 0);
+		for (unsigned int v = 0; v < MANY_VRFS; v++)
+			for (int s = 0; s < SETTINGS; s++)
+				setting_of(s, names[v], round_values[r], darr_append(wanted));
+		zvs_plan(wanted, vrfs, applied, &ops);
+		ok = ok && darr_len(ops) == round_ops[r];
+		zvs_applied_update(&applied, wanted, vrfs, ops);
+		ok = ok && darr_len(applied) == SETTINGS * MANY_VRFS;
+		darr_free(ops);
+	}
+	check("many: the settings of all VRFs, set, kept and changed", ok);
+	/* far above what lookups take, far below a walk of all for each */
+	check("many: within 2 s of CPU", clock() - start < 2 * CLOCKS_PER_SEC);
+	zvs_applied_free(&applied);
+	darr_free(wanted);
+	darr_free(vrfs);
+}
+
 int main(int argc, char **argv)
 {
 	struct state st;
@@ -593,6 +633,7 @@ int main(int argc, char **argv)
 	       "S");
 	action("action: an l3vpn without settings plans nothing",
 	       EVENTS("VRF red appears", "A sets 0 to a1", "A unsets 0", "VRF blue appears"), "");
+	all_vrfs();
 	printf("end.\n");
 	return failed;
 }

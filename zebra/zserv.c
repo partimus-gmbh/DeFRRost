@@ -48,6 +48,7 @@
 #include "zebra/zapi_msg.h"       /* for zserv_handle_commands */
 #include "zebra/zebra_vrf.h"      /* for zebra_vrf_lookup_by_id, zvrf */
 #include "zebra/zserv.h"          /* for zserv */
+#include "zebra/zserv_turn.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_errors.h"   /* for error messages */
 
@@ -516,9 +517,9 @@ static void zserv_client_event(struct zserv *client,
 /* Main thread lifecycle ---------------------------------------------------- */
 
 /*
- * The clients whose messages zebra has not taken, since the meta queue is
- * full or another client is before them, in the order they came. For the
- * main pthread only.
+ * The clients whose next message puts something into the meta queue and that
+ * zebra has not taken, since the queue is full or another client is before
+ * them, in the order they came. For the main pthread only.
  *
  * While there is room, the event of the first one is scheduled: whoever
  * makes room and whoever leaves the line calls zserv_wake_waiting().
@@ -542,6 +543,18 @@ void zserv_wake_waiting(void)
 		zserv_event(client, ZSERV_PROCESS_MESSAGES);
 }
 
+/* The first message on the client's input queue, whose mutex the caller holds. */
+static enum zserv_turn_msg zserv_next_message(const struct zserv *client)
+{
+	struct stream *msg = stream_fifo_head(client->ibuf_fifo);
+
+	if (!msg)
+		return ZSERV_TURN_MSG_NONE;
+	return zapi_command_queues(stream_getw_from(msg, ZAPI_HEADER_CMD_LOCATION))
+		       ? ZSERV_TURN_MSG_QUEUES
+		       : ZSERV_TURN_MSG_DIRECT;
+}
+
 /*
  * Read and process messages from a client.
  *
@@ -551,12 +564,14 @@ void zserv_wake_waiting(void)
  * as the task argument.
  *
  * Each message is popped off the client's input queue and the action associated
- * with the message is executed. This proceeds until the input queue is empty or
- * as many messages were taken as the meta queue has room for.
+ * with the message is executed. This proceeds until the input queue is empty,
+ * the next message has to wait for the meta queue, or as many messages were
+ * taken as one turn may have, see zserv_turn_step().
  *
- * A client with messages left waits in line, behind those that wait already.
- * Nobody looks at it again until it is the first and there is room. A client
- * with new messages does not pass the line either.
+ * A client whose next message has to wait stands in line, behind those that
+ * wait already. Nobody looks at it again until it is the first and there is
+ * room. A client whose next message puts something into the queue does not
+ * pass the line either.
  *
  * The client's I/O thread stops reading when its input queue holds
  * zrouter.packets_to_process messages. It is started again here:
@@ -568,22 +583,18 @@ static void zserv_process_messages(struct event *event)
 {
 	struct zserv *client = EVENT_ARG(event);
 	struct zserv *first = zserv_waiting_list_first(&waiting_clients);
-	struct stream *msg;
 	struct stream_fifo *cache = stream_fifo_new();
-	uint32_t room = 0;
-	bool left;
-
-	if (!first || first == client)
-		room = zserv_meta_queue_room();
+	struct zserv_turn turn = {
+		.room = zserv_meta_queue_room(),
+		.bound = atomic_load_explicit(&zrouter.packets_to_process, memory_order_relaxed),
+		.behind = first && first != client,
+	};
+	enum zserv_turn_step step;
 
 	frr_with_mutex (&client->ibuf_mtx) {
-		uint32_t i;
-		for (i = 0; i < room && stream_fifo_head(client->ibuf_fifo); ++i) {
-			msg = stream_fifo_pop(client->ibuf_fifo);
-			stream_fifo_push(cache, msg);
-		}
-
-		left = stream_fifo_head(client->ibuf_fifo) != NULL;
+		while ((step = zserv_turn_step(&turn, zserv_next_message(client))) ==
+		       ZSERV_TURN_TAKE)
+			stream_fifo_push(cache, stream_fifo_pop(client->ibuf_fifo));
 	}
 
 	/* Process the batch of messages, that was the client's turn */
@@ -595,8 +606,10 @@ static void zserv_process_messages(struct event *event)
 
 	stream_fifo_free(cache);
 
-	if (left && !zserv_waiting_list_anywhere(client))
+	if (step == ZSERV_TURN_LINE && !zserv_waiting_list_anywhere(client))
 		zserv_waiting_list_add_tail(&waiting_clients, client);
+	if (step == ZSERV_TURN_AGAIN)
+		zserv_event(client, ZSERV_PROCESS_MESSAGES);
 	zserv_wake_waiting();
 
 	/* Ensure to include the read socket in the select/poll/etc.. */

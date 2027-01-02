@@ -30,6 +30,8 @@ CASES = [
     "action: a rename and a commit in one turn",
     "action: a VRF renamed back takes its settings again",
     "action: an l3vpn without settings plans nothing",
+    "many: the settings of all VRFs, set, kept and changed",
+    "many: within 2 s of CPU",
 ]
 
 for case in CASES:

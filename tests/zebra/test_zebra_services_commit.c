@@ -7,7 +7,12 @@
  * - they follow behind the declaration, and they see every bridge domain of
  *   the commit;
  * - a VNI that changes its bridge domain keeps a setting both have;
- * - a commit that touches no service looks at none.
+ * - a commit that touches no service looks at none;
+ * - every VRF zebra has holds what the routers of the vrf entries want after
+ *   one look for the commit, however many entries it makes, changes and
+ *   deletes, and a commit that is refused changes nothing;
+ * - the end of a tenant is no reason to read the bridge domains of the others,
+ *   and one that is left on it is told.
  *
  * Copyright (c) 2026 Robin Christ for partimus GmbH
  */
@@ -17,6 +22,7 @@
 #include <linux/rtnetlink.h>
 
 #include "lib/command.h"
+#include "lib/darr.h"
 #include "lib/debug.h"
 #include "lib/frrevent.h"
 #include "lib/lib_vty.h"
@@ -30,16 +36,20 @@
 
 #include "zebra/interface.h"
 #include "zebra/rib.h"
+#include "zebra/router-id.h"
 #include "zebra/table_manager.h"
 #include "zebra/zebra_backend.h"
+#include "zebra/zebra_bd_tenant.h"
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn.h"
 #include "zebra/zebra_evpn_neigh.h"
 #include "zebra/zebra_evpn_rcv.h"
 #include "zebra/zebra_neigh.h"
 #include "zebra/zebra_router.h"
+#include "zebra/zebra_router_model.h"
 #include "zebra/zebra_services.h"
 #include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vrf_settings.h"
 #include "zebra/zebra_vxlan.h"
 #include "zebra/zserv.h"
 
@@ -125,22 +135,70 @@ void __wrap_zebra_evpn_neigh_arp_nd_reconcile(void)
 	__real_zebra_evpn_neigh_arp_nd_reconcile();
 }
 
+__typeof__(zvs_plan) __real_zvs_plan;
+__typeof__(zvs_plan) __wrap_zvs_plan;
+/* the looks of the commit at the settings of all VRFs */
+static unsigned int vrf_looks;
+
+void __wrap_zvs_plan(const struct zvs_setting *wanted, const struct zvs_vrf *vrfs,
+		     const struct zvs_setting *applied, struct zvs_op **ops)
+{
+	vrf_looks++;
+	__real_zvs_plan(wanted, vrfs, applied, ops);
+}
+
+__typeof__(yang_dnode_exists) __real_yang_dnode_exists;
+__typeof__(yang_dnode_exists) __wrap_yang_dnode_exists;
+/* how often the commit read whether a bridge domain names a tenant */
+static unsigned int tenant_reads;
+
+bool __wrap_yang_dnode_exists(const struct lyd_node *dnode, const char *xpath)
+{
+	tenant_reads += strmatch(dnode->schema->name, "vpls") && strmatch(xpath, "vrf");
+	return __real_yang_dnode_exists(dnode, xpath);
+}
+
+__typeof__(zsvc_bd_tenant_step) __real_zsvc_bd_tenant_step;
+__typeof__(zsvc_bd_tenant_step) __wrap_zsvc_bd_tenant_step;
+/* the bridge domains the commit left on a tenant that is not configured */
+static unsigned int tenants_missing;
+
+struct zsvc_bd_step __wrap_zsvc_bd_tenant_step(struct zsvc_bd_state state,
+					       struct zsvc_bd_event event)
+{
+	struct zsvc_bd_step step = __real_zsvc_bd_tenant_step(state, event);
+
+	tenants_missing += !!(step.actions & ZSVC_BD_FAIL);
+	return step;
+}
+
+/* json as a candidate, as it is or validated, and what the last commit did is forgotten */
+static struct nb_config *candidate_of(const char *json, bool as_is)
+{
+	struct lyd_node *dnode = NULL;
+
+	trace[0] = '\0';
+	vrf_looks = tenant_reads = tenants_missing = 0;
+	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON,
+			       LYD_PARSE_STRICT | (as_is ? LYD_PARSE_ONLY : 0),
+			       as_is ? 0 : LYD_VALIDATE_NO_STATE, &dnode)) {
+		printf("libyang refuses %s: %s\n", json, ly_last_errmsg());
+		exit(1);
+	}
+	/* what the validation adds */
+	if (as_is)
+		lyd_new_implicit_all(&dnode, NULL, LYD_IMPLICIT_NO_STATE, NULL);
+	return nb_config_new(dnode);
+}
+
 /* Commit json as the whole configuration. */
 static void commit(const char *json)
 {
 	struct nb_context context = { .client = NB_CLIENT_CLI };
-	struct lyd_node *dnode = NULL;
-	struct nb_config *candidate;
+	struct nb_config *candidate = candidate_of(json, false);
 	char errmsg[BUFSIZ] = {};
 	int ret;
 
-	trace[0] = '\0';
-	if (lyd_parse_data_mem(ly_native_ctx, json, LYD_JSON, LYD_PARSE_STRICT,
-			       LYD_VALIDATE_NO_STATE, &dnode)) {
-		printf("libyang refuses %s: %s\n", json, ly_last_errmsg());
-		exit(1);
-	}
-	candidate = nb_config_new(dnode);
 	ret = nb_candidate_commit(context, candidate, errmsg, sizeof(errmsg));
 	if (ret != NB_OK) {
 		printf("refused: %s %s\n", nb_err_name(ret), errmsg);
@@ -183,12 +241,16 @@ static void commit_domains(const char *prefix, unsigned int n, const char *evpn,
 
 static void rows(void)
 {
+	char looks[16];
+
 	commit_domains("bd", 1, "", "");
 	check("one bridge domain", trace, "declared, received 0, sent 1");
 	looked_at = 0;
 	commit_domains("bd", MANY, AS_STATIC, "");
 	check("many bridge domains: one look, behind the declaration, at all of them", trace,
 	      "declared, received 40, sent 40");
+	snprintfrr(looks, sizeof(looks), "%u", vrf_looks);
+	check("many tenants: one look at the settings of the VRFs", looks, "1");
 	commit_domains("bd", MANY, AS_STATIC NO_COMM, "");
 	check("many changed: one look at all of them", trace, "declared, received 40, sent 0");
 	commit_domains("other", MANY, AS_STATIC NO_COMM, "");
@@ -220,6 +282,225 @@ static void rows_other(void)
 	commit_domains("bd", 0, "", "");
 	commit("{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"}],\"frr-interface:lib\":{\"interface\":[{\"name\":\"eth0\",\"description\":\"d\"}]}}");
 	check("no service in the commit: no look", trace, "");
+}
+
+/* The looks of the last commit, and the router ID each of the VRFs v1 to v4 has */
+static const char *routers(void)
+{
+	static char text[256];
+	int used = snprintfrr(text, sizeof(text), "looks %u:", vrf_looks);
+
+	for (unsigned int i = 1; i <= 4; i++) {
+		char name[VRF_NAMSIZ];
+		struct prefix p = {};
+
+		snprintfrr(name, sizeof(name), "v%u", i);
+		router_id_get(AFI_IP, &p, vrf_lookup_by_name(name)->info);
+		used += snprintfrr(text + used, sizeof(text) - used, " %pI4", &p.u.prefix4);
+	}
+	return text;
+}
+
+/* The commit that is prepared and then given up, as when another daemon refuses it */
+static void commit_given_up(const char *json)
+{
+	struct nb_context context = { .client = NB_CLIENT_CLI };
+	struct nb_config *candidate = candidate_of(json, false);
+	struct nb_transaction *transaction = NULL;
+	char errmsg[BUFSIZ] = {};
+	int ret;
+
+	ret = nb_candidate_commit_prepare(context, candidate, &transaction, false, false, errmsg,
+					  sizeof(errmsg));
+	if (ret != NB_OK) {
+		printf("not prepared: %s %s\n", nb_err_name(ret), errmsg);
+		exit(1);
+	}
+	nb_candidate_commit_abort(transaction, errmsg, sizeof(errmsg));
+	nb_config_free(candidate);
+}
+
+/*
+ * The tenants from first to last go, of MANY with a bridge domain each, and
+ * their bridge domains with them. dangling: the bridge domains stay, which no
+ * validation lets through.
+ */
+static void commit_tenants_gone(unsigned int first, unsigned int last, bool dangling)
+{
+	struct nb_context context = { .client = NB_CLIENT_CLI };
+	struct nb_transaction *transaction = NULL;
+	static char json[1 << 16];
+	struct fbuf fb = { .buf = json, .pos = json, .len = sizeof(json) - 1 };
+	char errmsg[BUFSIZ] = {};
+	struct nb_config *candidate;
+	const char *sep = "";
+	int ret;
+
+	bprintfrr(&fb, "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\"}");
+	for (unsigned int i = 1; i <= MANY; i++)
+		if (i < first || i > last)
+			bprintfrr(&fb, ",{\"name\":\"t%u\",\"type\":\"tenant\"}", i);
+	bprintfrr(&fb,
+		  "],\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[");
+	for (unsigned int i = 1; i <= MANY; i++) {
+		if (!dangling && i >= first && i <= last)
+			continue;
+		bprintfrr(&fb,
+			  "%s{\"name\":\"bd%u\",\"vrf\":\"t%u\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":%u}}]}",
+			  sep, i, i, 100 + i);
+		sep = ",";
+	}
+	bprintfrr(&fb, "]}}");
+	assert(fb.pos < fb.buf + fb.len);
+	*fb.pos = '\0';
+	candidate = candidate_of(json, dangling);
+	ret = nb_candidate_commit_prepare(context, candidate, &transaction, dangling, false,
+					  errmsg, sizeof(errmsg));
+	if (ret != NB_OK) {
+		printf("not prepared: %s %s\n", nb_err_name(ret), errmsg);
+		exit(1);
+	}
+	/* the validation reads each */
+	tenant_reads = 0;
+	nb_candidate_commit_apply(transaction, errmsg, sizeof(errmsg));
+	nb_config_free(candidate);
+}
+
+/* What the end of tenants reads, and what it says of bridge domains left on them */
+static const char *tenants(void)
+{
+	static char text[64];
+
+	snprintfrr(text, sizeof(text), "%s, %u without their tenant",
+		   tenant_reads <= 2 * MANY ? "read for the commit" : "read for each tenant",
+		   tenants_missing);
+	return text;
+}
+
+/* Every setting a vrf entry's router holds, as zebra reads it */
+static void rows_settings(void)
+{
+	struct zvs_setting *wanted = NULL, *at;
+	struct nb_config *candidate;
+	char text[1024] = {};
+	size_t used = 0;
+
+	/* as it is: the route-maps are not there */
+	candidate = candidate_of(
+		"{\"frr-vrf:vrf\":[{\"name\":\"none\"},{\"name\":\"all\",\"linux-vrf\":\"v1\",\"frr-router:router\":{"
+		"\"router-id\":\"1.1.1.1\",\"ipv6-router-id\":\"1::1\",\"next-hop-tracking\":{"
+		"\"ipv4-resolve-via-default\":true,\"ipv6-resolve-via-default\":false,"
+		"\"ipv4-filter\":{\"all-protocols\":\"a\",\"protocol\":[{\"name\":\"bgp\",\"route-map\":\"b\"}]},"
+		"\"ipv6-filter\":{\"protocol\":[{\"name\":\"static\",\"route-map\":\"c\"}]}},"
+		"\"install-filter\":{\"ipv4\":{\"protocol\":[{\"name\":\"bgp\",\"route-map\":\"d\"},{\"name\":\"static\",\"route-map\":\"e\"}]},"
+		"\"ipv6\":{\"all-protocols\":\"f\"}},\"mpls-fec-nexthop-resolution\":true}},"
+		"{\"name\":\"v2\",\"frr-router:router\":{\"router-id\":\"2.2.2.2\"}}]}",
+		true);
+	zebra_router_wanted(candidate->dnode, &wanted);
+	darr_foreach_p (wanted, at)
+		used += snprintfrr(text + used, sizeof(text) - used, "%s%s %d %s%s%s %s",
+				   used ? ", " : "", at->vrf, at->kind, at->ipv6 ? "6" : "4",
+				   at->protocol[0] ? " " : "", at->protocol, at->value);
+	darr_free(wanted);
+	nb_config_free(candidate);
+	check("every setting of a router, on its entry's Linux VRF", text,
+	      "v1 0 4 1.1.1.1, v1 0 6 1::1, v1 1 4 true, v1 1 6 false, v1 2 4 any a, v1 2 4 bgp b, v1 2 6 static c, v1 3 4 static e, v1 3 4 bgp d, v1 3 6 any f, v1 4 4 true, v2 0 4 2.2.2.2");
+}
+
+static void rows_tenants(void)
+{
+	commit_domains("bd", MANY, "", "");
+	commit_tenants_gone(MANY / 2 + 1, MANY, false);
+	check("half the tenants go with their bridge domains: the others are read for the commit",
+	      tenants(), "read for the commit, 0 without their tenant");
+	commit_domains("bd", MANY, "", "");
+	commit_tenants_gone(MANY - 2, MANY, true);
+	check("three tenants go, their bridge domains stay: each is told", tenants(),
+	      "read for the commit, 3 without their tenant");
+	commit_domains("bd", 0, "", "");
+}
+
+/* The settings of the vrf entries' routers on the VRFs zebra has, step by step */
+static const struct {
+	const char *name;
+	/* the vrf entries, each with its Linux VRF and the last byte of its router ID, 0 for no router */
+	struct {
+		const char *name, *linux_vrf;
+		unsigned int id;
+	} vrfs[4];
+	const char *want;
+	const char *description; /* of an interface */
+	bool give_up;
+} router_steps[] = {
+	{ .name = "vrf entries without a router: one look",
+	  .vrfs = { { "a", "v1", 0 }, { "b", "v2", 0 }, { "c", "v3", 0 } },
+	  .want = "looks 1: 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0" },
+	{ .name = "the routers of all entries: one look",
+	  .vrfs = { { "a", "v1", 1 }, { "b", "v2", 2 }, { "c", "v3", 3 } },
+	  .want = "looks 1: 1.1.1.1 1.1.1.2 1.1.1.3 0.0.0.0" },
+	{ .name = "two of three change: one look",
+	  .vrfs = { { "a", "v1", 11 }, { "b", "v2", 2 }, { "c", "v3", 13 } },
+	  .want = "looks 1: 1.1.1.11 1.1.1.2 1.1.1.13 0.0.0.0" },
+	{ .name = "one goes, one takes its VRF, one changes, two come: one look",
+	  .vrfs = { { "b", "v1", 2 }, { "c", "v3", 33 }, { "d", "v2", 4 }, { "e", "v4", 5 } },
+	  .want = "looks 1: 1.1.1.2 1.1.1.4 1.1.1.33 1.1.1.5" },
+	{ .name = "two exchange their VRFs, a router goes: one look",
+	  .vrfs = { { "b", "v2", 2 }, { "c", "v3", 33 }, { "d", "v1", 4 }, { "e", "v4", 0 } },
+	  .want = "looks 1: 1.1.1.4 1.1.1.2 1.1.1.33 0.0.0.0" },
+	{ .name = "a commit that is given up: no look, nothing changes",
+	  .vrfs = { { "b", "v2", 99 } },
+	  .give_up = true,
+	  .want = "looks 0: 1.1.1.4 1.1.1.2 1.1.1.33 0.0.0.0" },
+	{ .name = "the next commit leaves the vrf entries alone: no look",
+	  .vrfs = { { "b", "v2", 2 }, { "c", "v3", 33 }, { "d", "v1", 4 }, { "e", "v4", 0 } },
+	  .description = "e",
+	  .want = "looks 0: 1.1.1.4 1.1.1.2 1.1.1.33 0.0.0.0" },
+	{ .name = "two of three routers go with their entries: one look",
+	  .vrfs = { { "b", "v2", 2 } },
+	  .description = "e",
+	  .want = "looks 1: 0.0.0.0 1.1.1.2 0.0.0.0 0.0.0.0" },
+	{ .name = "the last entry goes: one look",
+	  .want = "looks 1: 0.0.0.0 0.0.0.0 0.0.0.0 0.0.0.0" },
+};
+
+static void rows_routers(void)
+{
+	for (unsigned int i = 1; i <= 4; i++) {
+		char name[VRF_NAMSIZ];
+
+		snprintfrr(name, sizeof(name), "v%u", i);
+		vrf_get(100 + i, name);
+	}
+
+	for (unsigned int i = 0; i < array_size(router_steps); i++) {
+		__typeof__(&router_steps[0]) step = &router_steps[i];
+		char json[2048] = {};
+		struct fbuf fb = { .buf = json, .pos = json, .len = sizeof(json) - 1 };
+
+		bprintfrr(&fb, "{");
+		for (unsigned int j = 0; j < array_size(step->vrfs) && step->vrfs[j].name; j++) {
+			bprintfrr(&fb, "%s{\"name\":\"%s\",\"linux-vrf\":\"%s\"",
+				  j ? "," : "\"frr-vrf:vrf\":[", step->vrfs[j].name,
+				  step->vrfs[j].linux_vrf);
+			if (step->vrfs[j].id)
+				bprintfrr(&fb,
+					  ",\"frr-router:router\":{\"router-id\":\"1.1.1.%u\"}",
+					  step->vrfs[j].id);
+			bprintfrr(&fb, "}");
+		}
+		if (step->vrfs[0].name)
+			bprintfrr(&fb, "]");
+		if (step->description)
+			bprintfrr(&fb,
+				  ",\"frr-interface:lib\":{\"interface\":[{\"name\":\"eth0\",\"description\":\"%s\"}]}",
+				  step->description);
+		bprintfrr(&fb, "}");
+		if (step->give_up)
+			commit_given_up(json);
+		else
+			commit(json);
+		check(step->name, routers(), step->want);
+	}
 }
 
 static int no_results(struct dplane_ctx_list_head *ctxs)
@@ -273,6 +554,9 @@ int main(int argc, char **argv)
 	rows();
 	rows_domain();
 	rows_other();
+	rows_tenants();
+	rows_routers();
+	rows_settings();
 	printf("end.\n");
 	/* the dataplane's provider and the requests it queued stay: no thread runs it */
 	_exit(failed);
