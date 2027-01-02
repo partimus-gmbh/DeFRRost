@@ -13527,6 +13527,8 @@ DEFPY(show_bgp_router,
 			bm->wait_for_fib ? "enabled" : "disabled");
 	}
 
+	bgp_evpn_show_global(vty, json);
+
 	if (uj) {
 		json_object_int_add(json, "bgpInputQueueLimit", bm->inq_limit);
 		json_object_int_add(json, "bgpOutputQueueLimit", bm->outq_limit);
@@ -16358,6 +16360,19 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 
 		json_object_int_add(json_addr, "receivedPrefixDup",
 				    p->pcount_dup[afi][pfx_rcd_safi]);
+		if (afi == AFI_L2VPN && safi == SAFI_EVPN)
+			json_object_int_add(json_addr, "malformedRoutesReceived",
+					    p->evpn_malformed.count);
+		if (peer_af_rx_disabled(p, afi, safi)) {
+			const struct peer_af_rx_disabled *state = p->af_rx_disabled[afi][safi];
+			json_object *json_disabled = json_object_new_object();
+			time_t elapsed = monotime(NULL) - state->since;
+
+			json_object_string_add(json_disabled, "reason", state->reason);
+			json_object_int_add(json_disabled, "disabledTimerMsecs", elapsed * 1000);
+			json_object_int_add(json_disabled, "disabledEpoch", time(NULL) - elapsed);
+			json_object_object_add(json_addr, "receiveDisabled", json_disabled);
+		}
 
 		/* Maximum prefix */
 		if (CHECK_FLAG(p->af_flags[afi][safi], PEER_FLAG_MAX_PREFIX_OUT))
@@ -16669,6 +16684,12 @@ static void bgp_show_peer_afi(struct vty *vty, struct peer *p, afi_t afi,
 		else
 			vty_out(vty, "  %u accepted prefixes, %u received duplicates\n",
 				p->pcount[afi][pfx_rcd_safi], p->pcount_dup[afi][pfx_rcd_safi]);
+		if (afi == AFI_L2VPN && safi == SAFI_EVPN)
+			vty_out(vty, "  %u malformed routes received\n", p->evpn_malformed.count);
+		if (peer_af_rx_disabled(p, afi, safi))
+			vty_out(vty,
+				"  Received routes deleted and ignored until the session is cleared: %s\n",
+				p->af_rx_disabled[afi][safi]->reason);
 
 		/* maximum-prefix-out */
 		if (CHECK_FLAG(p->af_flags[afi][safi],
@@ -22618,6 +22639,8 @@ int bgp_config_write(struct vty *vty)
 		else
 			vty_out(vty, "bgp suppress-fib-pending\n");
 	}
+
+	bgp_evpn_config_write_global(vty);
 
 	if (bm->stalepath_time != BGP_DEFAULT_STALEPATH_TIME)
 		vty_out(vty, "bgp graceful-restart stalepath-time %u\n",

@@ -32,7 +32,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import mgmt_edit
-from lib.mgmt_edit import config, edit_ok, edit_refused
+from lib.mgmt_edit import config, config_refused, edit_ok, edit_refused
 
 ROOT = "/frr-services:services"
 REFUSAL = "% Failed to edit configuration.\nerror: refused for a reason"
@@ -122,6 +122,106 @@ def test_config_fails_on_another_warning():
 def test_config_fails_on_failed_vtysh():
     with pytest.raises(AssertionError):
         config(Node(1, "Exiting: failed to connect to any daemons.\n"), "x")
+
+
+UNKNOWN = "% Unknown command: frobnicate"
+STEPS = [
+    ("", "configure terminal"),
+    ("(config)", "router bgp 65000"),
+    ("(config-router)", "frobnicate"),
+]
+# what a daemon says about a failed command without a '%', as mgmtd did
+# in a run on the runner VM
+ERROR = "ERROR: File /tmp/topotests/x/r1/load-config.json : Permission denied"
+BANNER = (
+    "",
+    "Hello, this is FRRouting (version 10.9.0-dev-topotests).",
+    "Copyright 1996-2005 Kunihiro Ishiguro, et al.",
+)
+# the banner of a build --with-pkg-git-version (lib/gitversion.pl)
+GIT_BANNER = BANNER + (
+    "",
+    "This is a git build of frr-10.9-dev-123-g0123456789",
+    "Associated branch(es):",
+    "\tlocal:master",
+    "\thttps://example.org/frr.git/master",
+)
+REFUSED = (
+    "stand-in# configure terminal",
+    "stand-in(config)# router bgp 65000",
+    "stand-in(config-router)# frobnicate",
+    UNKNOWN,
+    "stand-in(config-router)# ",
+)
+
+
+def refused(lines, banner=BANNER, status=0):
+    "config_refused() on a vtysh that prints the banner, an empty line and lines"
+    text = "\n".join(banner + ("",) + tuple(lines)) + "\n"
+    config_refused(Node(status, text), STEPS, UNKNOWN)
+
+
+def refused_fails(lines, banner=BANNER, status=0):
+    with pytest.raises(AssertionError):
+        refused(lines, banner, status)
+
+
+def test_config_refused_passes_with_both_banners():
+    refused(REFUSED)
+    refused(REFUSED, GIT_BANNER)
+
+
+def test_config_refused_fails_when_the_command_was_accepted():
+    refused_fails(REFUSED[:3] + REFUSED[4:])
+
+
+def test_config_refused_fails_on_another_rejection():
+    refused_fails(REFUSED[:3] + ("% Unknown command: other",) + REFUSED[4:])
+    refused_fails(REFUSED[:4] + ("% Unknown command: other",) + REFUSED[4:])
+    refused_fails(REFUSED[:4] + (UNKNOWN,) + REFUSED[4:])
+    refused_fails(REFUSED[:2] + (UNKNOWN,) + REFUSED[2:])
+
+
+def test_config_refused_fails_on_another_diagnostic():
+    "A failure a daemon reports without a '%' is no less a failure."
+    for at in range(len(REFUSED) + 1):
+        refused_fails(REFUSED[:at] + (ERROR,) + REFUSED[at:])
+        refused_fails(REFUSED[:at] + (ERROR,) + REFUSED[at:], GIT_BANNER)
+    # inside the banner too
+    refused_fails(REFUSED, BANNER[:2] + (ERROR,) + BANNER[2:])
+    refused_fails(REFUSED, GIT_BANNER[:6] + (ERROR,) + GIT_BANNER[6:])
+    refused_fails(REFUSED, GIT_BANNER[:5] + (ERROR,) + GIT_BANNER[5:])
+
+
+def test_config_refused_fails_on_another_banner():
+    refused_fails(REFUSED, ("",))
+    refused_fails(REFUSED, BANNER[:2])
+    # the git lines without a branch
+    refused_fails(REFUSED, GIT_BANNER[:6])
+
+
+def test_config_refused_fails_when_a_command_did_not_run():
+    refused_fails((REFUSED[0],) + REFUSED[2:])
+    refused_fails(REFUSED[:2])
+
+
+def test_config_refused_needs_the_last_prompt_once_at_the_end():
+    refused_fails(REFUSED[:4])
+    refused_fails(REFUSED + REFUSED[4:])
+    refused_fails(REFUSED[:2] + ("stand-in(config)# ",) + REFUSED[2:])
+    refused_fails(REFUSED[:4] + ("stand-in(config)# ",))
+
+
+def test_config_refused_fails_on_another_mode():
+    "The command was refused, but where its parent mode takes commands."
+    refused_fails(REFUSED[:2] + ("stand-in(config)# frobnicate", UNKNOWN) + REFUSED[4:])
+    refused_fails(
+        REFUSED[:2] + ("stand-in(config)# frobnicate", UNKNOWN, "stand-in(config)# ")
+    )
+
+
+def test_config_refused_fails_on_failed_vtysh():
+    refused_fails(REFUSED, status=1)
 
 
 def test_edit_ok_fails_on_rejected_command():
