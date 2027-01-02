@@ -176,17 +176,16 @@ RUN mkdir -p /etc/apt/keyrings && \
     for i in $(seq 1 ${APT_RETRIES}); do apt-get update && break || sleep 10; done && \
     apt-get install -y librtr-dev
 
-# build and install libyang3
+# build and install libyang
 RUN cd && pwd && ls -al && \
     git clone https://github.com/CESNET/libyang.git && \
     cd libyang && \
-    git checkout v3.13.6 && \
+    git checkout v6.4.13 && \
     mkdir build; cd build && \
     cmake -DCMAKE_INSTALL_PREFIX:PATH=/usr \
     -DCMAKE_BUILD_TYPE:String="Debug" .. && \
     make -j $(nproc) && \
     sudo make install
-RUN python3 -m pip install 'libyang<4'
 
 USER frr:frr
 

@@ -21,27 +21,6 @@
 extern "C" {
 #endif
 
-/* libyang 4.2.0+ */
-#ifdef LYD_PRINT_SIBLINGS
-#define LYD_PRINT_WITHSIBLINGS LYD_PRINT_SIBLINGS
-#endif
-
-/* libyang 4.7.0+ */
-#ifdef LYD_PARSE_LYB_SKIP_MODULE_CHECK
-#define LYD_PARSE_LYB_SKIP_CTX_CHECK LYD_PARSE_LYB_SKIP_MODULE_CHECK
-#endif
-
-/* libyang 6.3.0+ */
-#ifdef LYA_COUNT
-#define LY_ARRAY_COUNT LYA_COUNT
-#endif
-
-#if (LY_VERSION_MAJOR < 5)
-#define LYD_API_PARENT_TYPE(p) ((struct lyd_node_inner *)(p))
-#else
-#define LYD_API_PARENT_TYPE(p) (p)
-#endif
-
 struct frr_yang_module_info;
 
 /* Maximum XPath length. */

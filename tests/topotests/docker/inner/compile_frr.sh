@@ -69,6 +69,7 @@ if [ ! -e Makefile ]; then
 		--enable-grpc \
 		--enable-scripting \
 		--enable-sharpd \
+		--enable-mgmtd-test-be-client \
 		$EXTRA_CONFIGURE \
 		--with-pkg-extra-version=-topotests \
 		|| log_fatal "failed to configure the sources"

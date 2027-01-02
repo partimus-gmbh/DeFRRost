@@ -377,7 +377,7 @@ static LY_ERR data_tree_from_dnode(frr::DataTree *dt,
 	char *strp;
 	int options = 0;
 
-	SET_FLAG(options, LYD_PRINT_WITHSIBLINGS);
+	SET_FLAG(options, LYD_PRINT_SIBLINGS);
 	if (with_defaults)
 		SET_FLAG(options, LYD_PRINT_WD_ALL);
 	else
