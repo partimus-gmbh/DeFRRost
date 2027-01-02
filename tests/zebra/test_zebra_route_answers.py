@@ -20,6 +20,7 @@ for mode in (
         "zebra says installed of what the kernel has and of nothing else",
         "a route is in the kernel when one of its gateways is reachable",
         "it goes by each of its gateways that is reachable",
+        "a route goes with its device while a newer request is out",
     ):
         TestZebraRouteAnswers.okfail("%s: %s" % (mode, promise))
 
