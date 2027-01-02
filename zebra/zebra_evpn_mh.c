@@ -56,8 +56,7 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 					    struct zebra_evpn *zevpn, bool add);
 static void zebra_evpn_local_es_del(struct zebra_evpn_es **esp);
 static void zebra_evpn_local_es_update(struct zebra_if *zif);
-static bool zebra_evpn_es_br_port_dplane_update(struct zebra_evpn_es *es,
-						const char *caller);
+static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller);
 static void zebra_evpn_mh_update_protodown_es(struct zebra_evpn_es *es,
 					      bool resync_dplane);
 static void zebra_evpn_mh_clear_protodown_es(struct zebra_evpn_es *es);
@@ -1528,9 +1527,7 @@ static void zebra_evpn_nhg_update(struct zebra_evpn_es *es)
 		if (!(es->flags & ZEBRA_EVPNES_NHG_ACTIVE)) {
 			es->flags |= ZEBRA_EVPNES_NHG_ACTIVE;
 			/* add backup NHG to the br-port */
-			if ((es->flags & ZEBRA_EVPNES_LOCAL))
-				zebra_evpn_es_br_port_dplane_update(es,
-								    __func__);
+			zebra_evpn_es_port_sync(es, __func__);
 			zebra_evpn_nhg_mac_update(es);
 		}
 	} else {
@@ -1540,9 +1537,7 @@ static void zebra_evpn_nhg_update(struct zebra_evpn_es *es)
 					   es->nhg_id);
 			es->flags &= ~ZEBRA_EVPNES_NHG_ACTIVE;
 			/* remove backup NHG from the br-port */
-			if ((es->flags & ZEBRA_EVPNES_LOCAL))
-				zebra_evpn_es_br_port_dplane_update(es,
-								    __func__);
+			zebra_evpn_es_port_sync(es, __func__);
 			zebra_evpn_nhg_mac_update(es);
 			dplane_nh_fdb_del(es->nhg_id);
 		}
@@ -1925,217 +1920,115 @@ static void zebra_evpn_es_vtep_local_clear(struct zebra_evpn_es_vtep *es_vtep)
 		zebra_evpn_mh_vtep_free(mh_vtep);
 }
 
-/* flush all the dataplane br-port info associated with the ES */
-static bool zebra_evpn_es_br_port_dplane_clear(struct zebra_evpn_es *es)
+/*
+ * The dataplane is told what the segment's port is to have when that is not
+ * what it was told before. A segment that is not on this node has no port.
+ */
+static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller)
 {
-	struct ipaddr sph_filters[ES_VTEP_MAX_CNT];
+	const struct zevpn_role_answer *role = zebra_evpn_es_role(es, NULL);
+	const struct zevpn_es_port *port = &es->port_told;
+	ifindex_t bridge = IFINDEX_INTERNAL;
+	uint32_t backup_nhg_id = 0;
 
-	if (!(es->flags & ZEBRA_EVPNES_BR_PORT))
-		return false;
+	if (!es->zif)
+		return;
+	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_BR_PORT))
+		bridge = es->zif->brslave_info.bridge_ifindex;
+	if (CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL) &&
+	    CHECK_FLAG(es->flags, ZEBRA_EVPNES_NHG_ACTIVE))
+		backup_nhg_id = es->nhg_id;
 
+	if (!zevpn_es_port_step(&es->port_told, role, bridge, backup_nhg_id))
+		return;
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("es %s br-port dplane clear", es->esi_str);
-
-	memset(&sph_filters, 0, sizeof(sph_filters));
-	dplane_br_port_update(es->zif->ifp, false /* non_df */, 0, sph_filters,
-			      0 /* backup_nhg_id */);
-	return true;
+		zlog_debug("es %s br-port dplane update by %s: %s, %u peers, backup nhg %u",
+			   es->esi_str, caller, port->non_df ? "non-df" : "df", port->peer_count,
+			   port->backup_nhg);
+	dplane_br_port_update(es->zif->ifp, port->non_df, port->peer_count, port->peers,
+			      port->backup_nhg);
 }
 
-static inline bool
-zebra_evpn_es_br_port_dplane_update_needed(struct zebra_evpn_es *es)
+/* The role behind a change of anything it stands on */
+static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *caller)
 {
-	return (es->flags & ZEBRA_EVPNES_NON_DF)
-	       || (es->flags & ZEBRA_EVPNES_NHG_ACTIVE)
-	       || listcount(es->es_vtep_list);
-}
-
-/* returns TRUE if dplane entry was updated */
-static bool zebra_evpn_es_br_port_dplane_update(struct zebra_evpn_es *es,
-						const char *caller)
-{
-	uint32_t backup_nhg_id;
-	struct ipaddr sph_filters[ES_VTEP_MAX_CNT];
-	struct listnode *node = NULL;
+	struct zevpn_role_facts facts = {
+		.local = CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL),
+		.bypass = CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS),
+		.up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP),
+		.delay = event_is_scheduled(es->df_delay_timer),
+		.originator = zmh_info->es_originator_ip,
+		.df_pref = es->df_pref,
+	};
+	const struct zevpn_role_answer was = es->role;
+	struct zevpn_role_peer *peers;
 	struct zebra_evpn_es_vtep *es_vtep;
-	uint32_t sph_filter_cnt = 0;
+	struct listnode *node;
 
-	if (!(es->flags & ZEBRA_EVPNES_LOCAL))
-		return zebra_evpn_es_br_port_dplane_clear(es);
-
-	/* If the ES is not a bridge port there is nothing
-	 * in the dataplane
-	 */
-	if (!(es->flags & ZEBRA_EVPNES_BR_PORT))
-		return false;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("es %s br-port dplane update by %s", es->esi_str,
-			   caller);
-	backup_nhg_id = (es->flags & ZEBRA_EVPNES_NHG_ACTIVE) ? es->nhg_id : 0;
-
-	memset(&sph_filters, 0, sizeof(sph_filters));
-	if (es->flags & ZEBRA_EVPNES_BYPASS) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-			zlog_debug(
-				"es %s SPH filter disabled as it is in bypass",
-				es->esi_str);
-	} else {
-		if (listcount(es->es_vtep_list) > ES_VTEP_MAX_CNT) {
-			zlog_warn("es %s vtep count %d exceeds filter cnt %d",
-				  es->esi_str, listcount(es->es_vtep_list),
-				  ES_VTEP_MAX_CNT);
-		} else {
-			for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node,
-						  es_vtep)) {
-				if (es_vtep->flags
-				    & ZEBRA_EVPNES_VTEP_DEL_IN_PROG)
-					continue;
-				sph_filters[sph_filter_cnt] = es_vtep->vtep_ip;
-				++sph_filter_cnt;
-			}
-		}
-	}
-
-	dplane_br_port_update(es->zif->ifp, !!(es->flags & ZEBRA_EVPNES_NON_DF),
-			      sph_filter_cnt, sph_filters, backup_nhg_id);
-
-	return true;
-}
-
-/* returns TRUE if dplane entry was updated */
-static bool zebra_evpn_es_df_change(struct zebra_evpn_es *es, bool new_non_df,
-				    const char *caller, const char *reason)
-{
-	bool old_non_df;
-
-	old_non_df = !!(es->flags & ZEBRA_EVPNES_NON_DF);
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("df-change es %s %s to %s; %s: %s", es->esi_str,
-			   old_non_df ? "non-df" : "df",
-			   new_non_df ? "non-df" : "df", caller, reason);
-
-	if (old_non_df == new_non_df)
-		return false;
-
-	if (new_non_df)
-		es->flags |= ZEBRA_EVPNES_NON_DF;
-	else
-		es->flags &= ~ZEBRA_EVPNES_NON_DF;
-
-	/* update non-DF block filter in the dataplane */
-	return zebra_evpn_es_br_port_dplane_update(es, __func__);
-}
-
-
-/* returns TRUE if dplane entry was updated */
-static bool zebra_evpn_es_run_df_election(struct zebra_evpn_es *es,
-					  const char *caller)
-{
-	struct listnode *node = NULL;
-	struct zebra_evpn_es_vtep *es_vtep;
-	bool new_non_df = false;
-
-	/* If the ES is not ready (i.e. not completely configured) there
-	 * is no need to setup the BUM block filter
-	 */
-	if (!(es->flags & ZEBRA_EVPNES_LOCAL) || (es->flags & ZEBRA_EVPNES_BYPASS) ||
-	    ipaddr_is_zero(&zmh_info->es_originator_ip))
-		return zebra_evpn_es_df_change(es, new_non_df, caller,
-					       "not-ready");
-
-	/* if oper-state is down DF filtering must be on. when the link comes
-	 * up again dataplane should block BUM till FRR has had the chance
-	 * to run DF election again
-	 */
-	if (!(es->flags & ZEBRA_EVPNES_OPER_UP)) {
-		new_non_df = true;
-		return zebra_evpn_es_df_change(es, new_non_df, caller,
-					       "oper-down");
-	}
-
-	/* ES was just created; we need to wait for the peers to rx the
-	 * our Type-4 routes and for the switch to import the peers' Type-4
-	 * routes
-	 */
-	if (event_is_scheduled(es->df_delay_timer)) {
-		new_non_df = true;
-		return zebra_evpn_es_df_change(es, new_non_df, caller,
-					       "df-delay");
-	}
-
+	peers = XCALLOC(MTYPE_TMP, (listcount(es->es_vtep_list) + 1) * sizeof(*peers));
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
-		/* Only VTEPs that have advertised the ESR can participate
-		 * in DF election
-		 */
-		if (!(es_vtep->flags & ZEBRA_EVPNES_VTEP_RXED_ESR))
-			continue;
+		struct zevpn_role_peer *peer = &peers[facts.peer_count++];
 
-		/* If the DF alg is not the same we should fall back to
-		 * service-carving. But as service-carving is not supported
-		 * we will stop forwarding BUM
-		 */
-		if (es_vtep->df_alg != EVPN_MH_DF_ALG_PREF) {
-			new_non_df = true;
-			break;
-		}
-
-		/* Peer VTEP wins DF election if -
-		 * the peer-VTEP has higher preference (or)
-		 * the pref is the same but peer's IP address is lower
-		 */
-		if ((es_vtep->df_pref > es->df_pref) ||
-		    ((es_vtep->df_pref == es->df_pref) &&
-		     (ipaddr_cmp(&es_vtep->vtep_ip, &zmh_info->es_originator_ip) < 0))) {
-			new_non_df = true;
-			break;
-		}
+		peer->vtep_ip = es_vtep->vtep_ip;
+		peer->leaving = CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_DEL_IN_PROG);
+		peer->es_route = CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_RXED_ESR);
+		peer->df_alg = es_vtep->df_alg;
+		peer->df_pref = es_vtep->df_pref;
 	}
+	facts.peers = peers;
+	zevpn_role_decide(&facts, &es->role);
+	XFREE(MTYPE_TMP, peers);
 
-	return zebra_evpn_es_df_change(es, new_non_df, caller, "elected");
+	if (zevpn_role_too_many_peers(&es->role) && !zevpn_role_too_many_peers(&was))
+		zlog_warn("es %s vtep count %u exceeds filter cnt %d", es->esi_str,
+			  es->role.peer_count, ES_VTEP_MAX_CNT);
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES &&
+	    (es->role.role != was.role || es->role.reason != was.reason))
+		zlog_debug("df-change es %s %s to %s; %s: %s", es->esi_str,
+			   was.role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df",
+			   es->role.role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df", caller,
+			   zevpn_role_reason_text(es->role.reason));
+}
+
+static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller)
+{
+	zebra_evpn_es_role_update(es, caller);
+	zebra_evpn_es_port_sync(es, caller);
 }
 
 static void zebra_evpn_es_vtep_add(struct zebra_evpn_es *es, struct ipaddr *vtep_ip, bool esr_rxed,
 				   uint8_t df_alg, uint16_t df_pref)
 {
 	struct zebra_evpn_es_vtep *es_vtep;
-	bool old_esr_rxed;
-	bool dplane_updated = false;
+	bool added;
 
 	es_vtep = zebra_evpn_es_vtep_find(es, vtep_ip);
+	added = !es_vtep;
 
-	if (!es_vtep) {
+	if (added) {
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 			zlog_debug("es %s vtep %pIA add", es->esi_str, vtep_ip);
 		es_vtep = zebra_evpn_es_vtep_new(es, vtep_ip);
-		/* update the L2-NHG associated with the ES */
-		zebra_evpn_l2_nh_es_vtep_ref(es_vtep);
 	}
 
-	old_esr_rxed = !!(es_vtep->flags & ZEBRA_EVPNES_VTEP_RXED_ESR);
-	if ((old_esr_rxed != esr_rxed) || (es_vtep->df_alg != df_alg)
-	    || (es_vtep->df_pref != df_pref)) {
-		/* If any of the DF election params changed we need to re-run
-		 * DF election
-		 */
-		if (esr_rxed)
-			es_vtep->flags |= ZEBRA_EVPNES_VTEP_RXED_ESR;
-		else
-			es_vtep->flags &= ~ZEBRA_EVPNES_VTEP_RXED_ESR;
-		es_vtep->df_alg = df_alg;
-		es_vtep->df_pref = df_pref;
-		dplane_updated = zebra_evpn_es_run_df_election(es, __func__);
-	}
-	/* add the vtep to the SPH list */
-	if (!dplane_updated && (es->flags & ZEBRA_EVPNES_LOCAL))
-		zebra_evpn_es_br_port_dplane_update(es, __func__);
+	if (esr_rxed)
+		es_vtep->flags |= ZEBRA_EVPNES_VTEP_RXED_ESR;
+	else
+		es_vtep->flags &= ~ZEBRA_EVPNES_VTEP_RXED_ESR;
+	es_vtep->df_alg = df_alg;
+	es_vtep->df_pref = df_pref;
+
+	/* the role goes first: the group tells the port when it is the first peer */
+	zebra_evpn_es_role_update(es, __func__);
+	/* update the L2-NHG associated with the ES */
+	if (added)
+		zebra_evpn_l2_nh_es_vtep_ref(es_vtep);
+	zebra_evpn_es_port_sync(es, __func__);
 }
 
 static void zebra_evpn_es_vtep_del(struct zebra_evpn_es *es, struct ipaddr *vtep_ip)
 {
 	struct zebra_evpn_es_vtep *es_vtep;
-	bool dplane_updated = false;
 
 	es_vtep = zebra_evpn_es_vtep_find(es, vtep_ip);
 
@@ -2143,15 +2036,10 @@ static void zebra_evpn_es_vtep_del(struct zebra_evpn_es *es, struct ipaddr *vtep
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 			zlog_debug("es %s vtep %pIA del", es->esi_str, vtep_ip);
 		es_vtep->flags |= ZEBRA_EVPNES_VTEP_DEL_IN_PROG;
-		if (es_vtep->flags & ZEBRA_EVPNES_VTEP_RXED_ESR) {
-			es_vtep->flags &= ~ZEBRA_EVPNES_VTEP_RXED_ESR;
-			dplane_updated =
-				zebra_evpn_es_run_df_election(es, __func__);
-		}
-		/* remove the vtep from the SPH list */
-		if (!dplane_updated && (es->flags & ZEBRA_EVPNES_LOCAL))
-			zebra_evpn_es_br_port_dplane_update(es, __func__);
+		/* the role goes first: the group tells the port when it was the last peer */
+		zebra_evpn_es_role_update(es, __func__);
 		zebra_evpn_es_vtep_free(es_vtep);
+		zebra_evpn_es_port_sync(es, __func__);
 	}
 }
 
@@ -2476,8 +2364,11 @@ void zebra_evpn_es_local_br_port_update(struct zebra_if *zif)
 		es->flags &= ~ZEBRA_EVPNES_BR_PORT;
 
 	new_br_port = !!(es->flags & ZEBRA_EVPNES_BR_PORT);
-	if (old_br_port == new_br_port)
+	if (old_br_port == new_br_port) {
+		/* from one bridge to another its port has nothing set */
+		zebra_evpn_es_port_sync(es, __func__);
 		return;
+	}
 
 	/* Setup ES-EVIs for all VxLAN stretched VLANs associated with
 	 * the zif, when the ES was created this might have been skipped due
@@ -2491,8 +2382,7 @@ void zebra_evpn_es_local_br_port_update(struct zebra_if *zif)
 			   old_br_port, new_br_port);
 
 	/* update the dataplane br_port attrs */
-	if (new_br_port && zebra_evpn_es_br_port_dplane_update_needed(es))
-		zebra_evpn_es_br_port_dplane_update(es, __func__);
+	zebra_evpn_es_port_sync(es, __func__);
 }
 
 /* On config of first local-ES turn off DAD */
@@ -2564,10 +2454,7 @@ static void zebra_evpn_es_df_delay_exp_cb(struct event *t)
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s df-delay expired", es->esi_str);
 
-	if (!zebra_evpn_es_run_df_election(es, __func__)) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-			zlog_debug("%s: es %s df election returned false", __func__, es->esi_str);
-	}
+	zebra_evpn_es_role_eval(es, __func__);
 }
 
 /* currently there is no global config to turn on MH instead we use
@@ -2615,6 +2502,11 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 	if (zif->flags & ZIF_FLAG_LACP_BYPASS)
 		es->flags |= ZEBRA_EVPNES_BYPASS;
 
+	/* Start the DF delay timer on the local ES: what follows can elect */
+	if (!event_is_scheduled(es->df_delay_timer))
+		event_add_timer(zrouter.master, zebra_evpn_es_df_delay_exp_cb, es,
+				ZEBRA_EVPN_MH_DF_DELAY_TIME, &es->df_delay_timer);
+
 	/* setup base-vni if one doesn't already exist; the ES will get sent
 	 * to BGP as a part of that process
 	 */
@@ -2625,21 +2517,8 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es,
 		zebra_evpn_es_re_eval_send_to_client(es,
 			false /* es_evi_re_reval */);
 
-	/* Start the DF delay timer on the local ES */
-	if (!event_is_scheduled(es->df_delay_timer))
-		event_add_timer(zrouter.master, zebra_evpn_es_df_delay_exp_cb,
-				es, ZEBRA_EVPN_MH_DF_DELAY_TIME,
-				&es->df_delay_timer);
-
 	/* See if the local VTEP can function as DF on the ES */
-	if (!zebra_evpn_es_run_df_election(es, __func__)) {
-		/* check if the dplane entry needs to be re-programmed as a
-		 * result of some thing other than DF status change
-		 */
-		if (zebra_evpn_es_br_port_dplane_update_needed(es))
-			zebra_evpn_es_br_port_dplane_update(es, __func__);
-	}
-
+	zebra_evpn_es_role_eval(es, __func__);
 
 	/* Setup ES-EVIs for all VxLAN stretched VLANs associated with
 	 * the zif
@@ -2664,7 +2543,6 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	struct zebra_evpn_es *es = *esp;
 	struct zebra_evpn_es_vtep *zvtep;
 	struct listnode *node;
-	bool dplane_updated = false;
 
 	if (!(es->flags & ZEBRA_EVPNES_LOCAL))
 		return;
@@ -2687,12 +2565,8 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* clear EVPN protodown flags on the access port */
 	zebra_evpn_mh_clear_protodown_es(es);
 
-	/* remove the DF filter */
-	dplane_updated = zebra_evpn_es_run_df_election(es, __func__);
-
-	/* flush the BUM filters and backup NHG */
-	if (!dplane_updated)
-		zebra_evpn_es_br_port_dplane_clear(es);
+	/* remove the DF filter, the BUM filters and the backup NHG */
+	zebra_evpn_es_role_eval(es, __func__);
 
 	/* clear the es from the parent interface */
 	zif->es_info.es = NULL;
@@ -2701,6 +2575,7 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	/* clear all local flags associated with the ES */
 	es->flags &= ~(ZEBRA_EVPNES_OPER_UP | ZEBRA_EVPNES_BR_PORT
 		       | ZEBRA_EVPNES_BYPASS);
+	memset(&es->port_told, 0, sizeof(es->port_told));
 
 	/* remove from the ES list */
 	list_delete_node(zmh_info->local_es_list, &es->local_es_listnode);
@@ -2795,6 +2670,9 @@ static void zebra_evpn_local_es_update(struct zebra_if *zif)
 	esi_t _esi, *esi;
 
 	if (!zebra_evpn_is_if_es_capable(zif))
+		return;
+	/* the configuration came first: zebra_evpn_if_init() follows when it is a bond */
+	if (!old_es && zif->zif_type != ZEBRA_IF_BOND)
 		return;
 
 	if (memcmp(&zif->es_info.esi, zero_esi, sizeof(*zero_esi))) {
@@ -3129,10 +3007,7 @@ void zebra_evpn_es_df_pref_update(struct zebra_if *zif, uint16_t df_pref)
 
 	es->df_pref = zif->es_info.df_pref;
 	/* run df election */
-	if (!zebra_evpn_es_run_df_election(es, __func__)) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-			zlog_debug("%s: es %s df election returned false", __func__, es->esi_str);
-	}
+	zebra_evpn_es_role_eval(es, __func__);
 	/* notify bgp */
 	if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)
 		zebra_evpn_es_send_add_to_client(es);
@@ -3154,7 +3029,6 @@ void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 				 struct interface *ifp, bool bypass)
 {
 	bool old_bypass;
-	bool dplane_updated;
 
 	old_bypass = !!(es->flags & ZEBRA_EVPNES_BYPASS);
 	if (old_bypass == bypass)
@@ -3175,13 +3049,8 @@ void zebra_evpn_es_bypass_update(struct zebra_evpn_es *es,
 
 	zebra_evpn_es_bypass_update_macs(es, ifp, bypass);
 
-	/* re-run DF election */
-	dplane_updated = zebra_evpn_es_run_df_election(es, __func__);
-
-	/* disable SPH filter */
-	if (!dplane_updated && (es->flags & ZEBRA_EVPNES_LOCAL)
-	    && (listcount(es->es_vtep_list) > ES_VTEP_MAX_CNT))
-		zebra_evpn_es_br_port_dplane_update(es, __func__);
+	/* re-run DF election, bypass has no SPH filter */
+	zebra_evpn_es_role_eval(es, __func__);
 }
 
 void zebra_evpn_es_bypass_cfg_update(struct zebra_if *zif, bool bypass)
@@ -3370,10 +3239,7 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 	else
 		es->flags &= ~ZEBRA_EVPNES_OPER_UP;
 
-	if (!zebra_evpn_es_run_df_election(es, __func__)) {
-		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-			zlog_debug("%s: es %s df election returned false", __func__, es->esi_str);
-	}
+	zebra_evpn_es_role_eval(es, __func__);
 	zebra_evpn_local_mac_oper_state_change(es);
 
 	/* inform BGP of the ES oper state change */
@@ -3437,6 +3303,7 @@ static void zebra_evpn_es_json_vtep_fill(struct zebra_evpn_es *es,
 static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 				     json_object *json_array)
 {
+	const struct zevpn_role_answer *role = zebra_evpn_es_role(es, NULL);
 	char type_str[5];
 	char vtep_str[ES_VTEP_LIST_STR_SZ];
 	const char *state_str;
@@ -3449,15 +3316,13 @@ static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 		json = json_object_new_object();
 		json_object_string_add(json, "esi", es->esi_str);
 
-		if (es->flags
-		    & (ZEBRA_EVPNES_LOCAL | ZEBRA_EVPNES_REMOTE
-		       | ZEBRA_EVPNES_NON_DF)) {
+		if (es->flags & (ZEBRA_EVPNES_LOCAL | ZEBRA_EVPNES_REMOTE)) {
 			json_flags = json_object_new_array();
 			if (es->flags & ZEBRA_EVPNES_LOCAL)
 				json_array_string_add(json_flags, "local");
 			if (es->flags & ZEBRA_EVPNES_REMOTE)
 				json_array_string_add(json_flags, "remote");
-			if (es->flags & ZEBRA_EVPNES_NON_DF)
+			if (role->role == ZEVPN_ROLE_NOT_DF)
 				json_array_string_add(json_flags, "nonDF");
 			if (es->flags & ZEBRA_EVPNES_BYPASS)
 				json_array_string_add(json_flags, "bypass");
@@ -3485,7 +3350,7 @@ static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 			strlcat(type_str, "L", sizeof(type_str));
 		if (es->flags & ZEBRA_EVPNES_REMOTE)
 			strlcat(type_str, "R", sizeof(type_str));
-		if (es->flags & ZEBRA_EVPNES_NON_DF)
+		if (role->role == ZEVPN_ROLE_NOT_DF)
 			strlcat(type_str, "N", sizeof(type_str));
 		if (es->flags & ZEBRA_EVPNES_BYPASS)
 			strlcat(type_str, "B", sizeof(type_str));
@@ -3503,9 +3368,52 @@ static void zebra_evpn_es_show_entry(struct vty *vty, struct zebra_evpn_es *es,
 	}
 }
 
+/* Nothing puts the filters of a segment's broadcast into the kernel, whatever is wanted. */
+static void zebra_evpn_es_filter_reason(const struct zevpn_role_answer *role, char *buf,
+					size_t size)
+{
+	strlcpy(buf, "no backend", size);
+	if (zevpn_role_too_many_peers(role))
+		snprintfrr(buf + strlen(buf), size - strlen(buf), ", %u peers, limit %d",
+			   role->peer_count, ES_VTEP_MAX_CNT);
+}
+
+static void zebra_evpn_es_filter_json(const struct zevpn_role_answer *role, json_object *json)
+{
+	json_object *json_filter = json_object_new_object();
+	json_object *json_vteps = json_object_new_array();
+	char reason[64];
+	unsigned int i;
+
+	zebra_evpn_es_filter_reason(role, reason, sizeof(reason));
+	json_object_string_add(json_filter, "state", "not enforced");
+	json_object_string_add(json_filter, "reason", reason);
+	json_object_string_add(json_filter, "dfReason", zevpn_role_reason_text(role->reason));
+	for (i = 0; i < role->peer_count && !zevpn_role_too_many_peers(role); i++)
+		json_object_array_add(json_vteps, json_object_new_stringf("%pIA", &role->peers[i]));
+	json_object_object_add(json_filter, "splitHorizonVteps", json_vteps);
+	json_object_object_add(json, "bumFilter", json_filter);
+	json_object_string_add(json, "redirect", "not enforced");
+}
+
+static void zebra_evpn_es_filter_show(const struct zevpn_role_answer *role, struct vty *vty)
+{
+	char reason[64];
+	unsigned int i;
+
+	zebra_evpn_es_filter_reason(role, reason, sizeof(reason));
+	vty_out(vty, " DF reason: %s\n", zevpn_role_reason_text(role->reason));
+	vty_out(vty, " BUM filter: not enforced, %s\n", reason);
+	vty_out(vty, " Split horizon VTEPs:");
+	for (i = 0; i < role->peer_count && !zevpn_role_too_many_peers(role); i++)
+		vty_out(vty, " %pIA", &role->peers[i]);
+	vty_out(vty, "\n Redirect: not enforced\n");
+}
+
 static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		struct zebra_evpn_es *es, json_object *json)
 {
+	const struct zevpn_role_answer *role = zebra_evpn_es_role(es, NULL);
 	char type_str[80];
 	char alg_buf[EVPN_DF_ALG_STR_LEN];
 	struct zebra_evpn_es_vtep *es_vtep;
@@ -3528,10 +3436,9 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 				json_array_string_add(json_flags, "local");
 			if (es->flags & ZEBRA_EVPNES_REMOTE)
 				json_array_string_add(json_flags, "remote");
-			if (es->flags & ZEBRA_EVPNES_LOCAL &&
-			    !(es->flags & ZEBRA_EVPNES_NON_DF))
+			if (es->flags & ZEBRA_EVPNES_LOCAL && role->role == ZEVPN_ROLE_DF)
 				json_array_string_add(json_flags, "df");
-			if (es->flags & ZEBRA_EVPNES_NON_DF)
+			if (role->role == ZEVPN_ROLE_NOT_DF)
 				json_array_string_add(json_flags, "nonDF");
 			if (es->flags & ZEBRA_EVPNES_BYPASS)
 				json_array_string_add(json_flags, "bypass");
@@ -3552,6 +3459,8 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 				    listcount(es->es_evi_list));
 		json_object_int_add(json, "macCount", listcount(es->mac_list));
 		json_object_int_add(json, "dfPreference", es->df_pref);
+		if (es->flags & ZEBRA_EVPNES_LOCAL)
+			zebra_evpn_es_filter_json(role, json);
 		if (event_is_scheduled(es->df_delay_timer))
 			json_object_string_add(
 				json, "dfDelayTimer",
@@ -3594,10 +3503,11 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 			vty_out(vty, " LACP bypass: on\n");
 		vty_out(vty, " VNI Count: %d\n", listcount(es->es_evi_list));
 		vty_out(vty, " MAC Count: %d\n", listcount(es->mac_list));
-		if (es->flags & ZEBRA_EVPNES_LOCAL)
+		if (es->flags & ZEBRA_EVPNES_LOCAL) {
 			vty_out(vty, " DF status: %s \n",
-				(es->flags & ZEBRA_EVPNES_NON_DF) ? "non-df"
-								  : "df");
+				role->role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df");
+			zebra_evpn_es_filter_show(role, vty);
+		}
 		if (event_is_scheduled(es->df_delay_timer))
 			vty_out(vty, " DF delay: %s\n",
 				event_timer_to_hhmmss(thread_buf,
@@ -3843,11 +3753,7 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 
 	/* if originator ip changes we need to update bgp */
 	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
-		if (!zebra_evpn_es_run_df_election(es, __func__)) {
-			if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-				zlog_debug("%s: es %s df election returned false", __func__,
-					   es->esi_str);
-		}
+		zebra_evpn_es_role_eval(es, __func__);
 
 		if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)
 			zebra_evpn_es_send_add_to_client(es);
@@ -3855,32 +3761,6 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 			zebra_evpn_es_re_eval_send_to_client(es,
 					true /* es_evi_re_reval */);
 	}
-}
-
-static void zebra_evpn_es_announced_cb(struct zebra_evpn *zevpn, void *arg)
-{
-	struct interface *ifp = zevpn->binding->vxlan_if;
-	bool *announced = arg;
-
-	/* one whose device is down goes with it */
-	if (zebra_evpn_send_to_client_ok(zevpn) && ifp && if_is_operative(ifp))
-		*announced = true;
-}
-
-/*
- * The segments have no originator any more, zevpn was the base: whether the
- * DF election runs for it.
- */
-static bool zebra_evpn_es_no_base_elects(const struct zebra_evpn *zevpn)
-{
-	struct interface *ifp = zevpn->binding->vxlan_if;
-	struct zevpn_ep_empty_facts facts = {
-		.operative = ifp && if_is_operative(ifp),
-		.source_fact = zevpn_ep_now(zevpn->binding).source_fact,
-	};
-
-	zevpn_l2_walk(zebra_evpn_es_announced_cb, &facts.announced);
-	return zevpn_ep_base_elects(&facts);
 }
 
 /* called when a vni is removed or becomes oper down or is removed from a
@@ -3910,9 +3790,8 @@ void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 			zebra_evpn_es_re_eval_send_to_client(es,
 					true /* es_evi_re_reval */);
 		}
-		if (zebra_evpn_es_no_base_elects(zevpn))
-			for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
-				zebra_evpn_es_run_df_election(es, __func__);
+		for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
+			zebra_evpn_es_role_eval(es, __func__);
 	}
 }
 

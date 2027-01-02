@@ -19,6 +19,7 @@
 #include "zebra/zserv.h"
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_nhg.h"
+#include "zebra/zebra_tc_ident.h"
 #include "zebra/ge_netlink.h"
 
 #ifdef __cplusplus
@@ -233,6 +234,9 @@ enum dplane_op_e {
 
 	/* the VLANs of up to DPLANE_PORT_VLAN_PORTS bridge ports, each read twice */
 	DPLANE_OP_PORT_VLAN_READ,
+
+	/* one request about zebra's own tc filters at the hooks of a device */
+	DPLANE_OP_TC_OWN,
 };
 
 /* Operational status of Bridge Ports */
@@ -672,6 +676,8 @@ enum tc_flower_action dplane_ctx_tc_filter_get_action(const struct zebra_dplane_
 int dplane_ctx_tc_qdisc_notify_get_kind(const struct zebra_dplane_ctx *ctx);
 ifindex_t dplane_ctx_tc_qdisc_notify_get_ifindex(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_tc_qdisc_notify_get_major_handle(const struct zebra_dplane_ctx *ctx);
+/* a hook of it has the filters of a shared block */
+bool dplane_ctx_tc_qdisc_notify_has_block(const struct zebra_dplane_ctx *ctx);
 enum dplane_tc_qdisc_notify_e
 dplane_ctx_tc_qdisc_notify_get_type(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_tc_filter_notify_is_deleted(const struct zebra_dplane_ctx *ctx);
@@ -1154,7 +1160,7 @@ dplane_tc_filter_update(struct zebra_tc_filter *filter);
  */
 enum zebra_dplane_result dplane_tc_qdisc_notify_enqueue(enum dplane_tc_qdisc_notify_e notify_type,
 							bool startup, int kind, ifindex_t ifindex,
-							uint32_t major_handle);
+							uint32_t major_handle, bool has_block);
 
 /*
  * Enqueue a kernel TC filter notification, decoded by the dplane, to the
@@ -1227,6 +1233,51 @@ dplane_tagged_mac_ctx(enum dplane_op_e op, uint32_t update_flags, const struct i
 		      vni_t vni, const struct ipaddr *vtep_ip, bool sticky, uint32_t nhg_id,
 		      uint8_t tag_class, uint32_t tag_id);
 void dplane_tagged_enqueue(struct zebra_dplane_ctx **pctx);
+
+/* What is asked about the hooks of a device. */
+enum dplane_tc_own_ask {
+	/* all filters there (struct zebra_tc_look) */
+	DPLANE_TC_OWN_LOOK,
+	/* a filter in, where its key is free */
+	DPLANE_TC_OWN_PUT,
+	/* the filter at a key out, if it is of the kind */
+	DPLANE_TC_OWN_DELETE,
+	/* a clsact, where there is neither one nor a plain ingress qdisc */
+	DPLANE_TC_OWN_CLSACT,
+};
+
+/*
+ * The request and its answer. error: 0 or an errno. It is ENODATA from the
+ * start and stays so when the kernel was not asked, because a provider before
+ * it kept the context, or when the kernel said nothing: the status of such a
+ * context can be success.
+ *
+ * What a write answers does not tell what is in the kernel: only a look does,
+ * and one that is asked for behind the answer of a write shows that write.
+ */
+struct dplane_tc_own {
+	enum dplane_tc_own_ask ask;
+	ifindex_t ifindex;
+	/* put, delete */
+	struct zebra_tc_own filter;
+
+	int error;
+	/* a look: whole if error is 0 */
+	struct zebra_tc_look look;
+};
+
+/*
+ * A tagged request about zebra's own tc filters, built for
+ * dplane_tagged_enqueue(): NULL for class 0. filter is NULL but for a put and
+ * a delete. The answer is the context itself, DPLANE_OP_TC_OWN, which goes from
+ * the kernel provider straight to zebra. The requests reach the kernel in their
+ * order, but a look does not wait for the other tc operations before it.
+ */
+struct zebra_dplane_ctx *dplane_tagged_tc_ctx(enum dplane_tc_own_ask ask, ifindex_t ifindex,
+					      const struct zebra_tc_own *filter, uint8_t tag_class,
+					      uint32_t tag_id);
+/* Request and answer of the context, which go with it. */
+struct dplane_tc_own *dplane_ctx_get_tc_own(struct zebra_dplane_ctx *ctx);
 
 /* Helper api to init an empty or new context for a MAC update */
 void dplane_mac_init(struct zebra_dplane_ctx *ctx, const struct interface *ifp,

@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * The tc filters zebra keeps at the hooks of a clsact: their keys, what
+ * they hold, and what a filter seen in the kernel is to zebra. No I/O.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#ifndef _ZEBRA_TC_IDENT_H
+#define _ZEBRA_TC_IDENT_H
+
+#include <zebra.h>
+
+#include "lib/ipaddr.h"
+#include "lib/prefix.h"
+#include "lib/tc.h"
+#include "lib/vlan.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * zebra keeps the preferences 16 to 31 of the ingress of a clsact, and two
+ * ranges of handles. An operator's filters stand elsewhere.
+ *
+ * 16: the drop filters that keep a gateway MAC of an SVI to this node
+ * (zebra_services.c).
+ * 17 to 31: the filters of a multihoming segment's port, its bridge and the
+ * VXLAN devices there. Those at the egress stand in the same range.
+ */
+#define ZEBRA_TC_SVC_PREF	16
+#define ZEBRA_TC_SVC_HANDLE_MIN 0x5e000000u
+#define ZEBRA_TC_SVC_HANDLE_MAX 0x5fffffffu
+#define ZEBRA_TC_MH_PREF_MIN	17
+#define ZEBRA_TC_MH_PREF_MAX	31
+#define ZEBRA_TC_MH_HANDLE_MIN	0x60000000u
+#define ZEBRA_TC_MH_HANDLE_MAX	0x60ffffffu
+
+/*
+ * The byte of a packet's mark that tells where the frame came from: this
+ * bit for the overlay, and with it the index of the VTEP that sent it.
+ */
+#define ZEBRA_TC_MARK_FIELD   0xff000000u
+#define ZEBRA_TC_MARK_OVERLAY 0x80000000u
+#define ZEBRA_TC_MARK_SHIFT   24
+/* the VTEPs a mark can name: 1 to this */
+#define ZEBRA_TC_INDEX_MAX 127
+
+/* The chain of the port's drops, which only the jump leads to. */
+#define ZEBRA_TC_CHAIN_DROP 17
+
+/* The place of a filter: what a request names it by, beside its kind. */
+struct zebra_tc_key {
+	enum tc_filter_parent parent;
+	uint32_t chain;
+	uint16_t pref;
+	uint16_t protocol; /* an EtherType, TC_PROTOCOL_ALL for every one */
+	uint32_t handle;
+};
+
+enum zebra_tc_kind {
+	/* seen only: any kind zebra does not write */
+	ZEBRA_TC_KIND_OTHER,
+	ZEBRA_TC_KIND_FLOWER,
+	ZEBRA_TC_KIND_FW,
+};
+
+/* The frames a filter takes, of those of its protocol. */
+enum zebra_tc_match {
+	/* seen only: what zebra does not write or cannot read */
+	ZEBRA_TC_MATCH_OTHER,
+	/* flower without a key: every frame */
+	ZEBRA_TC_MATCH_ALL,
+	/* flower: the group bit of the destination MAC is set */
+	ZEBRA_TC_MATCH_GROUP,
+	/* flower: decapsulated from a tunnel whose source is tunnel_src */
+	ZEBRA_TC_MATCH_TUNNEL_SRC,
+	/*
+	 * flower: a VLAN ID, and the EtherType the tag has to have. Without
+	 * the type (0) the kernel takes the filter and matches any VLAN.
+	 */
+	ZEBRA_TC_MATCH_VLAN,
+	/* flower: the whole destination MAC */
+	ZEBRA_TC_MATCH_MAC,
+	/* fw: the mark under fw_mask is the filter's handle */
+	ZEBRA_TC_MATCH_MARK,
+};
+
+/* What a filter does with a frame it takes. */
+enum zebra_tc_act {
+	/* seen only */
+	ZEBRA_TC_ACT_OTHER,
+	ZEBRA_TC_ACT_DROP,
+	/* go to chain */
+	ZEBRA_TC_ACT_JUMP,
+	/* write mark under mark_mask, then on to the next filter */
+	ZEBRA_TC_ACT_MARK,
+};
+
+/* What a filter holds. A field its match and act do not name is 0. */
+struct zebra_tc_content {
+	enum zebra_tc_match match;
+	struct ipaddr tunnel_src;
+	vlanid_t vid;
+	uint16_t vlan_ethtype;
+	struct ethaddr mac;
+	uint32_t fw_mask;
+
+	enum zebra_tc_act act;
+	uint32_t chain;
+	uint32_t mark;
+	uint32_t mark_mask;
+};
+
+/* A filter zebra writes. */
+struct zebra_tc_own {
+	struct zebra_tc_key key;
+	enum zebra_tc_kind kind;
+	struct zebra_tc_content content;
+};
+
+/* The filters zebra keeps, by what they are for. */
+enum zebra_tc_row {
+	/* none: a filter of somebody else */
+	ZEBRA_TC_ROW_NONE,
+	/* a gateway MAC of an SVI (zebra_services.c) */
+	ZEBRA_TC_ROW_SVC_DROP,
+	/* VXLAN device: a frame from the overlay */
+	ZEBRA_TC_ROW_MARKER,
+	/* VXLAN device: a frame from the VTEP of an index */
+	ZEBRA_TC_ROW_PEER_MARKER,
+	/* port: broadcast and multicast to the drops */
+	ZEBRA_TC_ROW_JUMP,
+	/* port: the drop of what the VTEP of an index sent */
+	ZEBRA_TC_ROW_BIAS_DROP,
+	/* port: the drop of all that came from the overlay */
+	ZEBRA_TC_ROW_NON_DF_DROP,
+	/* bridge device, both hooks: no mark into the routing */
+	ZEBRA_TC_ROW_CLEAR,
+};
+
+struct zebra_tc_row_id {
+	enum zebra_tc_row row;
+	/* PEER_MARKER, BIAS_DROP: 1 to ZEBRA_TC_INDEX_MAX, else 0 */
+	uint8_t index;
+};
+
+const char *zebra_tc_row2str(enum zebra_tc_row row);
+
+/*
+ * The filter of a segment's row: hook is that of the bridge device for the
+ * clear, and the row's one hook for every other. index as in struct
+ * zebra_tc_row_id, vtep the address of a peer marker. false: no such row.
+ */
+bool zebra_tc_own_make(struct zebra_tc_own *own, enum zebra_tc_row row, enum tc_filter_parent hook,
+		       uint8_t index, const struct ipaddr *vtep);
+
+/*
+ * The row whose key and kind these are, whoever put the filter there. one_hook:
+ * the device has a plain ingress qdisc, where a filter put for either hook
+ * stands at the one there is: the hook then is no part of the key, and *hook
+ * is set to that of the row, which a delete names.
+ */
+struct zebra_tc_row_id zebra_tc_row_of(const struct zebra_tc_key *key, enum zebra_tc_kind kind,
+				       bool one_hook, enum tc_filter_parent *hook);
+
+/* What a filter can do to the mark's byte ZEBRA_TC_MARK_FIELD. */
+enum zebra_tc_marks {
+	ZEBRA_TC_MARKS_NOT,
+	/* it writes the whole byte: content.mark says what */
+	ZEBRA_TC_MARKS_BYTE,
+	/* it writes a part of the byte, or nobody can tell what it does */
+	ZEBRA_TC_MARKS_UNREADABLE,
+};
+
+/* A filter seen in the kernel. */
+struct zebra_tc_seen {
+	/* the parent is that of the row, also on a plain ingress qdisc */
+	struct zebra_tc_key key;
+	enum zebra_tc_kind kind;
+	struct zebra_tc_row_id id;
+	struct zebra_tc_content content;
+	enum zebra_tc_marks marks;
+	/*
+	 * It has an attribute this zebra does not know: the rest is as told
+	 * here, and what the attribute means nobody can say.
+	 */
+	bool unknown;
+};
+
+/* What a mark action that writes mark under mask does to the byte. */
+enum zebra_tc_marks zebra_tc_marks_of(uint32_t mask);
+
+enum zebra_tc_fit {
+	ZEBRA_TC_FIT_OTHER,
+	/* right in all zebra knows, with an attribute it does not know */
+	ZEBRA_TC_FIT_AS_KNOWN,
+	ZEBRA_TC_FIT_RIGHT,
+};
+
+/* Whether what was seen is the filter own, key, kind and content. */
+enum zebra_tc_fit zebra_tc_fits(const struct zebra_tc_own *own, const struct zebra_tc_seen *seen);
+
+/*
+ * Whether what was seen is a drop filter of zebra_services.c with the
+ * content it writes: the drop of the frames to one unicast MAC.
+ */
+enum zebra_tc_fit zebra_tc_svc_fits(const struct zebra_tc_seen *seen);
+
+/*
+ * Whether a client's request for a filter reaches what zebra keeps for a
+ * segment. An add does at a preference or with a handle of the ranges. A
+ * delete does if it can name a filter there: 0 names every preference,
+ * handle or protocol, and those filters are for every protocol. A client
+ * can so take out a filter of its own that has another protocol.
+ */
+bool zebra_tc_mh_reserved(const struct tc_filter *f, bool delete);
+
+/* What stands at the ingress place of a device. */
+enum zebra_tc_place {
+	ZEBRA_TC_PLACE_UNKNOWN,
+	/* no qdisc: no filter either */
+	ZEBRA_TC_PLACE_NONE,
+	/* an ingress and an egress hook */
+	ZEBRA_TC_PLACE_CLSACT,
+	/* one hook, for arriving frames: it takes a filter for the egress too */
+	ZEBRA_TC_PLACE_INGRESS,
+	ZEBRA_TC_PLACE_NO_DEVICE,
+};
+
+/* The most filters of others that a look tells one by one. */
+#define ZEBRA_TC_LOOK_OTHERS 16
+
+/* A look at the hooks of one device. */
+struct zebra_tc_look {
+	ifindex_t ifindex;
+	/*
+	 * 0: the look is whole. Else an errno, and the rest is not to be used.
+	 * EBADMSG for an answer that could not be read, ENODATA for none.
+	 */
+	int error;
+	enum zebra_tc_place place;
+	/* the hook has the filters of a block, which are not looked at */
+	bool shared_ingress;
+	bool shared_egress;
+	/* every filter with the key and the kind of a row, a darr */
+	struct zebra_tc_seen *own;
+	/*
+	 * The first ZEBRA_TC_LOOK_OTHERS filters of others, the number of all,
+	 * and of those not told here the number that can write the mark's byte.
+	 * A preference that was made without a filter is one, with handle 0.
+	 */
+	struct zebra_tc_seen others[ZEBRA_TC_LOOK_OTHERS];
+	unsigned int others_count;
+	unsigned int others_marking;
+};
+
+/* Take a filter that was read into the look: its row, or somebody else's. */
+void zebra_tc_look_add(struct zebra_tc_look *look, struct zebra_tc_seen *seen);
+
+/* What the look holds of its own memory. */
+void zebra_tc_look_fini(struct zebra_tc_look *look);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _ZEBRA_TC_IDENT_H */

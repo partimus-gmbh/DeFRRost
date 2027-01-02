@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * What the dataplane is told of a segment's bridge port, through zebra's own
+ * segments: the block of a node that is not the designated forwarder, the
+ * peers of the split horizon and the backup group. A change is told once and
+ * whole, and what did not change is not told.
+ *
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+#include <zebra.h>
+
+#include <net/if.h>
+#include <linux/if.h>
+#include <linux/rtnetlink.h>
+
+#include "lib/command.h"
+#include "lib/debug.h"
+#include "lib/frrevent.h"
+#include "lib/if.h"
+#include "lib/lib_vty.h"
+#include "lib/northbound.h"
+#include "lib/printfrr.h"
+#include "lib/privs.h"
+#include "lib/vrf.h"
+#include "lib/vty.h"
+#include "lib/yang.h"
+
+#include "zebra/interface.h"
+#include "zebra/rib.h"
+#include "zebra/table_manager.h"
+#include "zebra/zebra_backend.h"
+#include "zebra/zebra_dplane.h"
+#include "zebra/zebra_evpn.h"
+#include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_neigh.h"
+#include "zebra/zebra_ns.h"
+#include "zebra/zebra_router.h"
+#include "zebra/zebra_vrf.h"
+#include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_private.h"
+#include "zebra/zserv.h"
+
+/* what zebra/main.c has for the rest of zebra */
+struct zebra_privs_t zserv_privs;
+uint32_t rt_table_main_id = RT_TABLE_MAIN;
+uint32_t rcvbufsize = 128 * 1024;
+
+void zebra_main_router_started(void)
+{
+}
+
+void zebra_finalize(struct event *event)
+{
+	_exit(1);
+}
+
+static int failed;
+
+/* what the dataplane was told of a port since the last check */
+static char told[1024];
+
+__typeof__(dplane_br_port_update) __wrap_dplane_br_port_update;
+
+enum zebra_dplane_result __wrap_dplane_br_port_update(const struct interface *ifp, bool non_df,
+						      uint32_t sph_filter_cnt,
+						      const struct ipaddr *sph_filters,
+						      uint32_t backup_nhg_id)
+{
+	size_t used = strlen(told);
+
+	snprintfrr(told + used, sizeof(told) - used, "%s%s, %u peers%s", used ? " | " : "",
+		   non_df ? "closed" : "open", sph_filter_cnt, backup_nhg_id ? ", group" : "");
+	return ZEBRA_DPLANE_REQUEST_QUEUED;
+}
+
+static void check(const char *name, const char *want)
+{
+	bool ok = strmatch(told, want);
+
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	if (!ok) {
+		printf("  got:  %s\n  want: %s\n", told, want);
+		failed = 1;
+	}
+	told[0] = '\0';
+}
+
+static int no_results(struct dplane_ctx_list_head *ctxs)
+{
+	return 0;
+}
+
+static struct interface *dev_new(const char *name, enum zebra_iftype type)
+{
+	static ifindex_t next_index = 100;
+	struct interface *ifp = if_get_by_name(name, VRF_DEFAULT, NULL);
+	struct zebra_if *zif = ifp->info;
+
+	if_set_index(ifp, next_index++);
+	zebra_ns_link_ifp(zebra_ns_get(), ifp);
+	zif->zif_type = type;
+	SET_FLAG(ifp->status, ZEBRA_INTERFACE_ACTIVE);
+	ifp->flags = IFF_UP | IFF_RUNNING | IFF_LOWER_UP;
+	return ifp;
+}
+
+static const esi_t esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
+
+/* 192.0.2.last is a peer of the segment with the preference pref, or is none any more for 0 */
+static void peer(uint8_t last, uint16_t pref)
+{
+	struct ipaddr ip = { .ipa_type = IPADDR_V4 };
+
+	ip.ipaddr_v4.s_addr = htonl(0xc0000200 | last);
+	if (pref)
+		zebra_evpn_remote_es_add(&esi, &ip, true, EVPN_MH_DF_ALG_PREF, pref);
+	else
+		zebra_evpn_remote_es_del(&esi, &ip);
+}
+
+static struct zebra_if *port;
+
+static void bridge_set(const struct interface *bridge)
+{
+	port->brslave_info.bridge_ifindex = bridge ? bridge->ifindex : IFINDEX_INTERNAL;
+	port->brslave_info.br_if = (struct interface *)bridge;
+	zebra_evpn_es_local_br_port_update(port);
+}
+
+/* the EVPN instance the segments have their address from */
+static struct zevpn_binding base_binding;
+static struct zebra_evpn base = { .binding = &base_binding };
+
+static void originator_set(void)
+{
+	base_binding.kind = ZEVPN_INST_L2;
+	base_binding.inst.l2 = &base;
+	zmh_info->es_base_evpn = &base;
+	SET_IPADDR_V4(&zmh_info->es_originator_ip);
+	zmh_info->es_originator_ip.ipaddr_v4.s_addr = htonl(0xc0000205);
+}
+
+#define WEAK   100
+#define STRONG 60000
+
+/* The segment is configured: its first election waits, then it runs */
+static void segment_new(void)
+{
+	esi_t mine = esi;
+
+	zebra_evpn_es_type0_esi_update(port, &mine);
+	assert(port->es_info.es);
+}
+
+static void delay_over(void)
+{
+	struct zebra_evpn_es *es = port->es_info.es;
+
+	event_cancel(&es->df_delay_timer);
+	/* what asks for an election without another effect */
+	zebra_evpn_es_df_pref_update(port, EVPN_MH_DF_PREF_DEFAULT + 1);
+	zebra_evpn_es_df_pref_update(port, EVPN_MH_DF_PREF_DEFAULT);
+}
+
+static void rows(void)
+{
+	struct interface *bridge = dev_new("br", ZEBRA_IF_BRIDGE);
+	struct interface *other = dev_new("br2", ZEBRA_IF_BRIDGE);
+	esi_t none = {};
+	unsigned int i;
+
+	port = dev_new("bond1", ZEBRA_IF_BOND)->info;
+	zebra_evpn_if_init(port);
+
+	/* the segment before its bridge */
+	originator_set();
+	segment_new();
+	check("a segment in no bridge", "");
+	bridge_set(bridge);
+	check("its port comes into a bridge while the first election waits", "closed, 0 peers");
+	delay_over();
+	check("the wait is over", "open, 0 peers");
+
+	peer(7, WEAK);
+	check("the first peer, with the group behind it", "open, 1 peers, group");
+	peer(7, WEAK);
+	check("the peer again", "");
+	peer(8, STRONG);
+	check("a peer that is preferred", "closed, 2 peers, group");
+	peer(8, STRONG + 1);
+	check("another preference that changes nothing", "");
+	peer(8, 0);
+	check("the preferred peer goes", "open, 1 peers, group");
+	peer(7, 0);
+	check("the last peer goes, and the group", "open, 0 peers");
+
+	peer(7, STRONG);
+	check("a first peer that is preferred", "closed, 1 peers, group");
+	zebra_evpn_es_bypass_update(port->es_info.es, port->ifp, true);
+	check("the bond goes into bypass", "open, 0 peers, group");
+	zebra_evpn_es_bypass_update(port->es_info.es, port->ifp, false);
+	check("and out of it", "closed, 1 peers, group");
+	peer(7, WEAK);
+	check("the peer is preferred no more", "open, 1 peers, group");
+	zebra_evpn_es_bypass_update(port->es_info.es, port->ifp, true);
+	check("bypass of a node that forwards", "open, 0 peers, group");
+	zebra_evpn_es_bypass_update(port->es_info.es, port->ifp, false);
+	check("and its end", "open, 1 peers, group");
+	zebra_evpn_es_if_oper_state_change(port, false);
+	check("the port goes down", "closed, 1 peers, group");
+	zebra_evpn_es_if_oper_state_change(port, true);
+	check("the port comes up", "open, 1 peers, group");
+
+	for (i = 0; i < 9; i++)
+		peer(20 + i, WEAK);
+	told[0] = '\0';
+	peer(29, WEAK);
+	check("the eleventh peer, more than can be filtered", "open, 0 peers, group");
+	peer(30, WEAK);
+	check("the twelfth", "");
+	peer(29, 0);
+	check("the twelfth's place is free", "");
+	peer(30, 0);
+	check("ten peers again", "open, 10 peers, group");
+	for (i = 0; i < 9; i++)
+		peer(20 + i, 0);
+	told[0] = '\0';
+
+	peer(7, STRONG);
+	check("the peer is preferred again", "closed, 1 peers, group");
+	zebra_evpn_es_clear_base_evpn(&base);
+	check("the last address of the node goes", "open, 0 peers, group");
+	peer(8, STRONG);
+	check("a peer while there is none", "");
+	peer(8, 0);
+	check("that peer goes", "");
+	originator_set();
+	zebra_evpn_es_df_pref_update(port, EVPN_MH_DF_PREF_DEFAULT - 1);
+	check("an address again", "closed, 1 peers, group");
+
+	bridge_set(other);
+	check("the port moves to another bridge at once", "closed, 1 peers, group");
+	bridge_set(NULL);
+	check("the port leaves its bridge", "");
+	peer(7, WEAK);
+	check("a change meanwhile", "");
+	bridge_set(bridge);
+	check("the port comes back", "open, 1 peers, group");
+	zebra_evpn_es_type0_esi_update(port, &none);
+	check("the segment is not on this node any more", "open, 0 peers");
+	assert(!port->es_info.es);
+	peer(7, STRONG);
+	check("a peer of a remote segment", "");
+	segment_new();
+	check("a segment whose peers were there first", "closed, 1 peers, group");
+}
+
+/* zebra's modules with its callbacks, as zebra/main.c has them */
+static const struct frr_yang_module_info *const modules[] = { ZEBRA_YANG_MODULES };
+
+int main(int argc, char **argv)
+{
+	struct vrf *vrf;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	zrouter.master = event_master_create("test");
+	zserv_client_list_init(&zrouter.client_list);
+	zserv_stale_client_list_init(&zrouter.stale_client_list);
+	cmd_init(1);
+	cmd_hostname_set("test");
+	vty_init(zrouter.master, false);
+	lib_cmd_init();
+	debug_init();
+	nb_init(zrouter.master, modules, array_size(modules), false);
+	zebra_if_init();
+	zebra_dplane_init(no_results);
+	zebra_rib_init();
+	dplane_set_in_queue_limit(UINT32_MAX, true);
+	zebra_evpn_init();
+	zebra_vxlan_init();
+	zebra_neigh_init();
+	vrf = vrf_get(VRF_DEFAULT, VRF_DEFAULT_NAME);
+	table_manager_enable(zebra_vrf_alloc(vrf));
+	vrf_enable(vrf);
+
+	rows();
+
+	/* the dataplane's provider and the requests it queued stay: no thread runs it */
+	_exit(failed);
+}

@@ -513,6 +513,81 @@ def test_delete_by_key(logdir):
     assert (mask["delete"], mask["left"]) == (0, [])
 
 
+def test_head_of_a_group_in_a_dump(logdir):
+    """One head for each chain and preference, in front of its filters and
+    not repeated however many follow: kind, preference and protocol, handle
+    0 and no options. It goes with the last filter. A fw group made without
+    a filter is a head alone, and keeps another kind out like a filter."""
+    (st,) = run(logdir, "heads", "heads", script="mhtc.py")
+    assert st["peers_refused"] == []
+    assert st["ingress"] == [
+        [0, 17, "flower", 1, 1, True],
+        [0, 18, "flower", 1, 127, True],
+        [0, 19, "flower", 1, 127, True],
+        [0, 22, "flower", 1, 1, True],
+    ]
+    assert st["egress"] == [
+        [0, 20, "flower", 1, 1, True],
+        [17, 20, "fw", 1, 1, True],
+        [17, 21, "fw", 1, 1, True],
+    ]
+    assert {k: v for k, v in st["head"].items() if k != "ifindex"} == {
+        "hook": "ingress",
+        "chain": 0,
+        "pref": 17,
+        "protocol": 3,
+        "kind": "flower",
+        "handle": "0x0",
+        "head": True,
+    }
+    assert st["egress_after"] == []
+    assert st["ingress_after"] == [
+        [0, 18, "flower", 1, 126, True],
+        [0, 19, "flower", 1, 127, True],
+    ]
+    (empty,) = st["empty"]
+    got = [empty[k] for k in ("chain", "pref", "kind", "handle", "head")]
+    assert got == [0, 20, "fw", "0x0", True]
+    assert (st["put_jump"], st["delete_jump"]) == ("EINVAL", "EINVAL")
+    assert st["empty_after"] == st["empty"]
+
+
+def test_delete_after_another_kind_came(logdir):
+    """Another kind of filter took the place of a row, with its handle. A
+    delete that names the row's kind is refused and so is a put, the filter
+    stays. A delete without the kind takes it."""
+    steps = run(logdir, "replaced", "replaced", script="mhtc.py")
+    assert [st["row"] for st in steps] == list(ROWS)
+    for st in steps:
+        _, chain, pref, _, handle = ROWS[st["row"]]
+        assert st["put"] == 0, st["why"]
+        assert st["there"] == [[chain, pref, "matchall", handle]]
+        assert (st["delete"], st["put_again"]) == ("EINVAL", "EINVAL"), st["why"]
+        assert st["left"] == st["there"], st["row"]
+        assert (st["free"], st["left_free"]) == (0, []), st["row"]
+
+
+def test_u32_at_the_keys(logdir):
+    """A u32 filter or one of its tables can have the handle of each row.
+    The table that each u32 preference has by itself has that of the non-DF
+    drop. All of them are read with their kind, and a delete and a put that
+    name the row's kind are refused. Without the kind a delete takes them,
+    but for the table made by itself, which nobody can delete."""
+    steps = run(logdir, "u32", "u32", script="mhtc.py")
+    assert [st["row"] for st in steps] == list(ROWS)
+    for st in steps:
+        name, handle = st["row"], ROWS[st["row"]][4]
+        assert ["u32", handle] in st["there"], name
+        assert ["u32", "0x80000000"] in st["there"], name
+        assert {kind for kind, _ in st["there"]} == {"u32"}, name
+        assert (st["delete"], st["put"]) == ("EINVAL", "EINVAL"), st["why"]
+        assert st["left"] == st["there"], name
+        if name == "nondf":
+            assert (st["free"], st["left_free"]) == ("EINVAL", st["there"]), name
+        else:
+            assert (st["free"], st["left_free"]) == (0, []), name
+
+
 def test_dump_of_a_hook(logdir):
     "Every chain and every key, mask and action of the rows is in one dump."
     (st,) = run(logdir, "dump", "dump", script="mhtc.py")

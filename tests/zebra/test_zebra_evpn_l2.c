@@ -1749,7 +1749,8 @@ static void check_segment(const char *name, unsigned int first, const char *want
 
 static const char *segment_df(const struct zebra_if *zif)
 {
-	return CHECK_FLAG(zif->es_info.es->flags, ZEBRA_EVPNES_NON_DF) ? "blocks" : "forwards";
+	return zebra_evpn_es_role(zif->es_info.es, NULL)->role == ZEVPN_ROLE_NOT_DF ? "blocks"
+										    : "forwards";
 }
 
 /* The device of the VNI without an address is the first one of the kernel */
@@ -2818,7 +2819,7 @@ static void ep_segment(void)
 
 static const char *ep_df(void)
 {
-	return CHECK_FLAG(ep_es->flags, ZEBRA_EVPNES_NON_DF) ? "blocks" : "forwards";
+	return zebra_evpn_es_role(ep_es, NULL)->role == ZEVPN_ROLE_NOT_DF ? "blocks" : "forwards";
 }
 
 /* The messages about a VNI, a segment and a segment's VNI ("evi") from first on, in order */
@@ -2936,7 +2937,7 @@ static void ep_segment_rows(void)
 	check("segment: blocked before the last one goes down", ep_df(), "blocks");
 	vxlan_up(vx102, false);
 	check_base("segment: the last one went down", "none");
-	check("segment: it stays blocked then", ep_df(), "blocks");
+	check("segment: it does not stay blocked then", ep_df(), "forwards");
 }
 
 /* The address of the last base goes with its bridge, in one message. */
