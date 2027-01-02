@@ -23,6 +23,11 @@ was, a marker route of r3 announced behind it shows that r1 got that far.
 - The aggregate with UPA first, then the global one: the aggregate's
   D-bit. The aggregate's UPA removed: the global one takes over. Both
   removed: no UPA.
+
+What r2 makes of the prefix follows each announcement of r1, which
+replaces the one before without a withdrawal: the UPA with its D-bit after
+the route installs a discard route, the route after the UPA is no UPA any
+more and forwards to r1.
 """
 
 import os
@@ -211,4 +216,80 @@ def test_aggregate_first(tgen):
 
     global_upa(tgen, False)
     wait_for(r2_sees(tgen, None), "no UPA after both")
+    back_to_start(tgen)
+
+
+def r2_prefix(tgen, upa):
+    """A check: r2 lists the prefix as a UPA and discards it (upa), or does
+    neither and forwards it to r1."""
+
+    def check():
+        r2 = tgen.gears["r2"]
+        listed = [
+            entry.get("network")
+            for entry in vtysh_json(
+                r2, "show bgp ipv4 unicast upa %s json" % PREFIX
+            ).get("routes", [])
+        ]
+        if listed != ([PREFIX] if upa else []):
+            return "r2 lists as UPA %s" % listed
+        entries = vtysh_json(r2, "show ip route %s json" % PREFIX).get(PREFIX, [])
+        hops = [hop for entry in entries for hop in entry.get("nexthops", [])]
+        discards = [bool(hop.get("unreachable")) for hop in hops]
+        via = [hop.get("ip") for hop in hops]
+        if upa and discards != [True]:
+            return "r2 does not discard the prefix: %s" % hops
+        if not upa and (any(discards) or via != ["10.0.5.1"]):
+            return "r2 does not forward the prefix to r1: %s" % hops
+        return None
+
+    return check
+
+
+def r2_sessions(tgen):
+    "How often r2's session with r1 has come up, 0 while it is down."
+    peer = vtysh_json(tgen.gears["r2"], "show bgp neighbors 10.0.5.1 json")
+    peer = peer.get("10.0.5.1", {})
+    if peer.get("bgpState") != "Established":
+        return 0
+    return peer.get("connectionsEstablished", 0)
+
+
+def test_upa_after_the_route(tgen):
+    "The UPA replaces r3's route at r2, then r3's route the UPA."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    wait_for(r2_prefix(tgen, False), "r3's route at r2 before")
+    aggregate(tgen, "10.60.0.0/16", True, drop=True)
+    r3_network(tgen, False)
+    wait_for(r2_sees(tgen, DROP), "the aggregate's UPA")
+    wait_for(r2_prefix(tgen, True), "the UPA in place of the route")
+
+    r3_network(tgen, True)
+    wait_for(r2_has_the_route(tgen), "r3's route at r2 again")
+    wait_for(r2_prefix(tgen, False), "the route in place of the UPA")
+    back_to_start(tgen)
+
+
+def test_route_after_the_first_upa(tgen):
+    "The UPA is the first r2 hears of the prefix, then r3's route replaces it."
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+    aggregate(tgen, "10.60.0.0/16", True, drop=True)
+    r3_network(tgen, False)
+    wait_for(r2_sees(tgen, DROP), "the aggregate's UPA")
+    before = r2_sessions(tgen)
+    tgen.gears["r2"].vtysh_cmd("clear bgp ipv4 unicast 10.0.5.1")
+
+    def cleared():
+        now = r2_sessions(tgen)
+        return None if now > before else "%s sessions with r1, as before" % now
+
+    wait_for(cleared, "a new session of r2 with r1")
+    wait_for(r2_sees(tgen, DROP), "the aggregate's UPA after the clear")
+    wait_for(r2_prefix(tgen, True), "the first UPA")
+
+    r3_network(tgen, True)
+    wait_for(r2_has_the_route(tgen), "r3's route at r2 again")
+    wait_for(r2_prefix(tgen, False), "the route in place of the first UPA")
     back_to_start(tgen)

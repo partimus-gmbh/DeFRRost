@@ -74,6 +74,7 @@ frr_northbound*
 /bgpd/test_bgp_exact_match_tables
 /bgpd/test_bgp_rd_entry_model
 /bgpd/test_bgp_rib_walk_model
+/bgpd/test_bgp_revalidate
 /bgpd/test_bgp_rib_iter
 /bgpd/test_bgp_process_queue
 /isisd/test_fuzz_isis_tlv

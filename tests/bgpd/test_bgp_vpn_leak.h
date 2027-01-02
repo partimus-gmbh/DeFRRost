@@ -28,7 +28,8 @@
  * extended communities, ecommunity_free() keeps what it is given until the
  * watch ends, and bgp_attr_flush() counts an attribute whose extended
  * community it kept, drops that pointer and runs; outside a watch both
- * run as they are.
+ * run as they are. bgp_vpn_export_plan() counts the passes of the export
+ * (each pass plans once) and runs.
  */
 
 #ifndef _FRR_TEST_BGP_VPN_LEAK_H
@@ -37,6 +38,7 @@
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_vpn_export.h"
 
 extern void __wrap_vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
 extern void __wrap_vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp, afi_t afi);
@@ -80,5 +82,12 @@ extern void __wrap_ecommunity_free(struct ecommunity **ecom);
 extern void __real_ecommunity_free(struct ecommunity **ecom);
 extern void __wrap_bgp_attr_flush(struct attr *attr);
 extern void __real_bgp_attr_flush(struct attr *attr);
+
+extern unsigned int __wrap_bgp_vpn_export_plan(const struct bgp_vpn_export_outcome *outcome,
+					       const struct bgp_vpn_export_have *have,
+					       unsigned int n, struct bgp_vpn_export_op *ops);
+extern unsigned int __real_bgp_vpn_export_plan(const struct bgp_vpn_export_outcome *outcome,
+					       const struct bgp_vpn_export_have *have,
+					       unsigned int n, struct bgp_vpn_export_op *ops);
 
 #endif /* _FRR_TEST_BGP_VPN_LEAK_H */

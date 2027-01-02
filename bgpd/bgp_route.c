@@ -2589,13 +2589,13 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 		return false;
 	}
 
-	/* With addpath we may be asked to TX all kinds of paths so make sure
-	 * pi is valid */
-	if (!CHECK_FLAG(pi->flags, BGP_PATH_VALID)
-	    || CHECK_FLAG(pi->flags, BGP_PATH_HISTORY)
-	    || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED)) {
+	/*
+	 * With Add-Path every path of the destination is asked for: one the
+	 * selection must not take (withdrawn, suppressed by dampening, without
+	 * a valid next hop) goes to nobody.
+	 */
+	if (BGP_PATH_HOLDDOWN(pi))
 		return false;
-	}
 
 	/* If this is not the bestpath then check to see if there is an enabled
 	 * addpath
@@ -6886,7 +6886,19 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 						   pfx_buf);
 				}
 
-				if (bgp_damp_update(pi, dest, afi, safi) != BGP_DAMP_SUPPRESSED)
+				ret = bgp_damp_update(pi, dest, afi, safi);
+				/*
+				 * The answers of its next hop went past the path while it was
+				 * history: valid or not, and its metric, are those of now, for
+				 * its exports below and for its reuse. Not for EVPN, as below
+				 * where dampening suppresses a changed path.
+				 */
+				if (safi != SAFI_EVPN)
+					bgp_update_check_valid_flags(bgp, peer, dest, p, afi, safi,
+								     pi, pi->attr,
+								     bgp_nht_param_prefix,
+								     accept_own);
+				if (ret != BGP_DAMP_SUPPRESSED)
 					bgp_process(bgp, dest, pi, afi, safi);
 				/* out of history: a source of its type-5 route again */
 				if (advertise_type5_routes_multipath(bgp, afi, safi) &&
@@ -6899,6 +6911,11 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 					bgp_attr_unintern_clear_reuse(attr, &attr_new);
 					goto filtered;
 				}
+				/* out of history, suppressed or not: what its export decides changed */
+				if (safi == SAFI_UNICAST &&
+				    (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+				     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+					vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
 			} else /* Duplicate - odd */
 			{
 				peer->pcount_dup[afi][safi]++;
@@ -7115,6 +7132,22 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 				goto filtered;
 			}
 
+			/*
+			 * The path carries the new attribute: it is tracked, and valid or
+			 * not, by the next hop of that attribute, and its reuse uses it so.
+			 * Not for EVPN: the import that depends on this check comes after
+			 * this return, and the model has no dampening of EVPN.
+			 */
+			if (safi != SAFI_EVPN)
+				bgp_update_check_valid_flags(bgp, peer, dest, p, afi, safi, pi,
+							     attr_new, bgp_nht_param_prefix,
+							     accept_own);
+
+			/* a suppressed source wants no copy, whatever attribute it carries now */
+			if (safi == SAFI_UNICAST && (bgp->inst_type == BGP_INSTANCE_TYPE_VRF ||
+						     bgp->inst_type == BGP_INSTANCE_TYPE_DEFAULT))
+				vpn_leak_from_vrf_update(bgp_get_default(), bgp, pi);
+
 			bgp_dest_unlock_node(dest);
 			if (p_evpn)
 				evpn_overlay_free(p_evpn);
@@ -7204,44 +7237,7 @@ void bgp_update(struct peer *peer, const struct prefix *p, uint32_t addpath_id,
 	/* Make new BGP info. */
 	new = info_make(type, sub_type, 0, peer, attr_new, dest);
 
-	/* Mark as UPA if route has UPA Extended Community */
-	{
-		struct ecommunity *ecom = bgp_attr_get_ecommunity(attr_new);
-
-		if (ecom) {
-			/* Search for UPA ExtCom and extract D-bit in single pass */
-			for (uint32_t idx = 0; idx < ecom->size; idx++) {
-				uint8_t *ptr = ecom->val + (idx * ecom->unit_size);
-				struct in_addr rid;
-
-				if (ptr[0] != ECOMMUNITY_ENCODE_OPAQUE ||
-				    ptr[1] != ECOMMUNITY_OPAQUE_SUBTYPE_UPA)
-					continue;
-
-				/* A UPA ExtCom must carry a valid (non-zero)
-				 * originator Router-ID; ignore it otherwise.
-				 */
-				memcpy(&rid.s_addr, &ptr[BGP_UPA_EXTCOM_OFF_ROUTER_ID],
-				       sizeof(rid.s_addr));
-				if (rid.s_addr == INADDR_ANY) {
-					if (BGP_DEBUG(upa, UPA))
-						zlog_debug("%s: ignoring UPA ExtCom with zero Router-ID for %pFX from %pBP",
-							   __func__, p, peer);
-					continue;
-				}
-
-				bgp_path_info_flags_init(new, BGP_PATH_UPA);
-				if (CHECK_FLAG(ptr[BGP_UPA_EXTCOM_OFF_FLAGS], BGP_UPA_FLAG_DROP)) {
-					if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_UPA))
-						bgp_path_info_flags_init(new, BGP_PATH_UPA_DROP);
-					else if (BGP_DEBUG(upa, UPA))
-						zlog_debug("%s: not honoring UPA D-bit for %pFX from %pBP (neighbor UPA not enabled)",
-							   __func__, p, peer);
-				}
-				break;
-			}
-		}
-	}
+	bgp_path_info_flags_init(new, bgp_upa_received_flags(peer, afi, safi, p, attr_new));
 
 	/* Update MPLS label */
 	if (bgp_labels.num_labels) {
@@ -9445,12 +9441,42 @@ void bgp_aggregate_free(struct bgp_aggregate *aggregate)
  * ============================================================================
  */
 
-bool bgp_upa_has_extcomm(struct bgp_path_info *pi)
+bool bgp_path_is_upa(const struct bgp_path_info *pi)
 {
-	if (!pi)
-		return false;
+	return pi && CHECK_FLAG(pi->flags, BGP_PATH_UPA);
+}
 
-	return CHECK_FLAG(pi->flags, BGP_PATH_UPA);
+uint32_t bgp_upa_received_flags(const struct peer *peer, afi_t afi, safi_t safi,
+				const struct prefix *p, const struct attr *attr)
+{
+	const struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
+
+	for (uint32_t idx = 0; ecom && idx < ecom->size; idx++) {
+		const uint8_t *ptr = ecom->val + (idx * ecom->unit_size);
+		struct in_addr rid;
+
+		if (ptr[0] != ECOMMUNITY_ENCODE_OPAQUE || ptr[1] != ECOMMUNITY_OPAQUE_SUBTYPE_UPA)
+			continue;
+
+		/* A UPA ExtCom must carry a valid (non-zero) originator Router-ID */
+		memcpy(&rid.s_addr, &ptr[BGP_UPA_EXTCOM_OFF_ROUTER_ID], sizeof(rid.s_addr));
+		if (rid.s_addr == INADDR_ANY) {
+			if (BGP_DEBUG(upa, UPA))
+				zlog_debug("%s: ignoring UPA ExtCom with zero Router-ID for %pFX from %pBP",
+					   __func__, p, peer);
+			continue;
+		}
+
+		if (!CHECK_FLAG(ptr[BGP_UPA_EXTCOM_OFF_FLAGS], BGP_UPA_FLAG_DROP))
+			return BGP_PATH_UPA;
+		if (CHECK_FLAG(peer->af_flags[afi][safi], PEER_FLAG_UPA))
+			return BGP_PATH_UPA | BGP_PATH_UPA_DROP;
+		if (BGP_DEBUG(upa, UPA))
+			zlog_debug("%s: not honoring UPA D-bit for %pFX from %pBP (neighbor UPA not enabled)",
+				   __func__, p, peer);
+		return BGP_PATH_UPA;
+	}
+	return 0;
 }
 
 bool bgp_upa_get_dbit(struct bgp_path_info *pi)
@@ -9466,7 +9492,7 @@ static bool bgp_upa_is_prefix_unreachable(struct bgp_dest *dest)
 	struct bgp_path_info *pi;
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-		if (bgp_upa_has_extcomm(pi))
+		if (bgp_path_is_upa(pi))
 			continue;
 		/*
 		 * NHT clears BGP_PATH_VALID synchronously when import-check
@@ -9633,7 +9659,7 @@ static void bgp_upa_self_path_sync(struct bgp *bgp, struct bgp_dest *dest, afi_t
 
 	for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
 		if (pi->peer == bgp->peer_self && pi->type == ZEBRA_ROUTE_BGP &&
-		    bgp_upa_has_extcomm(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+		    bgp_path_is_upa(pi) && !CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
 			break;
 
 	if (!bgp_upa_owner(bgp, dest_p, afi, safi, &drop)) {
@@ -9964,7 +9990,7 @@ static void bgp_upa_check_prefix_aggregates(struct bgp *bgp, struct bgp_dest *de
 
 		for (pi_check = bgp_dest_get_bgp_path_info(dest); pi_check;
 		     pi_check = pi_check->next) {
-			if (bgp_upa_has_extcomm(pi_check))
+			if (bgp_path_is_upa(pi_check))
 				continue;
 
 			if (pi_check->extra && pi_check->extra->aggr_suppressors &&
@@ -19097,9 +19123,13 @@ static int bgp_clear_damp_route(struct vty *vty, const char *view_name, const ch
 			continue;
 		}
 
-		bgp_process(bgp, bdi->dest, bdi->path, bdi->afi, bdi->safi);
+		struct bgp_dest *bdi_dest = bdi->dest;
+		afi_t bdi_afi = bdi->afi;
+		safi_t bdi_safi = bdi->safi;
 
-		bgp_damp_info_free(pi->extra->damp_info, NULL, 1);
+		/* the free clears the flags the pass reads */
+		bgp_damp_info_free(bdi, NULL, 1);
+		bgp_damp_path_released(bgp, bdi_dest, pi, bdi_afi, bdi_safi);
 		pi = pi_temp;
 	}
 
@@ -19507,7 +19537,7 @@ DEFUN(show_bgp_upa, show_bgp_upa_cmd,
 				continue;
 
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
-				if (!bgp_upa_has_extcomm(pi))
+				if (!bgp_path_is_upa(pi))
 					continue;
 
 				count++;
@@ -19585,7 +19615,7 @@ DEFUN(show_bgp_upa_statistics, show_bgp_upa_statistics_cmd,
 	if (table) {
 		for (dest = bgp_table_top(table); dest; dest = bgp_route_next(dest))
 			for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next)
-				if (bgp_upa_has_extcomm(pi))
+				if (bgp_path_is_upa(pi))
 					total_upa_routes++;
 	}
 

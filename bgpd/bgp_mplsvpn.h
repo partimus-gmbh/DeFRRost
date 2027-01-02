@@ -69,7 +69,8 @@ extern void vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
 extern void vpn_leak_no_retain(struct bgp *to_bgp, struct bgp *vpn_from,
 			       afi_t afi);
 /* see bgp_mplsvpn.c */
-extern void bgp_mplsvpn_path_nh_resolution_changed(struct bgp_path_info *path);
+extern void bgp_mplsvpn_path_nh_answered(struct bgp_path_info *path,
+					 const struct bgp_nexthop_cache *bnc);
 /* the sessions to zebra went: see bgp_mplsvpn.c */
 extern void bgp_mplsvpn_nh_labels_zebra_lost(void);
 extern bool vpn_leak_retain_unwanted(struct bgp *bgp, struct attr *attr, afi_t afi, safi_t safi);
@@ -490,14 +491,21 @@ static inline bool vpn_leak_nexthop_is_interface(const struct bgp_path_info *pi)
 	return attr->nexthop.s_addr == INADDR_ANY;
 }
 
-/* Flag if the route is injectable into VPN. This would be either a
- * non-imported route or a non-VPN imported route.
+/*
+ * Whether the route may be exported into the VPN: not a UPA path, and
+ * either a non-imported route or a non-VPN imported route. A UPA path is
+ * announced to UPA neighbors only (bgp_path_is_upa() at the outbound
+ * filter), which no VPN family has: its copy would go out as a reachable
+ * route.
  */
 static inline bool is_route_injectable_into_vpn(struct bgp_path_info *pi)
 {
 	struct bgp_path_info *parent_pi;
 	struct bgp_table *table;
 	struct bgp_dest *dest;
+
+	if (bgp_path_is_upa(pi))
+		return false;
 
 	if (pi->sub_type != BGP_ROUTE_IMPORTED || !pi->extra ||
 	    !pi->extra->vrfleak || !pi->extra->vrfleak->parent)
@@ -596,6 +604,19 @@ extern void vpn_policy_routemap_event(const char *rmap_name);
 extern vrf_id_t get_first_vrf_for_redirect_with_rt(struct ecommunity *eckey);
 
 extern void vpn_leak_postchange_all(void);
+/*
+ * Every exporting family of bgp, a VRF or the default instance, passed to
+ * the VPN export whole: for an event that changes an input of all its
+ * copies, not of one path.
+ */
+extern void vpn_leak_to_vpn_pass_instance(struct bgp *bgp);
+/*
+ * Every VPN copy carries the router ID of bgp_default, the default
+ * instance, as its originator ID: after a change of it every exporting
+ * family is passed, those of bgp_default that vpn_handle_router_id_update()
+ * passed with is_config already left out.
+ */
+extern void vpn_leak_to_vpn_router_id_follow(struct bgp *bgp_default, bool is_config);
 extern void vpn_handle_router_id_update(struct bgp *bgp, bool withdraw,
 					bool is_config);
 extern void bgp_vpn_leak_unimport(struct bgp *from_bgp);
