@@ -600,6 +600,12 @@ static struct log_ref ferr_bgp_err[] = {
 		.suggestion = "Gather log files from the router and open an issue: this is a defect of bgpd. `show bgp copies` counts the copies whose source was freed while they held it.",
 	},
 	{
+		.code = EC_BGP_COPY_EXPORT_KEY,
+		.title = "A BGP path had two VPN copies of one route distinguisher and transport",
+		.description = "A route of a VRF exported to the VPN RIB has at most one copy per route distinguisher and transport (an MPLS label, an SRv6 SID, no label). bgpd found a second one not removed while it exported the route, kept the first and withdrew the others.",
+		.suggestion = "Gather log files from the router and open an issue: this is a defect of bgpd. `show bgp copies` counts such copies as exportCopiesOfOneKey.",
+	},
+	{
 		.code = END_FERR,
 	}
 };

@@ -22,7 +22,9 @@
  * bgp_zebra_request_label_range() grants the range: the model exports to
  * the VPN only with a label. if_get_vrf_loopback() answers for a VRF id
  * of a case with that VRF's device, up, unless the case took the devices
- * away; for any other id it runs as it is.
+ * away; for any other id it runs as it is. bgp_lp_get() keeps the callback
+ * of the last request for RED's IPv4 export label, then runs as it is: a
+ * case grants that label by calling it.
  */
 
 #ifndef _FRR_TEST_BGP_VPN_LEAK_H
@@ -35,6 +37,10 @@ extern void __wrap_vpn_leak_to_vrf_update_all(struct bgp *to_bgp, struct bgp *fr
 extern void __wrap_vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
 						  afi_t afi);
 extern void __wrap_vpn_leak_from_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp,
+						afi_t afi);
+extern void __real_vpn_leak_from_vrf_withdraw_all(struct bgp *to_bgp, struct bgp *from_bgp,
+						  afi_t afi);
+extern void __real_vpn_leak_from_vrf_update_all(struct bgp *to_bgp, struct bgp *from_bgp,
 						afi_t afi);
 extern void __wrap_vpn_leak_no_retain(struct bgp *to_bgp, struct bgp *vpn_from, afi_t afi);
 extern void __wrap_vpn_leak_zebra_vrf_label_update(struct bgp *bgp, afi_t afi);
@@ -58,6 +64,10 @@ extern void __wrap_vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_
 					  struct prefix_rd *prd, struct peer *peer);
 extern void __real_vpn_leak_to_vrf_update(struct bgp *from_bgp, struct bgp_path_info *path_vpn,
 					  struct prefix_rd *prd, struct peer *peer);
+extern void __wrap_bgp_lp_get(int type, void *labelid,
+			      int (*cbfunc)(mpls_label_t label, void *labelid, bool allocated));
+extern void __real_bgp_lp_get(int type, void *labelid,
+			      int (*cbfunc)(mpls_label_t label, void *labelid, bool allocated));
 extern void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn);
 extern void __real_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn);
 

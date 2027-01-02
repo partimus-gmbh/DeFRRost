@@ -369,7 +369,7 @@ static struct bgp_path_info_extra *bgp_path_info_extra_new(void)
  * leaked path lets go, in either order of deletion of the two instances.
  */
 void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent,
-				   enum bgp_copy_kind kind)
+				   enum bgp_copy_kind kind, uint8_t transport)
 {
 	struct bgp_dest *dest = parent->net;
 	struct bgp_table *table = bgp_dest_table(dest);
@@ -382,6 +382,7 @@ void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_inf
 	if (table->bgp)
 		bgp_lock(table->bgp);
 	bgp_copy_link(link, pi, parent, kind);
+	link->transport = transport;
 }
 
 /*

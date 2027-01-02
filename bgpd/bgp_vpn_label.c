@@ -332,11 +332,13 @@ void bgp_vpn_label_zebra_withdraw(struct bgp *bgp, afi_t afi)
 }
 
 /*
- * The waits of routes, per (policy, prefix). One table for the process,
- * made with the first wait and freed with the last.
+ * The waits of routes, per (policy, source path), with the prefix of the
+ * path. One table for the process, made with the first wait and freed with
+ * the last.
  */
 struct bgp_vpn_label_waiting {
 	const struct vpn_policy *policy;
+	const struct bgp_path_info *path;
 	struct prefix p;
 	enum bgp_vpn_label_wait why;
 };
@@ -347,14 +349,14 @@ static unsigned int bgp_vpn_label_waiting_key(const void *data)
 {
 	const struct bgp_vpn_label_waiting *w = data;
 
-	return jhash_1word((uint32_t)(uintptr_t)w->policy, prefix_hash_key(&w->p));
+	return jhash_2words((uint32_t)(uintptr_t)w->policy, (uint32_t)(uintptr_t)w->path, 0);
 }
 
 static bool bgp_vpn_label_waiting_cmp(const void *a, const void *b)
 {
 	const struct bgp_vpn_label_waiting *wa = a, *wb = b;
 
-	return wa->policy == wb->policy && prefix_same(&wa->p, &wb->p);
+	return wa->policy == wb->policy && wa->path == wb->path;
 }
 
 static void *bgp_vpn_label_waiting_alloc(void *arg)
@@ -373,7 +375,7 @@ static void bgp_vpn_label_waits_free_if_empty(void)
 	hash_clean_and_free(&bgp_vpn_label_waits, NULL);
 }
 
-void bgp_vpn_label_wait_set(struct bgp *bgp, afi_t afi, const struct prefix *p,
+void bgp_vpn_label_wait_set(struct bgp *bgp, afi_t afi, const struct bgp_path_info *path,
 			    enum bgp_vpn_label_wait why)
 {
 	struct bgp_vpn_label_waiting key = {}, *w;
@@ -381,7 +383,7 @@ void bgp_vpn_label_wait_set(struct bgp *bgp, afi_t afi, const struct prefix *p,
 	if (afi != AFI_IP && afi != AFI_IP6)
 		return;
 	key.policy = &bgp->vpn_policy[afi];
-	prefix_copy(&key.p, p);
+	key.path = path;
 	key.why = why;
 
 	if (why == BGP_VPN_LABEL_WAIT_NONE) {
@@ -397,7 +399,19 @@ void bgp_vpn_label_wait_set(struct bgp *bgp, afi_t afi, const struct prefix *p,
 		bgp_vpn_label_waits = hash_create(bgp_vpn_label_waiting_key,
 						  bgp_vpn_label_waiting_cmp, "BGP VPN label waits");
 	w = hash_get(bgp_vpn_label_waits, &key, bgp_vpn_label_waiting_alloc);
+	prefix_copy(&w->p, bgp_dest_get_prefix(path->net));
 	w->why = why;
+}
+
+bool bgp_vpn_label_wait_of(struct bgp *bgp, afi_t afi, const struct bgp_path_info *path)
+{
+	struct bgp_vpn_label_waiting key = {};
+
+	if (!bgp_vpn_label_waits || (afi != AFI_IP && afi != AFI_IP6))
+		return false;
+	key.policy = &bgp->vpn_policy[afi];
+	key.path = path;
+	return !!hash_lookup(bgp_vpn_label_waits, &key);
 }
 
 static void bgp_vpn_label_wait_flush_one(struct hash_bucket *bucket, void *arg)
@@ -424,6 +438,10 @@ struct bgp_vpn_label_show {
 	unsigned int count;
 };
 
+/*
+ * A prefix is listed once: "label" when one of its sources waits for a
+ * label, else "nexthop".
+ */
 static void bgp_vpn_label_show_one(struct hash_bucket *bucket, void *arg)
 {
 	const struct bgp_vpn_label_waiting *w = bucket->data;
@@ -436,6 +454,9 @@ static void bgp_vpn_label_show_one(struct hash_bucket *bucket, void *arg)
 	if (!show->routes)
 		return;
 	snprintfrr(buf, sizeof(buf), "%pFX", &w->p);
+	if (w->why == BGP_VPN_LABEL_WAIT_NEXTHOP &&
+	    json_object_object_get_ex(show->routes, buf, NULL))
+		return;
 	json_object_string_add(show->routes, buf,
 			       w->why == BGP_VPN_LABEL_WAIT_NEXTHOP ? "nexthop" : "label");
 }

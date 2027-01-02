@@ -2936,19 +2936,30 @@ incoming/outgoing directions.
    Display the record of copies: for each path that copies in other tables
    hold (a route of a VRF exported to the VPN RIB, a VPN route imported into
    a VRF, an EVPN route imported into an IP-VRF, into the tables of a VNI or
-   into the table of an Ethernet segment), the copies that hold it, and an
-   audit of that record against the references the copies hold.
+   into the table of an Ethernet segment), the copies in their tables that
+   hold it, and an audit of that record against the references the copies
+   hold. A copy leaves the record when it leaves its table.
 
-   The audit walks the record and the tables of every instance, VNI and
-   Ethernet segment. It reports the errors it finds now, each due zero: a
-   record or a link that does not agree with the reference of its copy, and
-   a copy whose source was freed while it held it (an orphan). It reports
-   the events since bgpd started, each due zero: a copy whose reference was
-   set twice, and a source freed while copies held it, with the number of
-   those copies. It counts the records, the links of each kind, the links
-   whose copy is in no table the audit walks (a copy taken out of its table
-   and still held), the sources flagged removed, and the copies of one
-   source and kind in one destination beyond the first.
+   The audit walks the record and the tables of every instance, of each of
+   its broadcast domains and of every Ethernet segment. It reports the
+   errors it finds now, each due zero: a record or a link that does not
+   agree with the reference of its copy, a record without a link
+   (``recordWithoutLink``), two VPN export copies of one source, not
+   removed, with one route distinguisher and transport
+   (``exportCopiesOfOneKey``), a copy whose kind its table cannot hold
+   (``copyKindNotOfItsTable``: a VPN export
+   outside an RD's table of a VPN RIB, a VRF import outside a unicast RIB,
+   an EVPN import outside a unicast RIB and the tables of EVPN, an ES import
+   outside the tables of EVPN), a path that names the record of another
+   source (``pathNamingRecordOfAnother``), and a copy whose source was freed
+   while it held it (an orphan). It reports the events since bgpd started,
+   each due zero: a copy whose reference was set twice, and a source freed
+   while copies held it, with the number of those copies. It counts the
+   records, the links of each kind, the links whose copy is in no table the
+   audit walks (``linksNotFound``, due zero while every table is walked: a
+   copy in the table of an instance off bgpd's list), the sources flagged
+   removed, and the copies of one source and kind in one destination beyond
+   the first.
 
    With ``detail``, one line per copy found in a table: where the copy is,
    its kind and where its source is, or that its source was freed while it

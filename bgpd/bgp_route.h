@@ -1026,11 +1026,12 @@ extern void bgp_mplsvpn_nh_label_bind_ifp_changed(struct interface *ifp);
 extern struct bgp_path_info *bgp_get_imported_bpi_ultimate(struct bgp_path_info *info);
 extern void bgp_path_info_extra_free(struct bgp_path_info_extra **extra);
 /*
- * pi (its extra->vrfleak made) leaked from parent as a copy of kind;
+ * pi (its extra->vrfleak made) leaked from parent as a copy of kind, a VPN
+ * export copy with its transport (0 for the other kinds).
  * bgp_path_info_extra_free() releases it
  */
 extern void bgp_path_info_leak_parent_set(struct bgp_path_info *pi, struct bgp_path_info *parent,
-					  enum bgp_copy_kind kind);
+					  enum bgp_copy_kind kind, uint8_t transport);
 extern struct bgp_path_info_extra *
 bgp_path_info_extra_get(struct bgp_path_info *path);
 extern struct bgp_path_info_extra *bgp_evpn_path_info_extra_get(struct bgp_path_info *path);

@@ -101,6 +101,8 @@ bgpd/bgp_session_hold.c
 bgpd/bgp_session_hold.h
 bgpd/bgp_vpn_cfg.c
 bgpd/bgp_vpn_cfg.h
+bgpd/bgp_vpn_export.c
+bgpd/bgp_vpn_export.h
 bgpd/bgp_vpn_label.c
 bgpd/bgp_vpn_label.h
 isisd/isis_cfg_hold.c
@@ -229,6 +231,7 @@ tests/bgpd/test_bgp_conditional_adv.c
 tests/bgpd/test_bgp_confed_session.c
 tests/bgpd/test_bgp_copy_core.c
 tests/bgpd/test_bgp_copy_link.c
+tests/bgpd/test_bgp_copy_link.h
 tests/bgpd/test_bgp_evpn_domain.c
 tests/bgpd/test_bgp_evpn_domain_status.c
 tests/bgpd/test_bgp_evpn_local_macip.c
@@ -296,6 +299,7 @@ tests/bgpd/test_bgp_session_hold.c
 tests/bgpd/test_bgp_session_hold.h
 tests/bgpd/test_bgp_static_networks.c
 tests/bgpd/test_bgp_static_networks.h
+tests/bgpd/test_bgp_vpn_export_plan.c
 tests/bgpd/test_bgp_vpn_label.c
 tests/bgpd/test_bgp_vpn_label.h
 tests/bgpd/test_bgp_vpn_leak.c
