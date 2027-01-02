@@ -144,6 +144,7 @@ bgpd_libbgp_a_SOURCES = \
 	bgpd/bgp_evpn_es_word.c \
 	bgpd/bgp_evpn_df.c \
 	bgpd/bgp_evpn_first_routes.c \
+	bgpd/bgp_evpn_farewell.c \
 	bgpd/bgp_evpn_handover.c \
 	bgpd/bgp_commit_hold.c \
 	bgpd/bgp_rd_index.c \
@@ -301,6 +302,7 @@ noinst_HEADERS += \
 	bgpd/bgp_evpn_es_word.h \
 	bgpd/bgp_evpn_df.h \
 	bgpd/bgp_evpn_first_routes.h \
+	bgpd/bgp_evpn_farewell.h \
 	bgpd/bgp_evpn_handover.h \
 	bgpd/bgp_commit_hold.h \
 	bgpd/bgp_rd_index.h \

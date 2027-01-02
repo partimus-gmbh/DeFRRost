@@ -249,7 +249,7 @@ static bool left_is_replaced(const struct hosts_left *left, struct interface *br
 	       zebra_evpn_es_evi_find(left->es, acc_bd->zevpn);
 }
 
-static bool left_is_over(const struct hosts_left *left)
+static struct zevpn_left_now left_now(const struct hosts_left *left)
 {
 	struct interface *ifp = left->es->zif ? left->es->zif->ifp : NULL;
 	struct interface *br_if = ifp ? left->es->zif->brslave_info.br_if : NULL;
@@ -259,7 +259,7 @@ static bool left_is_over(const struct hosts_left *left)
 	now.elsewhere = !br_if || left->es->entry == EVPN_ES_ENTRY_ALL_ACTIVE ||
 			left_is_replaced(left, br_if);
 	now.rows = !now.elsewhere && zfdb_br_owed(ifp, left->vid);
-	return zevpn_left_is_over(&now);
+	return now;
 }
 
 static void left_free(struct hosts_left *left)
@@ -268,10 +268,18 @@ static void left_free(struct hosts_left *left)
 	XFREE(MTYPE_EVPN_ES_LEFT, left);
 }
 
-static void left_tell(struct hosts_left *left)
+static void left_tell(struct hosts_left *left, bool closed)
 {
-	zebra_evpn_es_evi_left(left->es, left->zevpn);
+	zebra_evpn_es_evi_left(left->es, left->zevpn, closed);
 	left_free(left);
+}
+
+static void left_tell_if_over(struct hosts_left *left)
+{
+	const struct zevpn_left_now now = left_now(left);
+
+	if (zevpn_left_is_over(&now))
+		left_tell(left, zevpn_left_is_closed(&now));
 }
 
 /* A look at es is complete. closed: as in hosts_shut_seen() */
@@ -285,8 +293,7 @@ static void lefts_looked(const struct zebra_evpn_es *es, const struct zebra_tc_v
 		if (left->es != es || es->dp_changes.began < left->look_from)
 			continue;
 		left->shut_seen = hosts_shut_seen(left->vid, closed);
-		if (left_is_over(left))
-			left_tell(left);
+		left_tell_if_over(left);
 	}
 }
 
@@ -330,7 +337,7 @@ void zevpn_hosts_left_end(const struct zebra_evpn_es *es, const struct zebra_evp
 		return;
 	frr_each_safe (hosts_lefts, &hosts.lefts, left)
 		if ((!es || left->es == es) && (!zevpn || left->zevpn == zevpn))
-			left_tell(left);
+			left_tell(left, false);
 }
 
 /* ---- the looks ---- */
@@ -497,8 +504,8 @@ void zevpn_hosts_rows_gone(ifindex_t port, vlanid_t vlan)
 		return;
 	/* also where the EVI that is there now is another one */
 	frr_each_safe (hosts_lefts, &hosts.lefts, left)
-		if (left->es == es && left->vid == vlan && left_is_over(left))
-			left_tell(left);
+		if (left->es == es && left->vid == vlan)
+			left_tell_if_over(left);
 }
 
 void zevpn_hosts_read(void)

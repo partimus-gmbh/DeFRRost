@@ -62,7 +62,8 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZES_FWD, "Way to the MACs of a node on an ES");
 DEFINE_MTYPE_STATIC(ZEBRA, MH_VTEP, "EVPN MH peer VTEP");
 
 static void zebra_evpn_es_get_one_base_evpn(void);
-static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_evi, bool add);
+static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_evi, bool add,
+					    bool closed);
 static int zebra_evpn_es_send_add_to_client(struct zebra_evpn_es *es);
 static void zebra_evpn_local_es_del(struct zebra_evpn_es **esp);
 static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller);
@@ -177,7 +178,7 @@ static void zebra_evpn_es_evi_re_eval_send_to_client(
 		es_evi->es->df_moved = true;
 	es_evi->df_vid = vid;
 	if (old_ready || new_ready)
-		zebra_evpn_es_evi_send_to_client(es_evi, new_ready);
+		zebra_evpn_es_evi_send_to_client(es_evi, new_ready, false);
 	/* one that comes has no word yet, one that is not announced needs none */
 	if (zebra_evpn_es_evi_count(es_evi) || es_evi->es->df_moved)
 		zebra_evpn_es_role_eval(es_evi->es, __func__);
@@ -537,7 +538,7 @@ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 	if (!zevpn_hosts_leaves(es_evi) &&
 	    CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP)) {
 		es_evi->df_said.number = zebra_evpn_es_number_draw(es);
-		zebra_evpn_es_evi_send_to_client(es_evi, false /* add */);
+		zebra_evpn_es_evi_send_to_client(es_evi, false /* add */, false);
 	}
 
 	/* delete it from the EVPN's local list */
@@ -556,7 +557,7 @@ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 		}
 }
 
-void zebra_evpn_es_evi_left(struct zebra_evpn_es *es, const struct zebra_evpn *zevpn)
+void zebra_evpn_es_evi_left(struct zebra_evpn_es *es, const struct zebra_evpn *zevpn, bool closed)
 {
 	const struct zebra_evpn_es_evi left = {
 		.es = es,
@@ -564,7 +565,7 @@ void zebra_evpn_es_evi_left(struct zebra_evpn_es *es, const struct zebra_evpn *z
 		.df_said.number = zebra_evpn_es_number_draw(es),
 	};
 
-	zebra_evpn_es_evi_send_to_client(&left, false /* add */);
+	zebra_evpn_es_evi_send_to_client(&left, false /* add */, closed);
 }
 
 static void zebra_evpn_local_es_evi_del(struct zebra_evpn_es *es,
@@ -870,7 +871,7 @@ void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn)
 
 	for (ALL_LIST_ELEMENTS_RO(zevpn->local_es_evi_list, node, es_evi))
 		if (es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP)
-			zebra_evpn_es_evi_send_to_client(es_evi, true /* add */);
+			zebra_evpn_es_evi_send_to_client(es_evi, true /* add */, false);
 }
 
 /*****************************************************************************/
@@ -2320,7 +2321,7 @@ void zebra_evpn_es_send_all_to_client(bool add)
 					ZEBRA_EVPNES_EVI_READY_FOR_BGP))
 					continue;
 
-				zebra_evpn_es_evi_send_to_client(es_evi, add);
+				zebra_evpn_es_evi_send_to_client(es_evi, add, false);
 			}
 			if (!add)
 				zebra_evpn_es_send_del_to_client(es);
@@ -2897,8 +2898,9 @@ bool zebra_evpn_es_mac_ref(struct zebra_mac *mac, const esi_t *esi)
 	return zebra_evpn_es_mac_ref_entry(mac, es);
 }
 
-/* Inform BGP about local ES-EVI add or del */
-static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_evi, bool add)
+/* Inform BGP about local ES-EVI add or del. closed: of a del, as in zebra_evpn_es_evi_left() */
+static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_evi, bool add,
+					    bool closed)
 {
 	const struct zebra_evpn *zevpn = es_evi->zevpn;
 	const struct zebra_evpn_es *es = es_evi->es;
@@ -2927,14 +2929,17 @@ static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_e
 		zapi_evpn_es_evi_encode(s, &evi);
 	}
 	stream_putq(s, es->df_newest);
+	if (!add)
+		zapi_evpn_es_evi_closed_encode(s, closed);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("send %s local es %s evi %u number %" PRIu64 " vlan %u to %s",
+		zlog_debug("send %s local es %s evi %u number %" PRIu64 " vlan %u%s to %s",
 			   add ? "add" : "del", es->esi_str, zevpn->vni, es_evi->df_said.number,
-			   es_evi->df_vid, zebra_route_string(client->proto));
+			   es_evi->df_vid, closed ? " closed" : "",
+			   zebra_route_string(client->proto));
 
 	/* counted as ES-EVIs (show zebra client), not as ESs */
 	if (add)

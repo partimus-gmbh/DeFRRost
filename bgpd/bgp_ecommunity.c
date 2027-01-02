@@ -253,6 +253,8 @@ static const struct {
 	[ECOMMUNITY_EVPN_ONCE_QUESTION] = { EVPN_HO_COMMUNITY_TYPE, EVPN_HO_COMMUNITY_QUESTION,
 					    false },
 	[ECOMMUNITY_EVPN_ONCE_ANSWER] = { EVPN_HO_COMMUNITY_TYPE, EVPN_HO_COMMUNITY_ANSWER, false },
+	[ECOMMUNITY_EVPN_ONCE_GOODBYE] = { EVPN_HO_COMMUNITY_TYPE, EVPN_HO_COMMUNITY_GOODBYE,
+					   false },
 };
 
 enum ecommunity_evpn_once ecommunity_evpn_once(const uint8_t *eval)
@@ -1853,6 +1855,8 @@ static char *_ecommunity_ecom2str(struct ecommunity *ecom, int format, int filte
 					   sub_type == EVPN_HO_COMMUNITY_QUESTION ? "question"
 										  : "answer",
 					   pnt[0], pnt[1], pnt[2], pnt[3], pnt[4], pnt[5]);
+			else if (sub_type == EVPN_HO_COMMUNITY_GOODBYE)
+				snprintfrr(encbuf, sizeof(encbuf), "handover-goodbye");
 			else
 				unk_ecom = true;
 		} else {

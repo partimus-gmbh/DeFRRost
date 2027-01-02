@@ -62,7 +62,8 @@ struct evpn_ho_wire evpn_ho_wire_decode(const uint8_t *values, size_t octets, bo
 {
 	struct evpn_ho_wire wire = { .said = evpn_ho_said_decode(values, octets) };
 	const uint8_t *question = NULL, *answer = NULL;
-	unsigned int questions = 0, answers = 0;
+	unsigned int questions = 0, answers = 0, goodbyes = 0;
+	bool zeros = true;
 
 	for (; octets >= EXT_COMMUNITY_OCTETS;
 	     values += EXT_COMMUNITY_OCTETS, octets -= EXT_COMMUNITY_OCTETS) {
@@ -74,6 +75,9 @@ struct evpn_ho_wire evpn_ho_wire_decode(const uint8_t *values, size_t octets, bo
 		} else if (values[1] == EVPN_HO_COMMUNITY_ANSWER) {
 			answer = values;
 			answers++;
+		} else if (values[1] == EVPN_HO_COMMUNITY_GOODBYE) {
+			goodbyes++;
+			zeros &= !number_get(values);
 		}
 	}
 
@@ -83,7 +87,10 @@ struct evpn_ho_wire evpn_ho_wire_decode(const uint8_t *values, size_t octets, bo
 	/* only a closed node answers */
 	if (wire.mark && !wire.said.p && answers == 1 && evpn_ho_asks(number_get(answer)))
 		wire.answer = number_get(answer);
-	*ignored = (questions && !wire.mark) || (answers && !wire.answer);
+	/* and only a closed one gives the EVI up */
+	wire.bye = wire.mark && !wire.said.p && goodbyes == 1 && zeros;
+	*ignored = (questions && !wire.mark) || (answers && !wire.answer) ||
+		   (goodbyes && !wire.bye);
 	return wire;
 }
 
@@ -100,6 +107,8 @@ size_t evpn_ho_wire_encode(const struct evpn_ho_wire *wire, uint8_t out[EVPN_HO_
 	end = number_put(end, EVPN_HO_COMMUNITY_QUESTION, wire->question);
 	if (!wire->said.p && evpn_ho_asks(wire->answer))
 		end = number_put(end, EVPN_HO_COMMUNITY_ANSWER, wire->answer);
+	if (!wire->said.p && wire->bye)
+		end = number_put(end, EVPN_HO_COMMUNITY_GOODBYE, 0);
 	return end - out;
 }
 
@@ -534,19 +543,21 @@ enum evpn_ho_farewell_does evpn_ho_farewell_step(struct evpn_ho_farewell *farewe
 						 int64_t *wake)
 {
 	const int64_t ends = farewell->since + EVPN_HO_FAREWELL_MS;
+	/* unknown is no reason for either: what was said runs out */
+	const bool kept = facts->use == EVPN_HO_USE_KEPT;
 
 	*wake = 0;
 	if (!farewell->since) {
-		if (facts->wanted || !facts->out || !facts->closed)
+		if (facts->use != EVPN_HO_USE_GIVEN_UP || !facts->out || !facts->closed)
 			return EVPN_HO_FAREWELL_KEEPS;
 		farewell->since = facts->now;
 		*wake = facts->now + EVPN_HO_FAREWELL_MS;
 		return EVPN_HO_FAREWELL_SAYS;
 	}
-	if (facts->wanted ? !facts->ready : facts->now < ends) {
-		*wake = facts->wanted ? 0 : ends;
+	if (kept ? !facts->ready : facts->now < ends) {
+		*wake = kept ? 0 : ends;
 		return EVPN_HO_FAREWELL_KEEPS;
 	}
 	farewell->since = 0;
-	return facts->wanted ? EVPN_HO_FAREWELL_ENDS : EVPN_HO_FAREWELL_WITHDRAWS;
+	return kept ? EVPN_HO_FAREWELL_ENDS : EVPN_HO_FAREWELL_WITHDRAWS;
 }

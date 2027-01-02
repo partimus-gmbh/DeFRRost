@@ -35,6 +35,7 @@
 #include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd/bgp_evpn_es_told.h"
 #include "bgpd/bgp_evpn_es_want.h"
+#include "bgpd/bgp_evpn_farewell.h"
 #include "bgpd/bgp_evpn_handover.h"
 #include "bgpd/bgp_evpn_import_pass.h"
 #include "bgpd/bgp_evpn_nhg_member.h"
@@ -118,7 +119,8 @@ static struct bgp_evpn_es_vtep *bgp_evpn_es_vtep_add(struct bgp *bgp, struct bgp
 						     struct ipaddr vtep_ip, bool esr, int *zret);
 static void bgp_evpn_es_cons_checks_pend_add(struct bgp_evpn_es *es);
 static void bgp_evpn_es_cons_checks_pend_del(struct bgp_evpn_es *es);
-static struct bgp_evpn_es_evi *bgp_evpn_local_es_evi_do_del(struct bgp_evpn_es_evi *es_evi);
+static struct bgp_evpn_es_evi *bgp_evpn_local_es_evi_do_del(struct bgp_evpn_es_evi *es_evi,
+							    bool closed);
 static void bgp_evpn_l3nhg_update_on_vtep_chg(const struct bgp_evpn_es_vtep *es_vtep);
 static void bgp_evpn_l3nhg_update_on_member_chg(const struct bgp_evpn_es *es);
 static void bgp_evpn_es_mode_ask(struct bgp_evpn_es *es);
@@ -663,7 +665,8 @@ static bool bgp_evpn_vni_has_local_ead_evi(struct bgp *bgp, struct evpn_bd *vpn)
  * of the RD (an EAD per ES route of a fragment, another VNI's EAD per EVI
  * route). These routes are scheduled for withdraw from peers. A VNI whose
  * table holds no EAD per EVI path of its own published none, so the RD's
- * table is not walked.
+ * table is not walked. Its goodbyes go with them: they are out under the same
+ * RD, and nobody could withdraw them behind it.
  */
 int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 {
@@ -673,6 +676,7 @@ int delete_global_ead_evi_routes(struct bgp *bgp, struct evpn_bd *vpn)
 	struct bgp_table *table;
 	struct bgp_path_info *pi;
 
+	bgp_evpn_farewells_vni_end(bgp, vpn->vni);
 	if (!bgp_evpn_vni_has_local_ead_evi(bgp, vpn))
 		return 0;
 
@@ -1187,12 +1191,48 @@ static void bgp_evpn_es_frag_settle(struct bgp_evpn_es_frag *es_frag,
 		bgp_evpn_mh_route_delete(bgp, es, NULL, es_frag, &p);
 }
 
+/* In the VNI's table: whether the VNI holds an RD for it is another matter. */
+bool bgp_evpn_es_evi_is_out(const struct bgp_evpn_es_evi *es_evi)
+{
+	const struct bgp_evpn_es *es = es_evi->es;
+	enum bgp_evpn_es_act act;
+	struct prefix_evpn p;
+
+	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &es->esi, es->originator_ip);
+	act = bgp_evpn_es_route_act(bgp_evpn_local_es_bgp(es), es_evi->vpn->ip_table, &p,
+				    bgp_evpn_publisher_bd(es_evi->vpn), false);
+	return act == BGP_EVPN_ES_ACT_WITHDRAW;
+}
+
 /*
- * The EAD per EVI route of es_evi. stays: its local half does not end. A remote
+ * A route of es_evi that is not out may come. It waits for what this node can say of itself.
+ * While the other routes of a single-active segment are out it does not come for an EVI that is
+ * given up, nor while nobody knows whether it is.
+ */
+static bool es_evi_may_come(const struct bgp_evpn_es_evi *es_evi)
+{
+	const struct bgp_evpn_es *es = es_evi->es;
+
+	return !bgp_evpn_handover_first_waits(es_evi) &&
+	       (!es->out.out || !es->out.single_active ||
+		bgp_evpn_df_es_use(es, true) == EVPN_HO_USE_KEPT);
+}
+
+bool bgp_evpn_es_evi_misses(const struct bgp_evpn_es_evi *es_evi)
+{
+	return CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_HELD_BACK) && es_evi_may_come(es_evi);
+}
+
+/*
+ * The EAD per EVI route of es_evi. stays: its local half does not end. closed:
+ * nobody can have a frame for it here, and zebra saw that. A remote
  * PE's attachment of the ES to the VNI shares the VNI's ES-EVI tree and has no
  * route of this PE (RFC 7432 8.4), nor has a VNI that is not live.
+ *
+ * What a single-active segment gives up says goodbye first. The farewell owns the
+ * route from then on, and nothing else is said until it is over.
  */
-static void bgp_evpn_es_evi_settle(struct bgp_evpn_es_evi *es_evi, bool stays)
+static void bgp_evpn_es_evi_settle_as(struct bgp_evpn_es_evi *es_evi, bool stays, bool closed)
 {
 	struct bgp_evpn_es *es = es_evi->es;
 	struct bgp *bgp = bgp_evpn_local_es_bgp(es);
@@ -1202,27 +1242,44 @@ static void bgp_evpn_es_evi_settle(struct bgp_evpn_es_evi *es_evi, bool stays)
 	};
 	enum bgp_evpn_es_act act;
 	struct prefix_evpn p;
-	bool there;
+	bool there, wanted, held;
+	uint64_t last;
 
 	stays = stays && CHECK_FLAG(es_evi->flags, BGP_EVPNES_EVI_LOCAL);
+	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &es->esi, es->originator_ip);
+	there = bgp_evpn_es_evi_is_out(es_evi);
+	/* while the record is there, which has the last question of this node */
+	if (there && evpn_bd_held_rd(vpn) && bgp_evpn_farewell_begins(es_evi, stays, closed)) {
+		last = bgp_evpn_handover_goodbye(es_evi);
+		bgp_evpn_type1_route_update(bgp, es, vpn, NULL, &p);
+		bgp_evpn_farewell_takes(es_evi, &p, last);
+		/* the one of the VNI: the one that is out is not the VNI's any more */
+		bgp_evpn_mh_route_delete(bgp, es, vpn, NULL, &p);
+		there = false;
+	}
 	/* in front of the route, which has what the record says */
 	bgp_evpn_handover_settle(es_evi, stays);
-	build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &es->esi, es->originator_ip);
-	/* one that is out goes on, a new one waits for what this node can say of itself */
-	there = bgp_evpn_es_route_act(bgp, vpn->ip_table, &p, bgp_evpn_publisher_bd(vpn), false) ==
-		BGP_EVPN_ES_ACT_WITHDRAW;
+	if (bgp_evpn_farewell_owns(es_evi, stays))
+		return;
+	wanted = bgp_evpn_es_want_ead_evi(&want, stays, evpn_bd_is_live(vpn));
+	held = wanted && !there && !es_evi_may_come(es_evi);
+	COND_FLAG(es_evi->flags, BGP_EVPNES_EVI_HELD_BACK, held);
 	act = bgp_evpn_es_route_act(bgp, vpn->ip_table, &p, bgp_evpn_publisher_bd(vpn),
-				    bgp_evpn_es_want_ead_evi(&want, stays, evpn_bd_is_live(vpn)) &&
-					    (there || !bgp_evpn_handover_first_waits(es_evi)));
+				    wanted && !held);
 	if (act == BGP_EVPN_ES_ACT_ORIGINATE)
 		bgp_evpn_type1_route_update(bgp, es, vpn, NULL, &p);
 	else if (act == BGP_EVPN_ES_ACT_WITHDRAW)
 		bgp_evpn_mh_route_delete(bgp, es, vpn, NULL, &p);
 }
 
+static void bgp_evpn_es_evi_settle(struct bgp_evpn_es_evi *es_evi)
+{
+	bgp_evpn_es_evi_settle_as(es_evi, true, bgp_evpn_handover_is_closed(es_evi));
+}
+
 void bgp_evpn_es_evi_say(struct bgp_evpn_es_evi *es_evi)
 {
-	bgp_evpn_es_evi_settle(es_evi, true);
+	bgp_evpn_es_evi_settle(es_evi);
 }
 
 /*
@@ -1239,11 +1296,13 @@ static void bgp_evpn_es_settle_to(struct bgp_evpn_es *es, const struct bgp_evpn_
 	for (ALL_LIST_ELEMENTS_RO(es->es_frag_list, node, es_frag))
 		bgp_evpn_es_frag_settle(es_frag, want);
 
-	if (want->evis == !!CHECK_FLAG(es->flags, BGP_EVPNES_ADV_EVI))
-		return;
-	COND_FLAG(es->flags, BGP_EVPNES_ADV_EVI, want->evis);
-	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
-		bgp_evpn_es_evi_settle(es_evi, true);
+	if (want->evis != !!CHECK_FLAG(es->flags, BGP_EVPNES_ADV_EVI)) {
+		COND_FLAG(es->flags, BGP_EVPNES_ADV_EVI, want->evis);
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
+			bgp_evpn_es_evi_settle(es_evi);
+	}
+	/* those of EVIs that are not here any more too, and where the set stays as it is */
+	bgp_evpn_farewells_follow(es);
 }
 
 /* The routes by what the last step of es came to. */
@@ -1259,7 +1318,7 @@ static void bgp_evpn_es_settle_behind(struct bgp_evpn_es *es, enum evpn_ho_es_do
 	if (does != EVPN_HO_ES_ANNOUNCES || !were_out || !want.evis)
 		return;
 	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi))
-		bgp_evpn_es_evi_settle(es_evi, true);
+		bgp_evpn_es_evi_settle(es_evi);
 }
 
 void bgp_evpn_es_settle(struct bgp_evpn_es *es)
@@ -1299,7 +1358,7 @@ void update_type1_routes_for_evi(struct bgp *bgp, struct evpn_bd *vpn)
 		want = bgp_evpn_es_wants(es_evi->es);
 		if (es_evi->es_frag)
 			bgp_evpn_es_frag_settle(es_evi->es_frag, &want);
-		bgp_evpn_es_evi_settle(es_evi, true);
+		bgp_evpn_es_evi_settle(es_evi);
 	}
 }
 
@@ -2668,6 +2727,8 @@ static void bgp_evpn_local_es_address_set(struct bgp_evpn_es *es,
 		zlog_debug("local es %s tunnel-ip changed from %pIA to %pIA", es->esi_str,
 			   &es->originator_ip, originator_ip);
 	bgp_evpn_es_settle_to(es, &bgp_evpn_es_want_nothing);
+	/* a goodbye has the old one as its next hop, and there is no such node any more */
+	bgp_evpn_farewells_es_end(es);
 	es->originator_ip = *originator_ip;
 	bgp_evpn_handover_address_changed(es);
 }
@@ -2684,11 +2745,12 @@ static void bgp_evpn_local_es_do_del(struct bgp *bgp, struct bgp_evpn_es *es)
 	 * and schedule for processing (to withdraw from peers))
 	 */
 	bgp_evpn_es_route_del_all(bgp, es);
+	bgp_evpn_farewells_es_end(es);
 
 	/* release all local ES EVIs associated with the ES */
 	for (ALL_LIST_ELEMENTS(es->es_evi_list, evi_node,
 				evi_next_node, es_evi)) {
-		bgp_evpn_local_es_evi_do_del(es_evi);
+		bgp_evpn_local_es_evi_do_del(es_evi, false);
 	}
 
 	/* Clear local info associated with the ES and free it up if there is
@@ -4878,8 +4940,9 @@ static void bgp_evpn_es_evi_remote_info_re_eval(struct bgp_evpn_es_evi *es_evi)
 	}
 }
 
-static struct bgp_evpn_es_evi *
-bgp_evpn_local_es_evi_do_del(struct bgp_evpn_es_evi *es_evi)
+/* closed: zebra saw that no frame of the EVI passes the port any more. Else it can be open. */
+static struct bgp_evpn_es_evi *bgp_evpn_local_es_evi_do_del(struct bgp_evpn_es_evi *es_evi,
+							    bool closed)
 {
 	struct bgp_evpn_es *es = es_evi->es;
 	const struct bgp_evpn_es_want want = bgp_evpn_es_wants(es);
@@ -4899,12 +4962,14 @@ bgp_evpn_local_es_evi_do_del(struct bgp_evpn_es_evi *es_evi)
 		bgp_evpn_es_frag_settle(es_frag, &want);
 		bgp_evpn_es_frag_free_unused(es_frag);
 	}
-	bgp_evpn_es_evi_settle(es_evi, false);
+	if (!closed)
+		bgp_evpn_farewell_end(es_evi);
+	bgp_evpn_es_evi_settle_as(es_evi, false, closed);
 
 	return bgp_evpn_es_evi_local_info_clear(es_evi);
 }
 
-int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
+static int bgp_evpn_local_es_evi_ends(struct bgp *bgp, esi_t *esi, vni_t vni, bool closed)
 {
 	struct evpn_bd *vpn;
 	struct bgp_evpn_es *es;
@@ -4943,8 +5008,18 @@ int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
 	/* its hosts ended in front of this at a closed port, those of an older zebra too */
 	if (bgp_evpn_df_entry(esi) == EVPN_ES_ENTRY_SINGLE_ACTIVE)
 		bgp_evpn_es_hosts_gone(bgp, vpn, esi);
-	bgp_evpn_local_es_evi_do_del(es_evi);
+	bgp_evpn_local_es_evi_do_del(es_evi, closed);
 	return 0;
+}
+
+int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni)
+{
+	return bgp_evpn_local_es_evi_ends(bgp, esi, vni, false);
+}
+
+int bgp_evpn_local_es_evi_left(struct bgp *bgp, esi_t *esi, vni_t vni)
+{
+	return bgp_evpn_local_es_evi_ends(bgp, esi, vni, true);
 }
 
 void bgp_evpn_local_es_evi_closed(struct bgp *bgp, const esi_t *esi,
@@ -5018,7 +5093,7 @@ int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni,
 
 	bgp_evpn_es_evi_local_info_set(es_evi);
 
-	bgp_evpn_es_evi_settle(es_evi, true);
+	bgp_evpn_es_evi_settle(es_evi);
 	want = bgp_evpn_es_wants(es);
 	bgp_evpn_es_frag_settle(es_evi->es_frag, &want);
 
@@ -5154,7 +5229,7 @@ void bgp_evpn_vni_es_evi_end(struct evpn_bd *vpn)
 	struct bgp_evpn_es_evi *es_evi, *es_evi_next;
 
 	RB_FOREACH_SAFE (es_evi, bgp_es_evi_rb_head, &vpn->es_evi_rb_tree, es_evi_next) {
-		es_evi = bgp_evpn_local_es_evi_do_del(es_evi);
+		es_evi = bgp_evpn_local_es_evi_do_del(es_evi, false);
 		if (es_evi)
 			bgp_evpn_remote_es_evi_flush(es_evi);
 	}
@@ -6531,6 +6606,7 @@ void bgp_evpn_mh_finish(void)
 		bgp_evpn_es_local_info_clear(es, true);
 	}
 	bgp_evpn_df_finish();
+	bgp_evpn_farewells_finish();
 	event_cancel(&bgp_mh_info->t_cons_check);
 	list_delete(&bgp_mh_info->local_es_list);
 	list_delete(&bgp_mh_info->pend_es_list);

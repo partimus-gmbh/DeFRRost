@@ -4079,6 +4079,7 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 	struct zapi_evpn_es_evi evi;
 	uint64_t newest;
 	char buf[ESI_STR_LEN];
+	bool closed;
 
 	bgp = bgp_lookup_by_vrf_id(vrf_id);
 	if (!bgp)
@@ -4097,10 +4098,11 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 	}
 	/* in front of each return: zebra waits for a word with it whatever becomes of the EVI */
 	bgp_evpn_df_newest(&esi, newest);
+	closed = cmd == ZEBRA_LOCAL_ES_EVI_DEL && zapi_evpn_es_evi_closed_decode(s);
 
 	if (BGP_DEBUG(zebra, ZEBRA))
-		zlog_debug("Rx %s ESI %s VNI %u", (cmd == ZEBRA_LOCAL_ES_EVI_ADD) ? "add" : "del",
-			   esi_to_str(&esi, buf, sizeof(buf)), vni);
+		zlog_debug("Rx %s ESI %s VNI %u%s", (cmd == ZEBRA_LOCAL_ES_EVI_ADD) ? "add" : "del",
+			   esi_to_str(&esi, buf, sizeof(buf)), vni, closed ? " closed" : "");
 
 	if (bgp_zebra_evpn_dropped(&name, "ES-EVI"))
 		return 0;
@@ -4112,7 +4114,10 @@ static int bgp_zebra_process_local_es_evi(ZAPI_CALLBACK_ARGS)
 	} else {
 		frrtrace(2, frr_bgp, evpn_mh_local_es_evi_del_zrecv, &esi, vni);
 
-		bgp_evpn_local_es_evi_del(bgp, &esi, vni);
+		if (closed)
+			bgp_evpn_local_es_evi_left(bgp, &esi, vni);
+		else
+			bgp_evpn_local_es_evi_del(bgp, &esi, vni);
 	}
 
 	return 0;

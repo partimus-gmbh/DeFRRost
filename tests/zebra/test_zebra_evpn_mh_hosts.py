@@ -30,6 +30,7 @@ CASES = [
     "fault: no turn is asked for",
     "fault: the end of a VLAN is told before a look",
     "fault: the end of a VLAN is told before its rows went",
+    "fault: each end of a VLAN says that it is closed",
     "fault: a host is taken behind the word",
     "fault: a refused row stays",
     "fault: the same segment is a move",

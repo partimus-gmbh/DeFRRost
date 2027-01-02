@@ -198,6 +198,14 @@ extern void zapi_evpn_es_evi_encode(struct stream *s, const struct zapi_evpn_es_
 extern bool zapi_evpn_es_evi_decode(struct stream *s, struct zapi_evpn_es_evi *evi);
 
 /*
+ * The last of ZEBRA_LOCAL_ES_EVI_DEL: zebra has seen that no frame of the EVI passes the port
+ * and that nothing is left there that would let one pass. False where the EVI ends for another
+ * reason, its port can be open then, and where the message ends before this.
+ */
+extern void zapi_evpn_es_evi_closed_encode(struct stream *s, bool closed);
+extern bool zapi_evpn_es_evi_closed_decode(struct stream *s);
+
+/*
  * A record of ZEBRA_EVPN_ES_ROLE, bgpd's word for an EVI of a local segment. The
  * message has the ESI, the seconds for which zebra may keep EVPN_DF_WORD_ALONE behind
  * the end of the session, the number of its records, each in two octets, and the records.

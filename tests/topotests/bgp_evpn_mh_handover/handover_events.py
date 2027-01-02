@@ -228,6 +228,48 @@ def said_of_segment(tgen, name, mark):
     return found
 
 
+class WordsOfVlans:
+    """What rr1 passes on of the leaf's A-D per EVI routes from now on. A withdrawal has no
+    label, so the RD of each VLAN is read here, while the routes are there."""
+
+    def __init__(self, tgen, name):
+        self.tgen, self.name = tgen, name
+        self.rds = {}
+        for vlan in VLANS:
+            for leaf in MEMBERS:
+                if leaf != name:
+                    for _, rd in paths(tgen.gears[leaf], vlan, LO[name]):
+                        self.rds[rd] = vlan
+        assert sorted(set(self.rds.values())) == list(VLANS), self.rds
+        self.mark = tgen.peers["peer1"].mark(LO["rr1"])
+
+    def so_far(self):
+        '{VLAN: [(when, "open", "closed", "goodbye" or "gone")]}, in the order of time.'
+        found = {vlan: [] for vlan in VLANS}
+        for update, message in self.tgen.peers["peer1"].updates(LO["rr1"], self.mark):
+            for route in update["withdraw"]:
+                if self._is_one(route):
+                    found[self.rds[route["rd"]]].append((message["time"], "gone"))
+            for route in update["announce"]:
+                if self._is_one(route):
+                    values = wire.ext_communities(update["attrs"][16][1])
+                    word = (message["time"], self._word(values))
+                    found[self.rds[route["rd"]]].append(word)
+        return found
+
+    def _is_one(self, route):
+        if route["type"] != wire.AD or route["etag"] or route["esi"] != ESI:
+            return False
+        return route["rd"] in self.rds
+
+    @staticmethod
+    def _word(values):
+        if any(value[:2] == b"\x8d\x03" for value in values):
+            return "goodbye"
+        flags = [value[3] for value in values if value[:2] == b"\x06\x04"]
+        return "open" if flags and flags[0] & 2 else "closed"
+
+
 def sros(preference, algorithm=2):
     """NODE as a member that says no word of a handover, as SR OS does: its Ethernet
     Segment route and its Ethernet A-D routes."""
