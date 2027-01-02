@@ -33,7 +33,7 @@ enum zsvc_unique_on {
  *
  * zsvc_vrf_linux(): the Linux VRF of an entry of /frr-vrf:vrf, its linux-vrf
  * or its name. zsvc_vpls_tenant_linux(): the Linux VRF of a bridge domain's
- * tenant, the default VRF without one, NULL when the entry its vrf names is
+ * tenant, "" (no VRF at all) without one, NULL when the entry its vrf names is
  * not in the tree. zsvc_anycast_mac(): an anycast set's MAC for one address family,
  * the configured mac, the VRRP MAC of a vrrp set or the RFC 9135 auto MAC.
  * Returns true if configured.
@@ -319,7 +319,7 @@ extern struct zsvc_l3vni *zsvc_l3vni_declared(const struct lyd_node *tree);
  * it (NULL: a tree without a domain), a darr the caller frees, in the
  * tree's order: an L2 entry per vpls/domain entry with evpn/vni, its
  * tenant the vrf entry the vpls names ("" for none) and that entry's Linux
- * VRF (the default VRF without a tenant), then an L3 entry per vrf entry's
+ * VRF ("" without a tenant), then an L3 entry per vrf entry's
  * l3vpn/domain entry with evpn/l3vni and the vrf entry's Linux VRF. A vpls
  * whose tenant has no vrf entry is skipped, as an entry without its VNI.
  * The incarnations are 0.

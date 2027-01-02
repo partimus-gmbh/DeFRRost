@@ -6615,14 +6615,14 @@ void zebra_evpn_model_vni_settings(struct zebra_evpn *zevpn)
 
 bool zebra_evpn_in_owner_vrf(const struct zebra_evpn *zevpn)
 {
-	const struct zebra_evpn_bd_decl *bd;
+	const struct zebra_evpn_bd_decl *bd = zevpn_bd_decl(zevpn->vni);
 	struct vrf *vrf;
 
-	if (zevpn_mode != ZAPI_EVPN_MODE_MODEL)
-		return true;
-	bd = zevpn_bd_decl(zevpn->vni);
+	/* before the names are compared: an unnamed VRF has the name "" too */
+	if (!bd || !bd->vrf[0])
+		return false;
 	vrf = vrf_lookup_by_id(zevpn->vrf_id);
-	return bd && vrf && strmatch(vrf->name, bd->vrf);
+	return vrf && strmatch(vrf->name, bd->vrf);
 }
 
 /*

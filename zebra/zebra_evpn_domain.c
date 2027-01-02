@@ -88,7 +88,7 @@ void zevpn_domain_declare(const struct lyd_node *tree, const struct lyd_node *do
 				   zevpn_act_names[a->kind],
 				   a->key.kind == ZEVPN_INST_L2 ? "L2" : "L3", a->key.domain,
 				   a->key.entry, a->vni, a->tenant[0] ? a->tenant : "-",
-				   a->linux_vrf);
+				   a->linux_vrf[0] ? a->linux_vrf : "-");
 	darr_free(acts);
 
 	if (!dom) {
@@ -410,8 +410,11 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 			e->key.entry, e->vni);
 		if (e->tenant[0])
 			vty_out(vty, " tenant %s", e->tenant);
-		vty_out(vty, " Linux VRF %s incarnation %" PRIu64 ": %s", e->linux_vrf,
-			e->incarnation, st->reason ? "pending, " : "live");
+		/* an L2 entry without a tenant has none */
+		if (e->linux_vrf[0])
+			vty_out(vty, " Linux VRF %s", e->linux_vrf);
+		vty_out(vty, " incarnation %" PRIu64 ": %s", e->incarnation,
+			st->reason ? "pending, " : "live");
 		if (st->reason)
 			vty_out(vty, "%s", st->reason);
 		if (st->carriers)
@@ -435,7 +438,8 @@ static void zevpn_show_entry(struct vty *vty, json_object *json_list,
 	json_object_int_add(j, "vni", e->vni);
 	if (e->tenant[0])
 		json_object_string_add(j, "tenant", e->tenant);
-	json_object_string_add(j, "linuxVrf", e->linux_vrf);
+	if (e->linux_vrf[0])
+		json_object_string_add(j, "linuxVrf", e->linux_vrf);
 	json_object_int_add(j, "incarnation", e->incarnation);
 	json_object_string_add(j, "state", st->reason ? "pending" : "live");
 	if (st->reason)

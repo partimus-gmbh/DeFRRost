@@ -13,9 +13,10 @@ r1's vrf default has the IP-VRF in dc with the L3VNI 4000 (vxlan4000 in
 the bridge br4000, the default VRF's L3 SVI) and IPv4 prefix routes, its
 BGP originates 10.10.9.0/24 (network, a dummy device holds the subnet).
 Its bridge domains are bd100 (br100 with 10.10.100.1/24, an SVI with
-addresses in the default VRF, h1 behind it) and bd200 (br200 without an
-address: pure L2). The tenant RED (VRF RED) has bd300 on a VLAN-aware
+addresses in the default VRF, h1 behind it) and bd200 (br200, an SVI
+without an address). The tenant RED (VRF RED) has bd300 on a VLAN-aware
 bridge without a VLAN device: a bridge domain without an SVI.
+Two tests take the tenant of a bridge domain away: it is layer 2 only.
 
 r2 is a model VTEP too, the observer: vrf default with the IP-VRF of
 the L3VNI 4000, the bridge domains of VNIs 200 and 300, and the RT-5
@@ -33,7 +34,14 @@ import sys
 import pytest
 from lib import static_model
 from lib import topotest
-from lib.mgmt_edit import edit_ok, edits_ok, vrf_entries, VRF_LIST, vrf_list_edits
+from lib.mgmt_edit import (
+    edit_ok,
+    edit_refused,
+    edits_ok,
+    vrf_entries,
+    VRF_LIST,
+    vrf_list_edits,
+)
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -48,6 +56,8 @@ L3VPN_BLOCK = "frr-services:l3vpn"
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 H1 = "10.10.100.11"
 R1_NET = "10.10.9.0/24"
+# the subnet of br100, bd100's SVI
+BD100_NET = "10.10.100.0/24"
 R2_NET = "10.20.9.0/24"
 # r1's IP-VRF of the default VRF: auto RD router-id:L3VNI, auto RT AS:L3VNI
 DEFAULT_RD = "10.0.0.1:4000"
@@ -105,9 +115,12 @@ def services(
     default_leak=None,
     red_bgp=None,
     default_last=False,
+    no_tenant=(),
+    subnets=(),
 ):
     """The domain dc, vrf default with the bridge domains of default_vnis,
-    its BGP (bgp) and its IP-VRF (ipvrf), RED with those of red_vnis, each
+    those of no_tenant left without a vrf, those of subnets with their
+    subnets advertised, its BGP (bgp) and its IP-VRF (ipvrf), RED with those of red_vnis, each
     with the RD red_rd where given, and with the IP-VRF of the L3VNI
     RED_L3VNI where red_ipvrf. With unicast the session to r2 carries IPv4
     unicast as well. Where given: node_evpn is the node's evpn container,
@@ -116,8 +129,14 @@ def services(
     unicast, red_bgp RED's BGP. default_last puts vrf default after RED
     in the list."""
     default = {"name": "default"}
-    # bridge domains of vrf default without irb: pure layer 2, no vrf
-    vplss = [vpls(vni) for vni in default_vnis or ()]
+    vplss = []
+    for vni in default_vnis or ():
+        vplss.append(vpls(vni))
+        if vni not in no_tenant:
+            vplss[-1]["vrf"] = "default"
+        if vni in subnets:
+            evpn = vplss[-1]["domain"][0]["evpn"]
+            evpn["advertise-subnet-prefix-route"] = "enable"
     if bgp:
         default["frr-bgp:bgp"] = dict(BASE_BGP)
     if bgp and unicast:
@@ -595,7 +614,7 @@ def test_l3vpn_default_with_evpn(tgen):
     """The whole tree: the IP-VRF of vrf default is published in the
     default instance under its auto RD, its RT-5 reaches r2's default VRF
     and r2's reaches r1's, h1 goes out symmetric (the L3VNI's RT and
-    Router's MAC) and r2 installs its host route, the pure L2 bd200 is at
+    Router's MAC) and r2 installs its host route, bd200 without a host is at
     r2, and both bridge domains link to the default L3VNI in zebra and
     bgpd."""
     r1 = tgen.gears["r1"]
@@ -818,6 +837,124 @@ def test_zebra_restarted(tgen):
     error = r1.net.startRouterDaemons(["zebra"])
     assert not error, "starting zebra: %s" % error
     expect(lambda: check_backend(r1), "zebra is no backend again", count=120)
+    default_vrf_whole(tgen)
+
+
+def zebra_l2vnis_of_l3vni(r1, want, l3vni=4000):
+    """A check: r1's zebra runs the L3VNI l3vni and links exactly the
+    L2VNIs want to it."""
+
+    def check():
+        zebra = show(r1, "show evpn vni %d json" % l3vni)
+        if zebra.get("type") != "L3":
+            return "r1's zebra runs no L3VNI %d: %s" % (l3vni, zebra)
+        got = sorted(zebra.get("l2Vnis", []))
+        return None if got == sorted(want) else "L2VNIs of %d: %s" % (l3vni, got)
+
+    return check
+
+
+def bd100_layer_2_only(tgen):
+    """bd100 is live with br100 in the default VRF, r2 has r1's RT-3 of its
+    VNI (r2 has no VNI 100 itself) and h1's MAC/IP route, and it is routed
+    nowhere: in no member list of zebra, its subnet not at r2.
+
+    Of the default L3VNI only zebra's list is asserted, not bgpd's list nor
+    the labels of h1's route: bgpd takes the tenant from the VRF of zebra's
+    VNI message, which is the SVI's."""
+    r1 = tgen.gears["r1"]
+    expect(vni_at_r1(r1, 100, "default", "br100"), "bd100 at r1")
+
+    def rt3():
+        rds = rt3_rds_of_vni_at_r2(tgen, 100)
+        return None if rds == ["10.0.0.1:100"] else "RT-3 of VNI 100: %s" % rds
+
+    expect(rt3, "r1's RT-3 of VNI 100 at r2")
+
+    def h1_route():
+        h1_speaks(tgen)
+        return None if h1_path_at_r2(tgen) else "r2 selects no MAC/IP route of h1"
+
+    expect(h1_route, "h1 at r2")
+    expect(zebra_l2vnis_of_l3vni(r1, [200]), "bd100 without a tenant is routed")
+    expect(rt5_at_r2(tgen, BD100_NET, []), "bd100's subnet at r2 without a tenant")
+
+
+def bd100_routed_with_its_subnet(tgen):
+    "bd100 is a member of the default L3VNI and r2 has its subnet's RT-5."
+    r1 = tgen.gears["r1"]
+    expect(vni_at_r1(r1, 100, "default", "br100"), "bd100 at r1")
+    expect(l2vnis_of_l3vni(r1, [100, 200]), "bd100 in the default L3VNI")
+    expect(rt5_at_r2(tgen, BD100_NET, [DEFAULT_RD]), "bd100's subnet at r2")
+
+
+SUBNET_NO_VRF = (
+    "advertise-subnet-prefix-route needs vrf: "
+    "the subnets are IP prefix routes of the tenant VRF."
+)
+
+
+def test_bridge_domain_loses_its_tenant(tgen):
+    """bd100 of vrf default advertises its subnet: a member of the default
+    L3VNI, r2 has the RT-5. Its vrf alone cannot go while the setting is
+    on: refused, nothing changes. Both gone in one commit: bd100 is layer 2
+    only, although its SVI stays in the default VRF, also after a restart
+    of zebra. Both back: routed again."""
+    r1 = tgen.gears["r1"]
+    put(r1, services(subnets=(100,)))
+    bd100_routed_with_its_subnet(tgen)
+    edit_refused(
+        r1,
+        "remove",
+        ROOT + "/vpls[name='bd100']/vrf",
+        None,
+        SUBNET_NO_VRF,
+        ROOT,
+        unchanged=lambda: bd100_routed_with_its_subnet(tgen),
+    )
+    put(r1, services(no_tenant=(100,)))
+    bd100_layer_2_only(tgen)
+    r1.net.killRouterDaemons(["zebra"])
+    error = r1.net.startRouterDaemons(["zebra"])
+    assert not error, "starting zebra: %s" % error
+    expect(lambda: check_backend(r1), "zebra is no backend again", count=120)
+    expect(l3vni_at_r1(r1), "the L3VNI of vrf default after zebra's restart")
+    bd100_layer_2_only(tgen)
+    put(r1, services(subnets=(100,)))
+    bd100_routed_with_its_subnet(tgen)
+    put(r1, services())
+    expect(rt5_at_r2(tgen, BD100_NET, []), "bd100's subnet stays at r2")
+    default_vrf_whole(tgen)
+
+
+def test_bridge_domain_loses_its_tenant_before_its_svi_moves(tgen):
+    """bd200 of RED loses its vrf while its SVI stays in VRF RED: bgpd
+    withdraws the VNI for the wrong VRF, r2 loses r1 as its VTEP, and no
+    L3VNI of zebra has it. The SVI moves to the default VRF: published
+    again, and routed nowhere."""
+    r1 = tgen.gears["r1"]
+    r1.cmd_raises("ip link set br200 master RED")
+    put(r1, services(default_vnis=(100,), red_vnis=(200, 300), red_ipvrf=True))
+    expect(vni_at_r1(r1, 200, "RED", "br200"), "bd200 in RED")
+    expect(l2vnis_of_l3vni(r1, [200], RED_L3VNI), "the L2VNIs of RED's L3VNI")
+    expect(r1_vtep_at_r2(tgen, 200), "r1 as a VTEP of VNI 200 at r2 in RED")
+    put(r1, services(no_tenant=(200,), red_ipvrf=True))
+    expect(
+        lambda: topotest.json_cmp(
+            show(r1, "show bgp l2vpn evpn vni 200 json"),
+            {"modelReason": "wrong VRF"},
+        ),
+        "bd200 without a tenant, its SVI in RED",
+    )
+    expect(r1_vtep_at_r2(tgen, 200, present=False), "r1 as a VTEP of VNI 200 at r2")
+    expect(zebra_l2vnis_of_l3vni(r1, [], RED_L3VNI), "bd200 still in RED's L3VNI")
+    expect(zebra_l2vnis_of_l3vni(r1, [100]), "bd200 in the default L3VNI")
+    r1.cmd_raises("ip link set br200 nomaster")
+    r1.cmd_raises("ip link set br200 up")
+    expect(vni_at_r1(r1, 200, "default", "br200"), "bd200 with its SVI in default")
+    expect(r1_vtep_at_r2(tgen, 200), "r1 as a VTEP of VNI 200 at r2 again")
+    expect(zebra_l2vnis_of_l3vni(r1, [100]), "bd200 without a tenant is routed")
+    put(r1, services())
     default_vrf_whole(tgen)
 
 

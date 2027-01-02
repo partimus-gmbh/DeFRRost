@@ -914,7 +914,7 @@ static struct lyd_node *parsed_unvalidated(const char *json)
 	return dnode;
 }
 
-/* The inventory as text: "L2 dc/bd100 100 RED vrf-red; L3 ...", "-" for no tenant. */
+/* The inventory as text: "L2 dc/bd100 100 RED vrf-red; L3 ...", "-" for no tenant or VRF. */
 static void inventory_text(const struct zevpn_inst_entry *inv, char *buf, size_t size)
 {
 	const struct zevpn_inst_entry *e;
@@ -925,7 +925,8 @@ static void inventory_text(const struct zevpn_inst_entry *inv, char *buf, size_t
 		len = strlen(buf);
 		snprintfrr(buf + len, size - len, "%s%s %s/%s %u %s %s", len ? "; " : "",
 			   e->key.kind == ZEVPN_INST_L2 ? "L2" : "L3", e->key.domain, e->key.entry,
-			   e->vni, e->tenant[0] ? e->tenant : "-", e->linux_vrf);
+			   e->vni, e->tenant[0] ? e->tenant : "-",
+			   e->linux_vrf[0] ? e->linux_vrf : "-");
 	}
 }
 
@@ -970,9 +971,9 @@ static void inventory_cases(void)
 	darr_free(inv);
 	inventory_of("inventory: no domain, no instance",
 		     parsed(TREE(VRF_DFLT_ENTRY "," TENANT_RED, "")), "");
-	inventory_of("inventory: a vpls without a tenant, in the default VRF",
+	inventory_of("inventory: a vpls without a tenant is in no Linux VRF",
 		     parsed(TREE(VRF_DFLT_ENTRY, DOM_ONLY "," VPLS_BD100(""))),
-		     "L2 dc/bd100 100 - default");
+		     "L2 dc/bd100 100 - -");
 	inventory_of("inventory: a vpls of the vrf entry default, the underlay, is not one without a tenant",
 		     parsed(TREE(VRF_DFLT_ENTRY, DOM_ONLY "," VPLS_BD100("\"vrf\":\"default\","))),
 		     "L2 dc/bd100 100 default default");

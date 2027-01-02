@@ -1304,10 +1304,16 @@ module frr-services {
           }
           leaf advertise-subnet-prefix-route {
             type enable-disable;
+            must ". = 'disable' or ../../../vrf" {
+              error-message
+                "advertise-subnet-prefix-route needs vrf: "
+                 + "the subnets are IP prefix routes of the tenant VRF.";
+            }
             description
               "The subnets of the bridge domain's SVI are advertised as
                IP prefix routes of the tenant, for peers without an
-               IRB in this bridge domain. Unset: disable.";
+               IRB in this bridge domain. Unset: disable. enable needs
+               the bridge domain's vrf, 'default' for the default VRF.";
           }
           container receive-state {
             config false;

@@ -580,7 +580,8 @@ BD100_INCARNATION = {}
 
 def test_domain_shows_the_live_bridge_domain():
     """zebra's EVPN domain is on in the underlay VRF, bd100 is live with an
-    incarnation, its instance ready for bgpd, no tenant to compare."""
+    incarnation, its instance ready for bgpd. It has no tenant: no Linux
+    VRF is its own and there is none to compare."""
     tgen = _routers_have_failure()
 
     pe = tgen.gears["pe1"]
@@ -591,7 +592,7 @@ def test_domain_shows_the_live_bridge_domain():
             "vni": VNI,
             "state": "live",
             "reason": None,
-            "linuxVrf": "default",
+            "linuxVrf": None,
             "readyForBgp": True,
             "tenantVrf": "not compared",
         },
@@ -1130,6 +1131,8 @@ def test_domain_bridge_domain_vlan_removed():
     assert len(line) == 1 and line[0].endswith(
         ": pending, no access VLAN"
     ), f"pe1: show evpn domain\n{text}"
+    # bd300 has no tenant
+    assert " Linux VRF " not in line[0], f"pe1: show evpn domain\n{text}"
 
     pe.run("bridge vlan add vid 30 dev vxlan300 pvid untagged")
     _expect_domain(pe, {"state": "live", "reason": None}, "L2", "bd300")

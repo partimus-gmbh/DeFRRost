@@ -126,8 +126,8 @@ void zebra_evpn_print_hash_detail(struct hash_bucket *bucket, void *data);
 bool zebra_evpn_svi_bind(struct zebra_evpn *zevpn, struct interface *svi);
 /*
  * Whether zevpn is a member of the L3VNI of the VRF it is bound into: while
- * it is bound to an SVI there, and in model mode only where that VRF is
- * its l3vpn's (zebra_evpn_in_owner_vrf()), as bgpd links it.
+ * it is bound to an SVI there, and only where that VRF is its declared
+ * tenant's (zebra_evpn_in_owner_vrf()). Without a tenant it is of none.
  */
 bool zebra_evpn_l3vni_member(const struct zebra_evpn *zevpn);
 /* zevpn in the L3VNI of its VRF, or out of it, as zebra_evpn_l3vni_member() says. */
