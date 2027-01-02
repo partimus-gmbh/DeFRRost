@@ -8,7 +8,9 @@
 # Karthikeya Venkat Muppalla <kmuppalla@nvidia.com>
 #
 
+import contextlib
 import os
+import signal
 import sys
 import json
 import re
@@ -143,7 +145,7 @@ def verify_nhg_and_routes(
 
         # Get NHG details from RIB
         rib_output = net["leaf1"].cmd(
-            f'vtysh -c "show nexthop-group rib {primary_nhid}"'
+            f'vtysh -d zebra -c "show nexthop-group rib {primary_nhid}"'
         )
 
         # Extract key information
@@ -156,7 +158,7 @@ def verify_nhg_and_routes(
         ecmp_count = (
             net["leaf1"]
             .cmd(
-                f'vtysh -c "show nexthop-group rib {primary_nhid}" | grep "via" | grep -v "inactive" | wc -l'
+                f'vtysh -d zebra -c "show nexthop-group rib {primary_nhid}" | grep "via" | grep -v "inactive" | wc -l'
             )
             .strip()
         )
@@ -166,14 +168,14 @@ def verify_nhg_and_routes(
         spine1_paths = (
             net["leaf1"]
             .cmd(
-                f'vtysh -c "show nexthop-group rib {primary_nhid}" | grep "via" | grep -v "inactive" | grep "10\\.1\\." | wc -l'
+                f'vtysh -d zebra -c "show nexthop-group rib {primary_nhid}" | grep "via" | grep -v "inactive" | grep "10\\.1\\." | wc -l'
             )
             .strip()
         )
         spine2_paths = (
             net["leaf1"]
             .cmd(
-                f'vtysh -c "show nexthop-group rib {primary_nhid}" | grep "via" | grep -v "inactive" | grep "10\\.2\\." | wc -l'
+                f'vtysh -d zebra -c "show nexthop-group rib {primary_nhid}" | grep "via" | grep -v "inactive" | grep "10\\.2\\." | wc -l'
             )
             .strip()
         )
@@ -232,6 +234,49 @@ def verify_nhg_and_routes(
 
     # 6. Return verification results
     return primary_nhid, route_count, len(unique_nhids), total_ecmp_paths
+
+
+@contextlib.contextmanager
+def bgpd_of_leaf1_held():
+    """leaf1's bgpd stands still. The session over a link ends with the link, and
+    bgpd then announces the routes with the next hops that are left, which is a
+    group of another ID. What zebra does with the group it has shows only as
+    long as bgpd has not done so."""
+    bgpd = get_topogen().gears["leaf1"].claim_locked_pidfile("/var/run/frr/bgpd.pid")
+    assert bgpd is not None, "bgpd does not run on leaf1"
+    try:
+        assert bgpd.signal(signal.SIGSTOP), "bgpd on leaf1 has exited"
+        yield
+    finally:
+        bgpd.signal(signal.SIGCONT)
+        bgpd.close()
+
+
+def links_down(tgen, links):
+    """The first links towards spine1 go down. zebra keeps the group of the
+    routes, without the next hops on these links. Once bgpd goes on, the routes
+    have one group with the next hops that are left."""
+    left = TOTAL_LINKS_PER_LEAF - links
+    look = partial(
+        verify_nhg_and_routes,
+        tgen.net,
+        "%d LINKS DOWN" % links,
+        expected_ecmp_paths=left,
+        show_detailed_rib=True,
+    )
+    want = (str(INITIAL_NHG_ID), INITIAL_BGP_ROUTES_COUNT, 1, left)
+    with bgpd_of_leaf1_held():
+        for i in range(links):
+            shutdown_bringup_interface_in_kernel(tgen, "leaf1", f"leaf1-eth{i}", False)
+        success, result = topotest.run_and_expect(look, want, count=60, wait=1)
+        assert success, "group, routes, groups, paths: %s, not %s" % (result, want)
+        result = look()
+        assert result == want, "a look later: %s, not %s" % (result, want)
+
+    success, result = topotest.run_and_expect(
+        lambda: look()[1:], want[1:], count=60, wait=1
+    )
+    assert success, "routes, groups, paths: %s, not %s" % (result, want[1:])
 
 
 def build_topo(tgen):
@@ -663,65 +708,7 @@ def test_single_link_down():
         ecmp_paths_before,
     ) = verify_nhg_and_routes(net, "BEFORE LINK DOWN", expected_ecmp_paths=64)
 
-    # Bring down interface
-    logger.info("Bringing down interface: leaf1-eth0")
-    down_output = shutdown_bringup_interface_in_kernel(
-        tgen,
-        "leaf1",
-        "leaf1-eth0",
-        False,
-    )
-
-    def verify_after_link_down():
-        # Get current NHG state
-        (
-            primary_nhid_after,
-            route_count_after,
-            nhid_count_after,
-            ecmp_paths_after,
-        ) = verify_nhg_and_routes(net, "AFTER LINK DOWN CHECK", expected_ecmp_paths=63)
-
-        # Check if NHG ID is stable
-        if primary_nhid_after != str(INITIAL_NHG_ID):
-            logger.info(f"NHG ID changed: {INITIAL_NHG_ID} -> {primary_nhid_after}")
-            return False
-
-        # Check if route count is stable
-        if route_count_after != INITIAL_BGP_ROUTES_COUNT:
-            logger.info(
-                f"Route count changed: {INITIAL_BGP_ROUTES_COUNT} -> {route_count_after}"
-            )
-            return False
-
-        # Check if ECMP paths reduced by 1 (one link down)
-        expected_ecmp_after = 63  # 64 - 1 link down
-        if ecmp_paths_after != expected_ecmp_after:
-            logger.info(
-                f"ECMP paths unexpected: expected {expected_ecmp_after}, got {ecmp_paths_after}"
-            )
-            return False
-
-        logger.info(
-            f"NHG {INITIAL_NHG_ID} stable with {route_count_after} routes and {ecmp_paths_after} ECMP paths after link down"
-        )
-        return True
-
-    success, result = topotest.run_and_expect(
-        verify_after_link_down,
-        True,
-        count=60,
-        wait=1,
-    )
-
-    # Final verification after link down
-    verify_nhg_and_routes(
-        net,
-        "FINAL STATE AFTER LINK DOWN",
-        expected_ecmp_paths=63,
-        show_detailed_rib=True,
-    )
-
-    assert success, "Single link down verification failed"
+    links_down(tgen, 1)
 
 
 def test_single_link_up():
@@ -810,60 +797,7 @@ def test_partial_links_towards_spine1_down():
         net, "BEFORE PARTIAL LINKS TOWARDS SPINE1 DOWN", expected_ecmp_paths=64
     )
 
-    # Bring down 16 interfaces towards spine1
-    logger.info("Bringing down 16 interfaces towards spine1: leaf1-eth0 to leaf1-eth15")
-    for i in range(16):
-        shutdown_bringup_interface_in_kernel(tgen, "leaf1", f"leaf1-eth{i}", False)
-
-    def verify_after_partial_links_down():
-        (
-            primary_nhid_after,
-            route_count_after,
-            nhid_count_after,
-            ecmp_paths_after,
-        ) = verify_nhg_and_routes(
-            net, "AFTER PARTIAL LINKS TOWARDS SPINE1 DOWN CHECK", expected_ecmp_paths=48
-        )
-
-        if primary_nhid_after != str(INITIAL_NHG_ID):
-            logger.info(f"NHG ID changed: {INITIAL_NHG_ID} -> {primary_nhid_after}")
-            return False
-
-        if route_count_after != INITIAL_BGP_ROUTES_COUNT:
-            logger.info(
-                f"Route count changed: {INITIAL_BGP_ROUTES_COUNT} -> {route_count_after}"
-            )
-            return False
-
-        # Check if ECMP paths reduced by 16 (16 links down)
-        expected_ecmp_after = 48  # 64 - 16 links down
-        if ecmp_paths_after != expected_ecmp_after:
-            logger.info(
-                f"ECMP paths unexpected: expected {expected_ecmp_after}, got {ecmp_paths_after}"
-            )
-            return False
-
-        logger.info(
-            f"NHG {INITIAL_NHG_ID} stable with {route_count_after} routes and {ecmp_paths_after} ECMP paths after partial links towards spine1 down"
-        )
-        return True
-
-    success, result = topotest.run_and_expect(
-        verify_after_partial_links_down,
-        True,
-        count=60,
-        wait=1,
-    )
-
-    # Final verification
-    verify_nhg_and_routes(
-        net,
-        "FINAL STATE AFTER PARTIAL LINKS TOWARDS SPINE1 DOWN",
-        expected_ecmp_paths=48,
-        show_detailed_rib=True,
-    )
-
-    assert success, "Partial links towards spine1 down verification failed"
+    links_down(tgen, 16)
 
 
 def test_partial_links_towards_spine1_up():

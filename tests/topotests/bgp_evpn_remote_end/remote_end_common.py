@@ -42,6 +42,7 @@ has received: they are measured one way, whatever the state of the way back.
 """
 
 import ctypes
+import errno
 import json
 import os
 import signal
@@ -696,12 +697,14 @@ def start_bgpd():
 def sessions_to_zebra(cut=False):
     """How many connections pe1's bgpd has to zebra. cut ends each of them
     under both daemons, which live on: a shutdown of the socket, as the file
-    a duplicate of bgpd's descriptor is (pidfd_getfd(2))."""
+    a duplicate of bgpd's descriptor is (pidfd_getfd(2)). bgpd closes all of
+    them as soon as one has ended, so each is held before the first one is
+    shut down."""
     pe1 = get_topogen().gears["pe1"]
     libc = ctypes.CDLL(None, use_errno=True)
     bgpd = pe1.claim_locked_pidfile("/var/run/frr/bgpd.pid")
     assert bgpd is not None, "bgpd does not run on pe1"
-    found = 0
+    found = []
     try:
         for fd in os.listdir("/proc/%d/fd" % bgpd.pid):
             try:
@@ -712,19 +715,27 @@ def sessions_to_zebra(cut=False):
             except FileNotFoundError:
                 continue
             copy = libc.syscall(438, bgpd.pidfd, int(fd), 0)
+            if copy < 0 and ctypes.get_errno() == errno.EBADF:
+                # closed since the look at its link
+                continue
             assert copy >= 0, "pidfd_getfd: %s" % os.strerror(ctypes.get_errno())
-            with socket.socket(fileno=copy) as sock:
-                try:
-                    peer = sock.getpeername()
-                except OSError:
-                    continue
-                if isinstance(peer, str) and peer.endswith("zserv.api"):
-                    found += 1
-                    if cut:
-                        sock.shutdown(socket.SHUT_RDWR)
+            sock = socket.socket(fileno=copy)
+            try:
+                peer = sock.getpeername()
+            except OSError:
+                peer = None
+            if isinstance(peer, str) and peer.endswith("zserv.api"):
+                found.append(sock)
+            else:
+                sock.close()
+        if cut:
+            for sock in found:
+                sock.shutdown(socket.SHUT_RDWR)
     finally:
+        for sock in found:
+            sock.close()
         bgpd.close()
-    return found
+    return len(found)
 
 
 #

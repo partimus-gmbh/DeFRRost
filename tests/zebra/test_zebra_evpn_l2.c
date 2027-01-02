@@ -2605,21 +2605,49 @@ static void read_fails_rows(void)
 	check_held("read fails: they are the same instances", BOTH_TOLD_HOST);
 }
 
-/* Zebra runs for longer than it waits before it reads all hosts for a failed read. */
+/*
+ * The timer zebra reads all hosts with for a failed read. It does not expire by
+ * itself: a case says when, so none depends on how long its own steps take.
+ */
+static struct event **failed_read_timer;
+
+__typeof__(_event_add_timer_msec) __real__event_add_timer_msec;
+__typeof__(_event_add_timer_msec) __wrap__event_add_timer_msec;
+
+void __wrap__event_add_timer_msec(const struct xref_eventsched *xref, struct event_loop *master,
+				  void (*fn)(struct event *), void *arg, long msec,
+				  struct event **tref)
+{
+	if (strmatch(xref->funcname, "zevpn_host_reads_replace")) {
+		assert(msec == 1000);
+		msec = 3600 * 1000;
+		failed_read_timer = tref;
+	}
+	__real__event_add_timer_msec(xref, master, fn, arg, msec, tref);
+}
+
+/* What zebra does until the wait behind a failed read is over, and then. */
 static void host_reads_settle(void)
 {
-	int64_t end = monotime(NULL) + 2;
+	struct event event;
 
-	while (monotime(NULL) <= end)
-		zebra_settle();
+	zebra_settle();
+	if (!failed_read_timer || !event_is_scheduled(*failed_read_timer))
+		return;
+	event = **failed_read_timer;
+	event_cancel(failed_read_timer);
+	event_call(&event);
+	zebra_settle();
 }
 
 static void check_reads(const char *name, unsigned int want)
 {
 	char got[32], wanted[32];
+	bool waits;
 
 	host_reads_settle();
-	snprintfrr(got, sizeof(got), "%u", kernel_reads_out());
+	waits = failed_read_timer && event_is_scheduled(*failed_read_timer);
+	snprintfrr(got, sizeof(got), "%u%s", kernel_reads_out(), waits ? ", waits again" : "");
 	snprintfrr(wanted, sizeof(wanted), "%u", want);
 	check(name, got, wanted);
 }
@@ -2647,6 +2675,7 @@ static void host_read_fails_rows(void)
 		   "end 101, start 101, end 102, start 102");
 	check("host read fails: one read of the bridge's MACs, one of neighbors",
 	      host_reads_end(EINVAL) == 2 ? "yes" : "no", "yes");
+	zebra_settle();
 	check("host read fails: not at once", kernel_reads_out() ? "read" : "no read", "no read");
 	check_reads("host read fails: all MACs and all neighbors, once", 2);
 	/* the kernel's rows, then the ends of the reads */

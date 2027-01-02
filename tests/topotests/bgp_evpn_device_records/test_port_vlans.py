@@ -522,17 +522,41 @@ def fixture_storm(r1):
     storm.stop()
 
 
+def followed(router, *devs):
+    """zebra has the last message about each of devs: it doubts what it has of the
+    port, and the first read that begins from now on is right. How long that is
+    depends on the host: the question waits behind the messages of the storm."""
+    caught_up(router)
+    since = time.monotonic()
+
+    def look(dev):
+        want, before = kernel(router, dev), time.monotonic()
+        port = port_of(router, dev)
+        what = "%s: zebra has %s, not %s" % (dev, brief(seen(port)), brief(want))
+        # a port that has just moved is a new one
+        if port is None or not port["seen"]:
+            return what
+        if seen(port) != want:
+            assert before - port["seenMsecAgo"] / 1000 <= since, "read again, " + what
+            assert port["askedAgain"], "nothing is asked, " + what
+            return what
+        return port["askedAgain"] and "%s: asked again: %s" % (dev, port["askedAgain"])
+
+    for dev in devs:
+        expect(look, dev, within=60)
+
+
 def test_storm(r1, storm):
     storm.start()
     for vid in (50, 51, 52):
         # the port at rest is asked beside the others
         batch(r1, "rest", mapped([vid], "vx9"))
-        right(r1, "vx9")
+        followed(r1, "vx9")
         port = port_of(r1, "vx0")
         assert port["seen"], "the record is gone: %s" % port
         assert set(range(502, 1002)) <= set(seen(port)[1]) or port["askedAgain"], port
     storm.stop()
-    right(r1, *["vx%d" % n for n in range(10)])
+    followed(r1, *["vx%d" % n for n in range(10)])
 
 
 def stop(router):
