@@ -782,7 +782,7 @@ def validate(new, yang_dirs):
         json.dump(doc, tmp)
         tmp.flush()
         proc = subprocess.run(
-            ["yanglint"]
+            ["yanglint", "-D"]
             + paths
             + ["-t", "config"]
             + model.module_files(doc, yang_dirs)

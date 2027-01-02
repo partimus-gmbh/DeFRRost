@@ -12,20 +12,22 @@ The Upgrade in Five Steps
 =========================
 
 #. Keep a copy of ``/etc/frr``. An older version cannot read the new file.
-#. Install the new version and do not restart FRR yet: the one that runs goes on. Ask the
-   converter what it makes of your file::
+#. Install the new version. The package sees that ``frr.conf`` is old, leaves the FRR that runs
+   alone and writes ``frr.conf.converted`` beside the old file (:ref:`frr-convert-package`). Or
+   ask the converter yourself what it makes of your file::
 
       frr-convert --check /etc/frr/frr.conf
 
 #. It names each line that it refuses, with the reason. Change these lines in the old file
    by the tables below, and ask again until it refuses nothing. Read the lines with
    ``note:`` too.
-#. Write the new file and read it once without applying it::
+#. Read ``frr.conf.converted`` and give it the name ``frr.conf``, or let the converter do it. Then
+   read the file once without applying it::
 
       frr-convert --in-place /etc/frr/frr.conf
       vtysh -C
 
-#. Restart FRR. Compare ``show route-map``, ``show ip prefix-list`` and the routes that you
+#. Go on with the package where it stopped, on Debian with ``dpkg --configure -a``, and restart FRR. Compare ``show route-map``, ``show ip prefix-list`` and the routes that you
    send and take with what you expect.
 
 :ref:`frr-convert` has the options and the files of the daemons. An old file is never loaded in part: FRR starts
@@ -1477,20 +1479,23 @@ A route that is reflected gets the changes of an ``export-policy`` too. With
 ``route-reflection apply-outbound-set-actions false`` it does not. The converter writes
 ``false`` where the old file did not say it, so a converted router does what it did.
 
-``local-preference add 10`` on a route that came with the local preference 0 gives 10. It gave
-110, because the sum began at the default.
+Five times the policy does what its words say, and the route map did something else:
 
-A route whose next hop is written ``::ffff:10.0.0.1`` meets a condition on the next hop
-10.0.0.1. It did not.
-
-An IPv4 route with an IPv6 next hop and no interface does not meet ``next-hop type blackhole``
-at a redistribution. It did.
-
-``set ip next-hop unchanged`` at the import of flowspec rules did nothing. A commit refuses
-``next-hop unchanged`` there, and the converter stops at the line: take it away.
-
-An IPv4 next hop that a policy sets on an IPv6 flowspec rule leaves the redirect of the rule
-alone. The redirect went to ``::``.
+- *A sum with a local preference of 0.* A route comes with the local preference 0, and the
+  policy says ``local-preference add 10``. It has 10 then. It had 110, because the sum began
+  at the default of 100.
+- *A next hop in the IPv6 form.* The next hop of an IPv4 route is written
+  ``::ffff:10.0.0.1``. ``from next-hop address 10.0.0.1`` takes the route. ``match ip
+  next-hop address 10.0.0.1`` did not, in *bgpd* and in *zebra*.
+- *A blackhole at a redistribution.* 10.1.0.0/24 has the next hop 2001:db8::1 and no interface.
+  ``from next-hop type blackhole`` does not take it, because it is none. ``match ip next-hop
+  type blackhole`` did.
+- *Unchanged at the import of flowspec rules.* ``set ip next-hop unchanged`` did nothing
+  there. A commit refuses ``next-hop unchanged``, and the converter stops at the line and
+  names it: ``next-hop/unchanged is refused``. Take the line away.
+- *The redirect of an IPv6 flowspec rule.* A rule redirects to 2001:db8:1::1 and the policy
+  says ``next-hop ipv4-address 192.0.2.9``. The packets go to 2001:db8:1::1 as the rule says.
+  They went to ``::``, so to nobody.
 
 Two neighbors with the site of origin 65001:1, one with ``as2`` and one with ``as4``, each get
 the routes that carry their own form. They shared one update group, and one of the two forms was

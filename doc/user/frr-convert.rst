@@ -15,9 +15,8 @@ of the routing policy is refused with a line that says so::
    Convert it with: frr-convert /etc/frr/frr.conf
 
 ``frr-convert`` makes the new file. It needs Python, and ``yanglint`` of
-libyang for the check of the file before and after. No daemon has to run. In
-the Debian and the RPM packages it is a part of ``frr-pythontools``, which needs
-``libyang-tools``.
+libyang for the check of the file before and after. No daemon has to run. It is a
+part of the package ``frr``, Debian and RPM, which needs ``libyang-tools``.
 
 .. program:: frr-convert
 
@@ -43,6 +42,35 @@ The Steps
       vtysh -C
 
 #. Start FRR.
+
+.. _frr-convert-package:
+
+What a Package Does
+===================
+
+An upgrade of the package ``frr`` looks at the configuration while the daemons of the
+version before still run. Where the new ones would not load it
+
+- what runs goes on, with the routes and sessions it has;
+- the converted file is written as ``/etc/frr/frr.conf.converted``. The old one stays as it
+  is. A file that cannot be converted leaves nothing behind but the reason, with the number
+  of the line;
+- the package says what is left to do. On Debian it is not configured until then:
+
+.. code-block:: shell
+
+   mv /etc/frr/frr.conf.converted /etc/frr/frr.conf
+   dpkg --configure -a
+   systemctl restart frr
+
+It does so for routing policy of the old format, for a line that no daemon knows, for the
+files of single daemons without a ``frr.conf``, and for ``frr_profile`` in
+``/etc/frr/daemons``.
+
+Do it soon: a daemon that ends in the meantime and a reboot start the new version, and that
+does not load the old file. ``systemctl restart frr`` stops FRR first and asks then, so
+it leaves the router without FRR. ``frrinit.sh restart`` and ``frrinit.sh reload`` ask before
+they stop anything.
 
 What It Writes
 ==============

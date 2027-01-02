@@ -504,7 +504,7 @@ def validate(text, yang_dir):
         tmp.write(body)
         tmp.flush()
         proc = subprocess.run(
-            ["yanglint", "-p", dirs[0], "-p", dirs[1], "-t", "config"]
+            ["yanglint", "-D", "-p", dirs[0], "-p", dirs[1], "-t", "config"]
             + files
             + [tmp.name],
             stdout=subprocess.PIPE,

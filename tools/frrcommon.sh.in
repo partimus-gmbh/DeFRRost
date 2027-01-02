@@ -208,6 +208,92 @@ profile_check() {
 	return 1
 }
 
+# A configuration file whose routing policy has the format before /policy is
+# read by nobody: the daemons would run without it. So a command that starts
+# daemons asks vtysh first, before it stops any. vtysh says which line is old
+# and which command converts the file. frr.conf is the only file when it is
+# there, else each daemon reads one of its own or, without that, its backup.
+config_check() {
+	local file started dmninst daemon inst
+	local -a ask=()
+
+	[ -x "$VTYSH" ] || return 0
+	if [ -e "$C_PATH/frr.conf" ]; then
+		ask=(--check-format "$C_PATH/frr.conf")
+	else
+		daemon_list started
+		for dmninst in $started; do
+			file="$C_PATH/$dmninst.conf"
+			[ -e "$file" ] || file="$file.sav"
+			[ -e "$file" ] && ask+=(--check-format "$file")
+		done
+	fi
+	[ ${#ask[@]} -gt 0 ] || return 0
+	"$VTYSH" "${ask[@]}" && return 0
+	log_failure_msg "The configuration cannot be loaded, no daemon is stopped or started"
+	return 1
+}
+
+# Whether vtysh knows every line of frr.conf. For one that it does not know
+# mgmtd gets nothing of the file. The first ones are shown.
+config_lines_known() {
+	local said count
+
+	said=$("$VTYSH" $nsopt -C -f "$C_PATH/frr.conf" 2>&1) && return 0
+	said=$(grep '^line ' <<< "$said" || echo "$said")
+	count=$(wc -l <<< "$said")
+	log_failure_msg "$C_PATH/frr.conf has lines that no daemon knows:"
+	head -n 5 <<< "$said" >&2
+	[ "$count" -le 5 ] || echo "... and $((count - 5)) more" >&2
+	return 1
+}
+
+# Without frr.conf: whether a file is there of a daemon that reads none of its own.
+config_files_read() {
+	local daemon fail=0
+
+	for daemon in mgmtd zebra bfdd bgpd isisd fabricd staticd vrrpd; do
+		grep -qsv '^[[:space:]]*\([!#].*\)\{0,1\}$' "$C_PATH/$daemon.conf" || continue
+		log_failure_msg "$C_PATH/$daemon.conf is not read any more, one frr.conf is for all daemons"
+		fail=1
+	done
+	return $fail
+}
+
+# For a package, between its new files and the restart ("watchfrr.sh
+# config_upgrade"): whether the new daemons come up with what the old ones run.
+# If not, the converted configuration is written beside the old one, which
+# stays, and the package leaves the daemons alone.
+config_upgrade() {
+	local old="$C_PATH/frr.conf" new="$C_PATH/frr.conf.converted" ok
+
+	if ! profile_check; then
+		log_failure_msg "FRR is not restarted: what runs goes on."
+		return 1
+	fi
+	if [ ! -x "$VTYSH" ]; then
+		return 0
+	elif [ -e "$old" ]; then
+		config_check && config_lines_known && return 0
+	else
+		config_check && config_files_read && return 0
+		old="$C_PATH"
+	fi
+
+	if [ -e "$new" ]; then
+		log_failure_msg "$new was there before. Remove it to have it written again."
+		ok=yes
+	elif "$B_PATH/frr-convert" "$old" >&2 && [ -e "$new" ]; then
+		ok=yes
+	else
+		log_failure_msg "$old is not converted, the lines above say why. Change them there."
+	fi
+	log_failure_msg "FRR is not restarted: what runs goes on. This version does not load the" \
+		"configuration as it is, after a crash or a reboot either."
+	[ -z "$ok" ] || log_failure_msg "Read the converted one and give it the name: mv $new $C_PATH/frr.conf"
+	return 1
+}
+
 daemon_prep() {
 	local daemon inst
 	daemon="$1"
@@ -1041,7 +1127,7 @@ frrcommon_main() {
 	shift
 
 	case "$cmd" in
-	start|restart) profile_check || return 1;;
+	start|restart) profile_check && config_check || return 1;;
 	esac
 
 	[ "$1" = "all" ] || [ -z "$1" ] && lock=-x

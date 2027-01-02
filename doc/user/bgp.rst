@@ -536,7 +536,8 @@ bottom until one of the factors can be used.
 
    Then prefer the route that has passed fewer domains (D-PATH). In a VRF with a
    domain id prefer the VRF's own route to one that this router leaked into it, and
-   that one to a route that another router leaked (:ref:`bgp-domain-path`).
+   that one to a route that another router leaked (:ref:`bgp-domain-path`). This last
+   comparison is FRR's own and not in :rfc:`10039`.
 
 3. **Local route check**
 
@@ -1401,12 +1402,12 @@ An eBGP neighbor with ``unlimited`` is not told the routes that came from it, as
 with ``advertise-routes-back`` false: where both ends have it no one would refuse
 a route that goes to and fro. Such a neighbor is alone in its update group.
 
-Do not set ``unlimited`` at every router of a network with rings. What ends the way
+Set ``unlimited`` on the leaves of a fabric only, never on its spines. What ends the way
 of a route round a ring is a router that refuses its own AS. Without one a prefix
-that is withdrawn can stay: its AS path grows and the UPDATE messages do not stop,
-in every address family. It is so for example in a fabric of two spines and four
-leaves with ``unlimited`` on all of them. Set it at the leaves and not at the
-spines, or give one of the two a number.
+that is withdrawn can stay: with ``unlimited`` on two spines and four leaves nobody sends
+it straight back, but it goes round by the other spine, its AS path grows and the UPDATE
+messages do not stop. With ``unlimited`` on the leaves alone it ends. This holds in every
+address family and in every network with rings.
 
 Each AS of this router is asked for by itself: on receipt the AS of the
 instance, a ``local-as`` toward the neighbor and the confederation identifier,
@@ -2360,8 +2361,8 @@ What an id does not do:
   the IGP's route is the better one, or redistribute on one leaf.
 - In a fabric with an AS for each leaf the AS path refuses routes as before. A leaf
   that has ``t`` alone gets nothing of ``s`` from a border leaf over a spine, which does
-  not take a route with its own AS again. With ``allow-own-as`` on the leaves and the
-  spine it does, and the ids end the loop that this opens.
+  not take a route with its own AS again. With ``allow-own-as`` on the leaves and a number in
+  it on the spine it does, and the ids end the loop that this opens.
 - While a session of a full iBGP mesh is down, a leaf can lack a prefix that others
   have from the fabric, as without leaks.
 
