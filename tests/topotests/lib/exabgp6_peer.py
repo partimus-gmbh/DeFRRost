@@ -54,7 +54,7 @@ NEIGHBOR = """neighbor %(peer)s {
 	local-as %(local_as)d;
 	peer-as %(peer_as)d;
 	hold-time %(hold)d;
-	family {
+%(restart)s	family {
 		l2vpn evpn;
 	}
 	api {
@@ -75,6 +75,14 @@ NEIGHBOR = """neighbor %(peer)s {
 }
 """
 
+# a neighbor that restarts gracefully (RFC 4724, Restart Time 120 s) and sends
+# no End-of-RIB of its own
+RESTART = """	manual-eor true;
+	capability {
+		graceful-restart 120;
+	}
+"""
+
 PROCESS = """process record {
 	run %s %s %s;
 	encoder json;
@@ -89,14 +97,29 @@ def installed():
 class Peer:
     """One ExaBGP 6 in node's namespace at address local, a BGP neighbor of
     each address of peers (iBGP in local_as unless peer_as says
-    otherwise)."""
+    otherwise). With manual_eor it has the Graceful Restart capability and
+    sends the End-of-RIB only when the test calls end_of_rib(). The first
+    OPEN after start() says that ExaBGP restarted (RFC 4724 3, Restart
+    State): a bgpd that restarts waits for its End-of-RIB only when ExaBGP
+    stayed up and connects again."""
 
-    def __init__(self, node, logdir, name, local, peers, local_as=65000, peer_as=None):
+    def __init__(
+        self,
+        node,
+        logdir,
+        name,
+        local,
+        peers,
+        local_as=65000,
+        peer_as=None,
+        manual_eor=False,
+    ):
         self.node = node
         self.local = local
         self.peers = list(peers)
         self.local_as = local_as
         self.peer_as = peer_as or local_as
+        self.manual_eor = manual_eor
         self.conf = os.path.join(logdir, "%s.conf" % name)
         self.routes = os.path.join(logdir, "%s-routes.json" % name)
         self.record = os.path.join(logdir, "%s-messages.jsonl" % name)
@@ -115,6 +138,7 @@ class Peer:
                 "local_as": self.local_as,
                 "peer_as": self.peer_as,
                 "hold": HOLD,
+                "restart": RESTART if self.manual_eor else "",
             }
         with open(self.conf, "w") as f:
             f.write(text)
@@ -128,6 +152,17 @@ class Peer:
             stdout=log,
             stderr=log,
         )
+
+    def end_of_rib(self):
+        """Send the End-of-RIB of L2VPN EVPN on each established session: an
+        UPDATE with an MP_UNREACH_NLRI (RFC 4760) without a route."""
+        raw = self.routes + ".raw"
+        attribute = bytes([0x80, 15, 3, 0, 25, 70])
+        body = bytes([0, 0, 0, len(attribute)]) + attribute
+        message = b"\xff" * 16 + bytes([0, 19 + len(body), 2]) + body
+        with open(raw + ".new", "w", encoding="utf-8") as f:
+            f.write(message.hex() + "\n")
+        os.rename(raw + ".new", raw)
 
     def running(self):
         """None while ExaBGP runs, else why not: its exit status and the end

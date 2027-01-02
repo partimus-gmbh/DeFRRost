@@ -27,8 +27,8 @@ MACS = "show evpn mac vni all detail json"
 NEIGHS = "show evpn arp-cache vni all detail json"
 RMACS = "show evpn rmac vni all json"
 NEXTHOPS = "show evpn next-hops vni all json"
-# the next hops zebra keeps on a VXLAN device for many VNIs, one per VTEP
-# for all L3 instances: the domain's
+# the next hops zebra keeps on each VXLAN device for many VNIs, one per VTEP
+# for all L3 instances on it: the domain's
 DOMAIN_NEXTHOPS = "show evpn next-hops svd json"
 SEGMENTS = "show evpn es detail json"
 ES = "Ethernet segment"
@@ -154,13 +154,14 @@ def read(router, intent):
         raise InventoryError("%s: %s is not an object" % (router.name, DOMAIN_NEXTHOPS))
     output = dict(output)
     output.pop("numNextHops", None)
-    for ip, entry in output.items():
-        entry = dict(entry)
-        if entry.pop("nexthopIp") != ip:
-            raise InventoryError(
-                "%s: %s %s names another IP" % (router.name, DOMAIN_NEXTHOPS, ip)
-            )
-        src.put(intent.domain(), NH, ip, [], entry)
+    for nexthops in output.values():
+        for ip, entry in nexthops.items():
+            entry = dict(entry)
+            if entry.pop("nexthopIp") != ip:
+                raise InventoryError(
+                    "%s: %s %s names another IP" % (router.name, DOMAIN_NEXTHOPS, ip)
+                )
+            src.put(intent.domain(), NH, ip, [], entry)
 
     segments = show(router, SEGMENTS)
     if not isinstance(segments, list):

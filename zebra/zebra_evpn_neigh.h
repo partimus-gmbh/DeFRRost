@@ -64,10 +64,17 @@ struct zebra_neigh {
 	uint32_t refcnt;
 
 	/*
-	 * Of an L3VNI's next hop: the reference it holds to the SVD neighbor
-	 * of its address, one as long as the next hop is there.
+	 * Of an SVD neighbor: the single VXLAN device it is on, a part of its
+	 * key. NULL for any other.
 	 */
-	uint32_t svd_refs;
+	struct interface *svd_if;
+
+	/*
+	 * Of an L3VNI's next hop: the SVD neighbor of its address on the
+	 * L3VNI's device. It holds one reference to it as long as the next hop
+	 * is there, and the L3VNI gives up its next hops before its device.
+	 */
+	struct zebra_neigh *svd_nh;
 
 	uint32_t flags;
 #define ZEBRA_NEIGH_LOCAL 0x01
@@ -160,7 +167,7 @@ struct zebra_neigh {
 
 static inline bool zebra_neigh_cmp(const struct zebra_neigh *n1, const struct zebra_neigh *n2)
 {
-	return ipaddr_cmp(&n1->ip, &n2->ip);
+	return ipaddr_cmp(&n1->ip, &n2->ip) || n1->svd_if != n2->svd_if;
 }
 
 static inline uint32_t zebra_neigh_hash(const struct zebra_neigh *n)

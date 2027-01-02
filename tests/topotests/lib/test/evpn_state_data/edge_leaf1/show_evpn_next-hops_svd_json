@@ -1,7 +1,9 @@
 {
   "numNextHops":1,
-  "10.30.30.30":{
-    "nexthopIp":"10.30.30.30",
-    "routerMac":"02:be:ef:00:02:a0"
+  "vxlan0":{
+    "10.30.30.30":{
+      "nexthopIp":"10.30.30.30",
+      "routerMac":"02:be:ef:00:02:a0"
+    }
   }
 }
