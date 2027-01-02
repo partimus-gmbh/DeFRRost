@@ -74,13 +74,22 @@ def the_role_moves(way, rate, record):
     host.check(watch, record, "back, %s, %s" % (way, rate), 2000)
 
 
+def who_forwards():
+    """The leaves that forward. They are asked in turn, and the role can move in between, so
+    with two of them the first one is asked again behind the second."""
+    now = [leaf for leaf in MEMBER if forwards(leaf)]
+    if len(now) < 2:
+        return now
+    return [leaf for leaf in now[:-1] if forwards(leaf)] + now[-1:]
+
+
 def nobody_hears(rate, record):
     "Each leaf gives the role away once at most, and then one keeps it."
     for leaf in MEMBER:
         host.lacp_lost(True, leaf=leaf)
     roles = [["leaf1"]]
     for _ in range((LOST[rate] + 30) * 2):
-        now = [leaf for leaf in MEMBER if forwards(leaf)]
+        now = who_forwards()
         assert len(now) < 2, now
         if now and now != roles[-1]:
             roles.append(now)

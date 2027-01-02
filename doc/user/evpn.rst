@@ -4430,6 +4430,9 @@ What zebra keeps for itself
   are back, or after a minute. A ``bias-drop`` or a ``non-df-drop`` that zebra
   finds then says that the segment had another node. Another node is back with
   its Ethernet segment route (Type 4), its Ethernet A-D routes can come later.
+  A ``non-df-drop`` that zebra finds waits for its own port alone: it goes when bgpd
+  has said for each EVI there who forwards, and every node that the port has a
+  ``bias-drop`` for was back, with one of them at the segment now.
   An outside program that takes out such a drop while zebra starts, just when zebra
   has written one of its own for another node, can make zebra wait the whole minute.
 - A tc client of zebra's ZAPI is refused a filter with a preference or a handle

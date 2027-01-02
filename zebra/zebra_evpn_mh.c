@@ -1792,7 +1792,7 @@ static bool zebra_evpn_es_role_same(const struct zevpn_role_answer *a,
 				    const struct zevpn_role_answer *b)
 {
 	if (a->role != b->role || a->reason != b->reason || a->some != b->some ||
-	    a->peer_count != b->peer_count)
+	    a->said_all != b->said_all || a->peer_count != b->peer_count)
 		return false;
 	if (zevpn_role_too_many_peers(a))
 		return true;
@@ -1836,16 +1836,20 @@ static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi)
 			      evpn_port_forwards(&es->port_lock, es->entry, es_evi->df_said.word) &&
 			      zebra_evpn_lease_opens(es);
 	const bool said = announced && es_evi->df_said.word != EVPN_DF_WORD_NONE;
-	const bool moved = attached != es_evi->df_counted || forwards != es_evi->df_forwards;
+	const bool kept = said && es_evi->df_said.kept;
+	const bool moved = attached != es_evi->df_counted || forwards != es_evi->df_forwards ||
+			   kept != es_evi->df_kept;
 	const bool heard = said != es_evi->df_heard || announced != es_evi->df_announced;
 
 	es->df_evis += attached - es_evi->df_counted;
 	es->df_announced += announced - es_evi->df_announced;
 	es->df_heard += said - es_evi->df_heard;
+	es->df_kept += kept - es_evi->df_kept;
 	es->df_forwarding += forwards - es_evi->df_forwards;
 	es_evi->df_counted = attached;
 	es_evi->df_announced = announced;
 	es_evi->df_heard = said;
+	es_evi->df_kept = kept;
 	es_evi->df_forwards = forwards;
 	es->df_moved |= moved;
 	zevpn_hosts_changed(es_evi);
@@ -1968,6 +1972,7 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 		.evis = es->df_evis,
 		.evis_announced = es->df_announced,
 		.evis_said = es->df_heard,
+		.evis_kept = es->df_kept,
 		.evis_forwarding = es->df_forwarding,
 	};
 	struct zevpn_role_peer *peers;
