@@ -775,16 +775,10 @@ static enum zebra_evpn_rcv_force zebra_evpn_rcv_route_force(const struct zebra_e
 		return zebra_evpn_rcv_flags_static(zevpn, r->flags)
 			       ? ZEBRA_EVPN_RCV_STATIC_ON_SEGMENT
 			       : ZEBRA_EVPN_RCV_SEGMENT_NOT_READY;
-	if (CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL)) {
-		if (outcome == ZEBRA_EVPN_RCV_SYNC &&
-		    CHECK_FLAG(mac->flags, ZEBRA_MAC_ALL_PEER_FLAGS))
-			return ZEBRA_EVPN_RCV_IN_FORCE;
-		return ZEBRA_EVPN_RCV_HOST;
-	}
-	if (outcome == ZEBRA_EVPN_RCV_SYNC || !CHECK_FLAG(mac->flags, ZEBRA_MAC_REMOTE) ||
-	    CHECK_FLAG(mac->flags, ZEBRA_MAC_AUTO))
-		return ZEBRA_EVPN_RCV_WAITING;
-	return ZEBRA_EVPN_RCV_IN_FORCE;
+	if (r->applied == outcome && zebra_evpn_mac_route_has(mac))
+		return ZEBRA_EVPN_RCV_IN_FORCE;
+	return CHECK_FLAG(mac->flags, ZEBRA_MAC_LOCAL) ? ZEBRA_EVPN_RCV_HOST
+						       : ZEBRA_EVPN_RCV_WAITING;
 }
 
 void zebra_evpn_rcv_route_show(struct vty *vty, json_object *json, const struct zebra_mac *mac)

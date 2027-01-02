@@ -2418,12 +2418,12 @@ static void check_segment(const char *name, const struct interface *port, const 
 static const esi_t local_esi = { { 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9 } };
 static const esi_t remote_esi = { { 0x00, 9, 9, 9, 9, 9, 9, 9, 9, 9 } };
 
-/* A port with the local segment, its delay before the first election over */
-static struct interface *segment_new(void)
+/* A port on the segment, its delay before the first election over */
+static struct interface *segment_port_new(const esi_t *segment)
 {
 	struct interface *port = dev_new("bond1", ZEBRA_IF_BOND, VRF_DEFAULT);
 	struct zebra_if *zif = port->info;
-	esi_t esi = local_esi;
+	esi_t esi = *segment;
 
 	set_up(port, true);
 	zebra_evpn_if_init(zif);
@@ -2431,6 +2431,11 @@ static struct interface *segment_new(void)
 	assert(zif->es_info.es);
 	event_cancel(&zif->es_info.es->df_delay_timer);
 	return port;
+}
+
+static struct interface *segment_new(void)
+{
+	return segment_port_new(&local_esi);
 }
 
 /* The underlay's VRF loses its name and gets it back, each seen with another VRF's event. */
@@ -5502,14 +5507,19 @@ static void word_ended(void)
 	bgpd_says(s);
 }
 
-/* The host i of the segment, which 192.0.2.9 reports in the session. */
-static void word_host(unsigned int i, uint32_t session)
+/* The host i of the segment, which reporter reports in the session. */
+static void word_host_of(unsigned int i, const char *reporter, uint32_t session)
 {
 	struct ipaddr vtep, none = { .ipa_type = IPADDR_V4 };
 
-	str2ipaddr("192.0.2.9", &vtep);
+	str2ipaddr(reporter, &vtep);
 	zebra_evpn_rem_macip_add(101, &word_macs[i], 0, NULL, 0, 0, 0, &none, &remote_esi, &vtep,
 				 session);
+}
+
+static void word_host(unsigned int i, uint32_t session)
+{
+	word_host_of(i, "192.0.2.9", session);
 }
 
 static void words_nodes(void)
@@ -5608,6 +5618,81 @@ static void words_rows(void)
 	word_put(s, &remote_esi, "192.0.2.11", "192.0.2.10", "");
 	bgpd_says(s);
 	check_word("word: a message that ends behind its first record, that one stands", 0,
+		   "192.0.2.11 then 192.0.2.10: 192.0.2.11");
+}
+
+/* The host 0 speaks at the port, or its row there ends */
+static void word_host_here(struct interface *port, bool here)
+{
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(101);
+	struct zebra_mac *mac = zebra_evpn_mac_lookup(zevpn, &word_macs[0]);
+
+	if (here)
+		zebra_evpn_add_update_local_mac(zevpn, port, &word_macs[0], 11, false, false,
+						false, mac);
+	else
+		zebra_evpn_del_local_mac(zevpn, mac, false);
+}
+
+/*
+ * Two facts at once: a host of the segment is at a port of this node for a while,
+ * and what bgpd says meanwhile of the segment, or of the host, is not lost. The
+ * kept route comes into force again and goes by the word of then.
+ */
+static void words_host_rows(void)
+{
+	uint32_t session = zserv_client_number(zserv_find_client(ZEBRA_ROUTE_BGP, 0));
+	struct interface *port;
+
+	words_begin_rows();
+	port = bridge_port(dev_new("host-port", ZEBRA_IF_OTHER, VRF_DEFAULT));
+	word_said("192.0.2.10", "192.0.2.11", "");
+	check_word("word, host here: before that it goes by the word", 0, BY_WORD);
+	word_host_here(port, true);
+	check_word("word, host here: it has no way to the segment", 0, "no way");
+	word_said("192.0.2.11", "192.0.2.10", "");
+	check_word("word, host here: nor by another word", 0, "no way");
+	word_host_here(port, false);
+	check_word("word, host here: it ends, the route goes by the new word", 0,
+		   "192.0.2.11 then 192.0.2.10: 192.0.2.11");
+
+	word_host_here(port, true);
+	word_ended();
+	word_host_of(0, "192.0.2.11", session);
+	check_word("word, host here: the word ends, another node reports the host", 0, "no way");
+	word_host_here(port, false);
+	check_word("word, host here: it ends, the route goes to the node that reports it", 0,
+		   "192.0.2.11 then (null): 192.0.2.11");
+
+	word_host_here(port, true);
+	word_said("192.0.2.10", "192.0.2.11", "");
+	segment_peer(&remote_esi, "192.0.2.10", false);
+	check_word("word, host here: the first node of the word leaves", 0, "no way");
+	word_host_here(port, false);
+	check_word("word, host here: it ends, the group has the second node", 0,
+		   "192.0.2.10 then 192.0.2.11: 192.0.2.11");
+}
+
+/*
+ * This node comes to the segment itself, and the host speaks at its port there: the
+ * MAC stays on the segment all the time, and has a way only while it is a remote one.
+ */
+static void words_own_port_rows(void)
+{
+	struct interface *port;
+
+	words_begin_rows();
+	word_said("192.0.2.10", "192.0.2.11", "");
+	check_word("word, own port: before that it goes by the word", 0, BY_WORD);
+	port = bridge_port(segment_port_new(&remote_esi));
+	check_word("word, own port: this node comes to the segment, the host is still remote", 0,
+		   BY_WORD);
+	word_host_here(port, true);
+	check_word("word, own port: the host speaks there, it has no way", 0, "no way");
+	word_said("192.0.2.11", "192.0.2.10", "");
+	check_word("word, own port: nor by another word", 0, "no way");
+	word_host_here(port, false);
+	check_word("word, own port: it ends, the route goes by the new word", 0,
 		   "192.0.2.11 then 192.0.2.10: 192.0.2.11");
 }
 
@@ -5890,6 +5975,8 @@ int main(int argc, char **argv)
 	in_child("asked: the cases ran to their end", asked_rows);
 
 	in_child("word: the cases ran to their end", words_rows);
+	in_child("word, host here: the cases ran to their end", words_host_rows);
+	in_child("word, own port: the cases ran to their end", words_own_port_rows);
 	in_child("word, instance: the cases ran to their end", words_instance_rows);
 	in_child("word, bridge domain over: the cases ran to their end", words_end_rows);
 	in_child("word, session end: the cases ran to their end", words_session_rows);

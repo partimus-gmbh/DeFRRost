@@ -3242,8 +3242,11 @@ static void check_route_shown(const char *name, const char *want)
 /* The route is kept while something stands against it, the show says what */
 static void route_shown(void)
 {
+	static const esi_t third = { { 0x00, 7, 7, 7, 7, 7, 7, 7, 7, 7 } };
 	struct zebra_evpn_es *es = zebra_evpn_es_find(&own);
 	struct zserv *bgpd = bgpd_new();
+	struct ipaddr from = vtep(7);
+	struct interface *port;
 
 	SET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
 	bgpd->number = 6;
@@ -3298,6 +3301,40 @@ static void route_shown(void)
 	session_ends();
 	work();
 	holds("nothing is left of the route", !mac());
+
+	/*
+	 * A peer that had the host active is believed for a while when its route is
+	 * over. A route of another segment that loses in that time is not in force.
+	 */
+	zebra_evpn_mh_mac_holdtime_update(NULL, 60, false);
+	port = dev_new("bond4", ZEBRA_IF_BOND);
+	port_in(port);
+	zebra_evpn_if_init(port->info);
+	zebra_evpn_es_attach(port->info, &third, EVPN_MH_DF_PREF_DEFAULT);
+	zebra_evpn_vl_mbr_ref(10, port->info);
+	SET_FLAG(zebra_evpn_es_find(&third)->flags, ZEBRA_EVPNES_READY_FOR_BGP);
+	row_told(bond, "learned");
+	said_with(6800, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_route_shown("a peer has the host active", "192.0.2.7 segment in force");
+	zebra_evpn_rem_macip_del(100, &addr, 0, NULL, &from, 6);
+	check_route_shown("its route is over, it is believed for a while", "-");
+	said_with(6700, ZEBRA_MACIP_TYPE_SYNC_PATH, &third);
+	check_route_shown("an older route of another segment comes then",
+			  "192.0.2.7 segment not, host");
+	said_with(6810, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	check_route_shown("the peer has the host again", "192.0.2.7 segment in force");
+	said_with(6710, ZEBRA_MACIP_TYPE_SYNC_PATH, &third);
+	check_route_shown("the older one comes in its place", "192.0.2.7 segment not, host");
+	said_with(6820, ZEBRA_MACIP_TYPE_SYNC_PATH, &own);
+	said_with(6820, ZEBRA_MACIP_TYPE_SYNC_PATH | ZEBRA_MACIP_TYPE_PROXY_ADVERT, &own);
+	check_route_shown("the peer has it from another node", "192.0.2.7 segment in force");
+	session_ends();
+	zebra_evpn_del_local_mac(evpn, mac(), true);
+	all_done();
+	zebra_evpn_vl_mbr_deref(10, port->info);
+	zebra_evpn_es_detach(((struct zebra_if *)port->info)->es_info.es);
+	zebra_evpn_mh_mac_holdtime_update(NULL, 0, false);
+	holds("nothing is left of the two routes", !mac());
 
 	UNSET_FLAG(evpn->flags, ZEVPN_READY_FOR_BGP);
 	UNSET_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP);
