@@ -11,6 +11,7 @@ leaf it is a loop. zebra holds its link down for as long as the port is in a bri
 itself or by a VLAN device on it.
 """
 
+import contextlib
 import itertools
 import json
 import os
@@ -48,6 +49,8 @@ REASON = "evpn-segment-not-a-bond"
 ZEBRA_PID = "/var/run/frr/zebra.pid"
 # a port of leaf1 that leads to nobody
 PORT = "swp5"
+# so often a commit is made and taken back where frames could slip through
+TURNS = 20
 CLOSED = {
     "single-active": {"mode": "single-active"},
     "disabled": {"admin_state": "disable"},
@@ -379,17 +382,13 @@ def test_port_is_renamed_from_one_entry_to_another(leaves):
     assert not links_up(said), links_up(said)
 
 
-def test_commit_takes_the_entry_of_the_bond_away(tgen, leaves):
-    """The bond has an entry that closes it, and its member another one. When the first
-    goes nothing passes: the member is held before the segment leaves the bond."""
-    leaf1 = leaves[0]
-    esi = ESI[:-1] + "5"
-    # the log says when the segment leaves the bond
-    leaf1.vtysh_cmd("debug zebra evpn mh es", daemon="zebra")
+def bond_of_port(leaf1):
+    "bond5 with PORT as its member. Gives what says how many frames of o1 went out there."
     new_port(leaf1)
+    # the bond looks at its link so often that it passes frames at once
     run(
         leaf1,
-        "ip link add bond5 type bond mode active-backup miimon 100",
+        "ip link add bond5 type bond mode active-backup miimon 1",
         "ip link set %s down" % PORT,
         "ip link set %s master bond5" % PORT,
         "tc qdisc add dev %s-far clsact" % PORT,
@@ -405,11 +404,12 @@ def test_commit_takes_the_entry_of_the_bond_away(tgen, leaves):
             for action in entry.get("options", {}).get("actions", [])
         )
 
-    configure(leaf1, port="bond5", esi=esi, admin_state="disable")
-    configure(leaf1, port=PORT, mode="single-active")
-    trunk(leaf1, "bond5", VLANS)
-    is_now(leaf1, UP)
-    time.sleep(1)
+    return passed
+
+
+@contextlib.contextmanager
+def host_sends(tgen):
+    "o1 sends in each VLAN without a break."
     out = os.path.join(tgen.logdir, "away")
     sending = tgen.gears["o1"].popen(
         "exec python3 %s send --dev o1-eth0 --sender 21 --mac %s --vlans %s --interval 1"
@@ -418,22 +418,40 @@ def test_commit_takes_the_entry_of_the_bond_away(tgen, leaves):
     )
     try:
         time.sleep(1)
+        yield
+    finally:
+        sending.send_signal(signal.SIGTERM)
+        sending.wait(timeout=30)
+
+
+def test_commit_takes_the_entry_of_the_bond_away(tgen, leaves):
+    """The bond has an entry that closes it, and its member another one. When the first
+    goes nothing passes: the member is held before the segment leaves the bond. When it
+    comes back nothing passes: the member is held until the bond is closed."""
+    leaf1 = leaves[0]
+    esi = ESI[:-1] + "5"
+    # the log says when the segment leaves the bond
+    leaf1.vtysh_cmd("debug zebra evpn mh es", daemon="zebra")
+    passed = bond_of_port(leaf1)
+    configure(leaf1, port="bond5", esi=esi, admin_state="disable")
+    configure(leaf1, port=PORT, mode="single-active")
+    trunk(leaf1, "bond5", VLANS)
+    is_now(leaf1, UP)
+    time.sleep(1)
+    with host_sends(tgen):
         assert passed() == 0, "the bond is not closed"
-        for _ in range(5):
+        for turn in range(TURNS):
             no_segment(leaf1, "bond5")
             is_now(leaf1, HELD)
-            assert passed() == 0, "a frame passed"
+            assert passed() == 0, "a frame passed at the held port, turn %d" % turn
             configure(leaf1, port="bond5", esi=esi, admin_state="disable")
             is_now(leaf1, UP)
-            time.sleep(0.5)
-            assert passed() == 0, "a frame passed"
+            time.sleep(0.2)
+            assert passed() == 0, "a frame passed at the closed bond, turn %d" % turn
         # and the count is one: without both entries the port is open
         no_segment(leaf1, PORT)
         no_segment(leaf1, "bond5")
         within(15, lambda: None if passed() else "nothing", "the port is open")
-    finally:
-        sending.send_signal(signal.SIGTERM)
-        sending.wait(timeout=30)
 
     path = os.path.join(leaf1.gearlogdir, "zebra.log")
     with open(path, encoding="utf-8", errors="replace") as lines:
@@ -444,7 +462,33 @@ def test_commit_takes_the_entry_of_the_bond_away(tgen, leaves):
             and ": the link is held down (%s)" % REASON in line
             or "local es %s del" % esi in line
         ]
-    assert order[-11:-1] == ["held", "left"] * 5, order
+    assert order[-2 * TURNS - 1 : -1] == ["held", "left"] * TURNS, order
+
+
+def test_commit_gives_the_segment_to_the_bond(tgen, leaves):
+    """The entry names the member, and a commit makes it name the bond, as the log advises.
+    The port is closed in front of it and behind it, so nothing passes in between."""
+    leaf1 = leaves[0]
+    esi = ESI[:-1] + "5"
+
+    passed = bond_of_port(leaf1)
+    configure(leaf1, port=PORT, esi=esi, admin_state="disable")
+    trunk(leaf1, "bond5", VLANS)
+    is_now(leaf1, HELD)
+    # the bond was in the bridge for a moment before zebra knew
+    before = passed()
+    with host_sends(tgen):
+        assert passed() == before, "the port is not held"
+        for turn in range(TURNS):
+            configure(leaf1, port="bond5", instead=PORT, esi=esi, admin_state="disable")
+            is_now(leaf1, UP)
+            time.sleep(0.2)
+            assert passed() == before, "a frame passed at the bond, turn %d" % turn
+            configure(leaf1, port=PORT, instead="bond5", esi=esi, admin_state="disable")
+            is_now(leaf1, HELD)
+            assert passed() == before, "a frame passed at the member, turn %d" % turn
+        no_segment(leaf1, PORT)
+        within(15, lambda: None if passed() > before else "nothing", "the port is open")
 
 
 #

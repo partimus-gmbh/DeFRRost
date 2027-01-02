@@ -43,6 +43,8 @@ struct zebra_es_plan_port {
 	bool bridged;
 	/* it is a member of a bond that an entry closes: the segment there does it */
 	bool closed_by_bond;
+	/* nobody has seen the filters of that segment yet */
+	bool bond_unjudged;
 	ifindex_t ifindex;
 };
 
@@ -111,7 +113,9 @@ enum zebra_es_plan_turn {
 
 /*
  * The link of a device is held or not, and is to be the other way from this turn on.
- * entry: the one that names the device, or NULL.
+ * entry: the one that names the device, and its port. Without one it names no interface.
+ * Where the segment of its bond closes the port from now on, the link stays down until the
+ * filters there are seen.
  */
 bool zebra_es_plan_hold_turns(const struct zebra_es_plan_entry *entry, bool held,
 			      enum zebra_es_plan_turn turn);

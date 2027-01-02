@@ -4170,6 +4170,128 @@ static bool port_shut(void)
 	return shut_is(&s, PORT, false) && ok;
 }
 
+static bool rows_seen_is(struct scene *s, bool want)
+{
+	struct zevpn_dp_verdict verdict;
+	struct seen_by v;
+	bool seen;
+
+	scene_enter(s);
+	view_make(&v, s);
+	if (s->loop.phase == ZEVPN_DP_LOOKING)
+		v.pass = (struct zevpn_dp_pass){};
+	zevpn_dp_verdict(&verdict, &v.view, &s->es, s->now);
+	seen = zevpn_dp_rows_seen(&verdict);
+	darr_free(v.evidence.devs);
+	scene_fini(s);
+	if (seen != want)
+		fprintf(stderr, "rows seen: %d, state %d, reason %d\n", seen, verdict.state,
+			verdict.reason_count ? (int)verdict.reasons[0].kind : -1);
+	return seen == want;
+}
+
+/* What holds the link of a closed port may go when the pass has shown that the rows are there. */
+static bool port_rows_seen(void)
+{
+	struct zevpn_dp_verdict verdict = { .reason_count = 1 };
+	struct scene s = scene_shut();
+	unsigned int hide = 0;
+	bool ok = rows_seen_is(&s, true);
+
+	s = scene_bare();
+	close_port(&s);
+	ok = rows_seen_is(&s, false) && ok;
+	s = scene_shut();
+	show_open(&s, 10);
+	memset(&s.es.vlans.answers, 0, sizeof(s.es.vlans.answers));
+	ok = rows_seen_is(&s, false) && ok;
+	s = scene_shut();
+	s.es.changes = s.es.changes_began + 1;
+	ok = rows_seen_is(&s, false) && ok;
+	s = scene_shut();
+	look_of(&s, PORT)->error = EIO;
+	ok = rows_seen_is(&s, false) && ok;
+	s = scene_shut();
+	s.loop.phase = ZEVPN_DP_LOOKING;
+	ok = rows_seen_is(&s, false) && ok;
+
+	/* what the next pass can say more of hides a row, a filter of another does not */
+	for (int kind = 0; kind < ZEVPN_DP_REASON_MAX; kind++) {
+		verdict.reasons[0].kind = kind;
+		if (!zevpn_dp_rows_seen(&verdict))
+			hide++;
+		else
+			ok = zevpn_dp_reason_state(kind) != ZEVPN_DP_IN_PROGRESS && ok;
+	}
+	verdict.reasons[0].kind = ZEVPN_DP_REASON_FOREIGN;
+	return zevpn_dp_rows_seen(&verdict) && hide == 10 && ok;
+}
+
+static bool covered_is(struct scene s, enum zebra_evpn_es_covered *covered,
+		       enum zebra_evpn_es_covered want)
+{
+	struct zevpn_dp_picture picture;
+	struct zevpn_dp_verdict verdict;
+	struct seen_by v;
+
+	scene_enter(&s);
+	view_make(&v, &s);
+	zevpn_dp_picture_make(&picture, &v.view, s.now);
+	zevpn_dp_picture_verdict(&verdict, &picture, &s.es);
+	*covered = zevpn_dp_covered_step(*covered, &verdict, &picture, &s.es);
+	zevpn_dp_picture_fini(&picture);
+	darr_free(v.evidence.devs);
+	scene_fini(&s);
+	if (*covered != want)
+		fprintf(stderr, "covered: %d, not %d, reason %d\n", *covered, want,
+			verdict.reason_count ? (int)verdict.reasons[0].kind : -1);
+	return *covered == want;
+}
+
+static struct scene scene_shut_bare(void)
+{
+	struct scene s = scene_bare();
+
+	close_port(&s);
+	memset(&s.es.vlans.answers, 0, sizeof(s.es.vlans.answers));
+	return s;
+}
+
+/*
+ * The link of the port was held by the zebra before, or by this one while the port was one
+ * that no filter covers. It may go up behind the pass that shows the port closed.
+ */
+static bool port_covered(void)
+{
+	enum zebra_evpn_es_covered covered = ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
+	bool ok = covered_is(scene_shut_bare(), &covered, ZEBRA_EVPN_ES_COVERED_NOT_KNOWN);
+
+	ok = covered_is(scene_shut_bare(), &covered, ZEBRA_EVPN_ES_COVERED_NOT_KNOWN) && ok;
+	ok = covered_is(scene_shut(), &covered, ZEBRA_EVPN_ES_COVERED_BY_FILTERS) && ok;
+	/* it has been up since, and a row that is lost sets no link down */
+	ok = covered_is(scene_shut_bare(), &covered, ZEBRA_EVPN_ES_COVERED_BY_FILTERS) && ok;
+
+	/* an open port is known at once, its frames are no reason to hold it */
+	covered = ZEBRA_EVPN_ES_COVERED_NOT_KNOWN;
+	ok = covered_is(scene_bare(), &covered, ZEBRA_EVPN_ES_COVERED_BY_FILTERS) && ok;
+
+	for (unsigned int i = 0; i < 3; i++) {
+		const enum zebra_evpn_es_covered from = i;
+
+		covered = zevpn_dp_covered_entry(from, EVPN_ES_ENTRY_ALL_ACTIVE,
+						 EVPN_ES_ENTRY_SINGLE_ACTIVE);
+		ok = covered_is(scene_shut_bare(), &covered, ZEBRA_EVPN_ES_COVERED_NOT_KNOWN) && ok;
+		ok = covered_is(scene_shut(), &covered, ZEBRA_EVPN_ES_COVERED_BY_FILTERS) && ok;
+		ok = zevpn_dp_covered_entry(from, EVPN_ES_ENTRY_SINGLE_ACTIVE,
+					    EVPN_ES_ENTRY_DISABLED) == from &&
+		     ok;
+		ok = zevpn_dp_covered_entry(from, EVPN_ES_ENTRY_DISABLED,
+					    EVPN_ES_ENTRY_ALL_ACTIVE) == from &&
+		     ok;
+	}
+	return ok;
+}
+
 /* A port that was closed and whose segment is all-active now, or that has none. */
 static bool port_left(void)
 {
@@ -5378,6 +5500,8 @@ int main(void)
 	check("shut: a port whose VLANs are closed, all of them", port_shut());
 	check("shut: a port that was closed before, none of its rows", port_left());
 	check("shut: a port that had no row, and that no pass asks", port_left_unasked());
+	check("seen: the rows of a closed port", port_rows_seen());
+	check("covered: a held port, at the start and as one that becomes closed", port_covered());
 	printf("%lu inputs, %lu steps, %lu evidence events, %lu index passes, %lu loop events\n",
 	       inputs, steps, evidences, index_passes, orders);
 
