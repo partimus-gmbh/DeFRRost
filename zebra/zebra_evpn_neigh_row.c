@@ -22,6 +22,11 @@ DEFINE_MTYPE_STATIC(ZEBRA, ZNEIGH_ROW, "EVPN neighbor row");
 	(NUD_PERMANENT | NUD_NOARP | NUD_REACHABLE | NUD_STALE | NUD_DELAY | NUD_PROBE)
 /* The kernel asks and ages the host of such a row */
 #define STATES_KEPT (NUD_REACHABLE | NUD_STALE | NUD_DELAY | NUD_PROBE)
+/*
+ * The kernel has the MAC of such a row and no answer to wait for. In NUD_DELAY somebody has sent
+ * to the host: the kernel is going to ask it in some seconds and tells nobody until then
+ */
+#define STATES_UNASKED (NUD_STALE | NUD_DELAY)
 
 static bool mac_same(const struct ethaddr *a, const struct ethaddr *b)
 {
@@ -258,7 +263,7 @@ static bool row_loses_mark(const struct zneigh_row *row, const struct zneigh_wis
 static bool row_to_question(const struct zneigh_row *row, const struct zneigh_wish *wish)
 {
 	return wish->question && (row->whose == ZNEIGH_HOSTS || row->whose == ZNEIGH_SYNC) &&
-	       CHECK_FLAG(row->state, NUD_STALE) && mac_same(&row->mac, &wish->mac);
+	       CHECK_FLAG(row->state, STATES_UNASKED) && mac_same(&row->mac, &wish->mac);
 }
 
 /*
@@ -604,7 +609,7 @@ bool zneigh_row_answers(const struct zneigh_row *row)
 
 bool zneigh_row_silent(const struct zneigh_row *row, const struct ethaddr *mac)
 {
-	return !mac_same(&row->mac, mac) || CHECK_FLAG(row->state, NUD_STALE);
+	return !mac_same(&row->mac, mac) || CHECK_FLAG(row->state, STATES_UNASKED);
 }
 
 enum zaddr_spoke zneigh_row_spoke(const struct zneigh_row *row)
@@ -720,7 +725,7 @@ static enum zfdb_dev_msg op_write(struct zneigh_operation *op, enum zneigh_phase
 
 	/* with this MAC in any other state the kernel asks already, or has an answer */
 	op->questions = wish->question && !(mac_same(&op->found.mac, &wish->mac) &&
-					    !CHECK_FLAG(op->found.state, NUD_STALE));
+					    !CHECK_FLAG(op->found.state, STATES_UNASKED));
 	/* it asks another host: a write leaves that question on its way, with the new MAC */
 	op->result.unasked = op->questions && CHECK_FLAG(op->found.state, NUD_PROBE);
 	if (op->result.unasked)

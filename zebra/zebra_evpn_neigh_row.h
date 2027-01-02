@@ -265,9 +265,11 @@ struct zneigh_wish {
 	/* kernel, with ask: zebra's question has ended without an answer, one more is due */
 	bool again;
 	/*
-	 * sync, and kernel with a MAC: the host is asked if its row is a stale one with this
-	 * MAC, directly behind the look that shows it so. The result says whether it was. In
-	 * any other row the kernel finds something out by itself, and tells of it
+	 * sync, and kernel with a MAC: the host is asked if its row has this MAC and the kernel
+	 * does not ask it yet, directly behind the look that shows it so. The result says
+	 * whether it was. That the kernel is going to ask, as somebody sends to the host, is no
+	 * reason to wait: where packets go to the host all the time it is always so. In any
+	 * other row the kernel finds something out by itself, and tells of it
 	 */
 	uint32_t question;
 };
@@ -470,7 +472,7 @@ extern bool zneigh_announced(const struct zneigh_facts *facts, const struct znei
 extern bool zneigh_row_answers(const struct zneigh_row *row);
 /*
  * The kernel has no answer of a host with this MAC in the row and does not ask it: the row
- * is stale, or it is another one that zebra has written over since
+ * is stale, or the kernel is going to ask, or it is another one that zebra has written over since
  */
 extern bool zneigh_row_silent(const struct zneigh_row *row, const struct ethaddr *mac);
 extern enum zaddr_spoke zneigh_row_spoke(const struct zneigh_row *row);

@@ -1060,7 +1060,11 @@ tests_zebra_test_evpn_neigh_ask_LDADD = $(ALL_TESTS_LDADD)
 tests_zebra_test_evpn_neigh_ask_SOURCES = \
 	tests/zebra/test_evpn_neigh_ask.c \
 	zebra/zebra_evpn_addr_owner.c \
+	zebra/zebra_evpn_fdb.c \
+	zebra/zebra_evpn_fdb_obj.c \
 	zebra/zebra_evpn_neigh_ask.c \
+	zebra/zebra_evpn_neigh_row.c \
+	zebra/zebra_evpn_pace.c \
 	# end
 EXTRA_DIST += \
 	tests/zebra/test_evpn_neigh_ask.py \
