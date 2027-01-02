@@ -1055,6 +1055,226 @@ static bool route_changes_reach_each_question(void)
 	return route_changes(questions_follow);
 }
 
+/*
+ * Entries that change hands: one that is with the dataplane says nothing, and
+ * one that goes answers until the RIB looks at the prefix.
+ */
+
+static struct route_node *node_of(const char *prefix)
+{
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	return srcdest_rnode_get(zvrf_default.table[AFI_IP][SAFI_UNICAST], &p, NULL);
+}
+
+/* the route in place of the prefix's one is with the dataplane */
+static struct route_node *route_replaced(const char *prefix, uint32_t metric)
+{
+	struct route_node *rn = route_put(prefix, ZEBRA_ROUTE_STATIC, metric, false);
+	struct route_entry *re = route_of(prefix);
+
+	UNSET_FLAG(re->status, ROUTE_ENTRY_INSTALLED);
+	SET_FLAG(re->status, ROUTE_ENTRY_QUEUED);
+	return rn;
+}
+
+/* the dataplane has the route in the kernel, or could not put it there */
+static void route_result(const char *prefix, bool done)
+{
+	struct route_entry *re = route_of(prefix);
+
+	UNSET_FLAG(re->status, ROUTE_ENTRY_QUEUED);
+	SET_FLAG(re->status, done ? ROUTE_ENTRY_INSTALLED : ROUTE_ENTRY_FAILED);
+	route_changed(node_of(prefix), false);
+}
+
+/* a session with an answer of a route, which is not counted any more */
+static struct zserv *session_with_a_route(void)
+{
+	struct zserv *bgp = session(ZEBRA_ROUTE_BGP, 1);
+
+	route_add(RESOLVING, ZEBRA_ROUTE_STATIC, 10, false);
+	ask(bgp, PLAIN, 1);
+	assert(answered_resolved(bgp) == 1);
+	forget();
+	return bgp;
+}
+
+static bool result_of_a_replaced_route(void)
+{
+	struct zserv *bgp = session_with_a_route();
+
+	/* the result of the route before it, which nobody owns any more */
+	route_changed(route_replaced(RESOLVING, 10), false);
+	if (!expect(!answered(bgp), "%u answers while the route is replaced", answered(bgp)))
+		return false;
+	route_result(RESOLVING, true);
+	return expect(!answered(bgp), "%u answers, and nothing changed", answered(bgp));
+}
+
+static bool replaced_by_another(void)
+{
+	struct zserv *bgp = session_with_a_route();
+
+	route_changed(route_replaced(RESOLVING, 20), false);
+	route_result(RESOLVING, true);
+	return expect(answered(bgp) == 1 && answer(bgp, 0)->nexthops &&
+			      answer(bgp, 0)->metric == 20,
+		      "%u answers, not the new route alone", answered(bgp));
+}
+
+static bool register_while_replaced(void)
+{
+	struct zserv *bgp = session_with_a_route();
+	struct zserv *pim = session(ZEBRA_ROUTE_PIM, 2);
+
+	route_replaced(RESOLVING, 10);
+	ask(pim, PLAIN, 2);
+	if (!expect(!answered(bgp) && !answered(pim), "%u and %u answers before the result",
+		    answered(bgp), answered(pim)))
+		return false;
+	/* a repeated register is no way to an answer from nothing */
+	ask(pim, PLAIN, 3);
+	if (!expect(!answered(pim), "a repeated register has %u answers", answered(pim)))
+		return false;
+	route_result(RESOLVING, true);
+	return expect(answered(pim) == 1 && answered_to(pim, PLAIN, 3) == 1 &&
+			      answered_resolved(pim) == 1,
+		      "%u answers, %u with a next hop", answered(pim), answered_resolved(pim)) &&
+	       expect(answered(bgp) == answered_resolved(bgp), "no route for the other session");
+}
+
+static bool register_and_the_route_fails(void)
+{
+	struct zserv *bgp = session(ZEBRA_ROUTE_BGP, 1);
+
+	route_replaced(RESOLVING, 10);
+	ask(bgp, PLAIN, 1);
+	if (!expect(!answered(bgp), "%u answers before the result", answered(bgp)))
+		return false;
+	route_result(RESOLVING, false);
+	return expect(answered(bgp) == 1 && !answered_resolved(bgp),
+		      "%u answers, %u with a next hop", answered(bgp), answered_resolved(bgp));
+}
+
+static bool replacement_fails(void)
+{
+	struct zserv *bgp = session_with_a_route();
+
+	route_changed(route_replaced(RESOLVING, 10), false);
+	if (!expect(!answered(bgp), "%u answers before the result", answered(bgp)))
+		return false;
+	route_result(RESOLVING, false);
+	return expect(answered(bgp) == 1 && !answered_resolved(bgp),
+		      "%u answers, %u with a next hop", answered(bgp), answered_resolved(bgp));
+}
+
+static bool replaced_over_a_covering_route(void)
+{
+	struct zserv *bgp = session(ZEBRA_ROUTE_BGP, 1);
+
+	route_add("192.0.0.0/16", ZEBRA_ROUTE_STATIC, 5, false);
+	route_add(RESOLVING, ZEBRA_ROUTE_STATIC, 10, false);
+	ask(bgp, PLAIN, 1);
+	forget();
+	route_changed(route_replaced(RESOLVING, 10), false);
+	if (!expect(!answered(bgp), "the covering route is told"))
+		return false;
+	route_result(RESOLVING, false);
+	return expect(answered(bgp) == 1 && answer(bgp, 0)->nexthops && answer(bgp, 0)->metric == 5,
+		      "%u answers, not the covering route alone", answered(bgp));
+}
+
+static bool route_goes_from_the_dataplane(void)
+{
+	struct zserv *bgp = session_with_a_route();
+	struct zserv *pim = session(ZEBRA_ROUTE_PIM, 2);
+
+	route_replaced(RESOLVING, 10);
+	ask(pim, PLAIN, 2);
+	forget();
+	route_del(RESOLVING);
+	return expect(answered(bgp) == 1 && answered(pim) == 1 && !answered_resolved(bgp) &&
+			      !answered_resolved(pim),
+		      "%u and %u answers", answered(bgp), answered(pim));
+}
+
+static bool node_goes_in_the_silence(void)
+{
+	struct zserv *bgp = session(ZEBRA_ROUTE_BGP, 1);
+
+	route_add(RESOLVING, ZEBRA_ROUTE_STATIC, 10, false);
+	route_add("192.0.2.8/29", ZEBRA_ROUTE_STATIC, 5, false);
+	ask(bgp, PLAIN, 1);
+	forget();
+	route_replaced(RESOLVING, 10);
+	route_del("192.0.2.8/29");
+	if (!expect(rib_gc_dest(node_of("192.0.2.8/29")), "the node of the route stays") ||
+	    !expect(!answered(bgp), "%u answers before the result", answered(bgp)))
+		return false;
+	route_result(RESOLVING, true);
+	return expect(answered(bgp) == 1 && answer(bgp, 0)->nexthops &&
+			      answer(bgp, 0)->metric == 10,
+		      "%u answers, not the covering route alone", answered(bgp));
+}
+
+static bool session_ends_in_the_silence(void)
+{
+	struct zserv *bgp = session(ZEBRA_ROUTE_BGP, 1);
+	struct zserv *pim = session(ZEBRA_ROUTE_PIM, 2);
+
+	route_replaced(RESOLVING, 10);
+	ask(bgp, PLAIN, 1);
+	ask(pim, PLAIN, 2);
+	unask(pim, PLAIN);
+	close_hooks(bgp);
+	if (!expect(!registered(bgp) && !registered(pim), "a registration stays"))
+		return false;
+	route_result(RESOLVING, true);
+	return expect(!answered(bgp) && !answered(pim), "an answer for who asks no more");
+}
+
+/* The owner sent the route again, or took it back. The RIB did not look yet. */
+static bool entry_that_goes(bool again)
+{
+	struct zserv *bgp = session_with_a_route();
+	struct zserv *pim = session(ZEBRA_ROUTE_PIM, 2);
+	rib_dest_t *dest = rib_dest_from_rnode(node_of(RESOLVING));
+	struct route_entry *old = route_of(RESOLVING), *re;
+
+	SET_FLAG(old->status, ROUTE_ENTRY_REMOVED);
+	if (again) {
+		re = zebra_rib_route_entry_new(VRF_DEFAULT, ZEBRA_ROUTE_STATIC, 0, 0, 0,
+					       RT_TABLE_MAIN, 20, 0, 1, 0);
+		SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
+		re->nhe = zebra_nhg_alloc();
+		re_list_add_head(&dest->routes, re);
+	}
+	ask(pim, PLAIN, 2);
+	return expect(answered_resolved(pim) == 1 && answered(pim) == 1,
+		      "%u answers, %u with a next hop", answered(pim), answered_resolved(pim)) &&
+	       expect(answered(bgp) == answered_resolved(bgp), "no route for the other session");
+}
+
+static bool entry_that_is_replaced(void)
+{
+	return entry_that_goes(true);
+}
+
+static bool entry_that_is_taken_back(void)
+{
+	return entry_that_goes(false);
+}
+
+static bool nothing_on_its_way(void)
+{
+	struct zserv *bgp = session(ZEBRA_ROUTE_BGP, 1);
+
+	ask(bgp, PLAIN, 1);
+	return expect(answered(bgp) == 1 && !answered_resolved(bgp), "%u answers", answered(bgp));
+}
+
 static const struct {
 	const char *name;
 	bool (*run)(void);
@@ -1105,6 +1325,24 @@ static const struct {
 	  route_changes_reach_the_others },
 	{ "a route's changes reach each question of a session once",
 	  route_changes_reach_each_question },
+	{ "the result of a replaced route says nothing of its successor",
+	  result_of_a_replaced_route },
+	{ "a route in place of another is told when it is in the kernel", replaced_by_another },
+	{ "a register while a route is replaced has its answer with the result",
+	  register_while_replaced },
+	{ "a register while the only route fails has its answer with the result",
+	  register_and_the_route_fails },
+	{ "a replacement that fails is no route", replacement_fails },
+	{ "a covering route is not told while the route is replaced",
+	  replaced_over_a_covering_route },
+	{ "a route that goes while the dataplane has it is no route",
+	  route_goes_from_the_dataplane },
+	{ "the node of the last answer goes while a covering route is with the dataplane",
+	  node_goes_in_the_silence },
+	{ "a session ends while its question has no answer yet", session_ends_in_the_silence },
+	{ "an entry that is replaced answers until the RIB looks", entry_that_is_replaced },
+	{ "an entry that is taken back answers until the RIB looks", entry_that_is_taken_back },
+	{ "no route is said at once when nothing is with the dataplane", nothing_on_its_way },
 };
 
 static void setup(void)
