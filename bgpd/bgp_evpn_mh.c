@@ -2299,8 +2299,14 @@ static inline bool bgp_evpn_is_es_local_and_non_bypass(struct bgp_evpn_es *es)
 	       !CHECK_FLAG(es->flags, BGP_EVPNES_BYPASS);
 }
 
-/* init local info associated with the ES */
-static void bgp_evpn_es_local_info_set(struct bgp *bgp, struct bgp_evpn_es *es)
+/*
+ * init local info associated with the ES
+ *
+ * An ES that becomes local in LACP bypass counts as remote. The walk below
+ * takes the hosts of a local ES out of every tenant, so both flags are set
+ * before it.
+ */
+static void bgp_evpn_es_local_info_set(struct bgp *bgp, struct bgp_evpn_es *es, bool bypass)
 {
 	bool old_is_local;
 	bool is_local;
@@ -2316,6 +2322,10 @@ static void bgp_evpn_es_local_info_set(struct bgp *bgp, struct bgp_evpn_es *es)
 
 	old_is_local = bgp_evpn_is_es_local_and_non_bypass(es);
 	SET_FLAG(es->flags, BGP_EVPNES_LOCAL);
+	if (bypass)
+		SET_FLAG(es->flags, BGP_EVPNES_BYPASS);
+	else
+		UNSET_FLAG(es->flags, BGP_EVPNES_BYPASS);
 
 	listnode_init(&es->es_listnode, es);
 	listnode_add(bgp_mh_info->local_es_list, &es->es_listnode);
@@ -2758,7 +2768,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 		es->df_pref = df_pref;
 		regen_esr = true;
 	}
-	bgp_evpn_es_local_info_set(bgp, es);
+	bgp_evpn_es_local_info_set(bgp, es, bypass);
 
 	/* import all remote Type-4 routes in the ES table */
 	if (new_es)
@@ -2772,6 +2782,7 @@ int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_
 	if (bgp_mh_info->ead_evi_adv_for_down_links)
 		bgp_evpn_local_type1_evi_route_add(bgp, es);
 
+	/* an ES that was local before: a new one has the flag already */
 	bgp_evpn_local_es_bypass_update(bgp, es, bypass);
 
 	/* If the ES link is operationally up generate EAD-ES. EAD-EVI

@@ -1828,6 +1828,8 @@ tests_bgpd_test_bgp_evpn_rt2_receive_LDFLAGS = $(AM_LDFLAGS) \
 	-Wl,--wrap=bgp_zebra_evpn_replay_request \
 	-Wl,--wrap=bgp_find_or_add_nexthop \
 	-Wl,--wrap=bgp_mac_exist \
+	-Wl,--wrap=vpn_leak_from_vrf_withdraw \
+	-Wl,--wrap=bgp_evpn_path_es_local_settle \
 	# end
 tests_bgpd_test_bgp_evpn_rt2_receive_SOURCES = \
 	tests/bgpd/test_bgp_evpn_rt2_receive.c \

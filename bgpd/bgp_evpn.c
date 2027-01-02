@@ -6378,7 +6378,7 @@ static void evpn_mpattr_encode_type5(struct stream *s, const struct prefix *p,
 	stream_putc(s, 8 + 10 + 4 + 1 + len + 3);
 	stream_put(s, prd->val, 8);
 	if (attr && bre && bre->type == OVERLAY_INDEX_ESI)
-		stream_put(s, bgp_attr_get_esi(attr), sizeof(esi_t));
+		stream_put(s, &bre->eth_s_id, sizeof(esi_t));
 	else
 		stream_put(s, 0, sizeof(esi_t));
 	stream_putl(s, p_evpn_p->prefix_addr.eth_tag);
@@ -8643,7 +8643,7 @@ void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 	safi_t safi;
 	struct bgp_dest *dest;
 	struct bgp_table *table;
-	struct bgp_path_info *pi;
+	struct bgp_path_info *pi, *nextpi;
 
 	afi = AFI_L2VPN;
 	safi = SAFI_EVPN;
@@ -8661,8 +8661,9 @@ void bgp_reimport_evpn_routes_upon_macvrf_soo_change(struct bgp *bgp,
 			p = bgp_dest_get_prefix(dest);
 			evp = (struct prefix_evpn *)p;
 
-			for (pi = bgp_dest_get_bgp_path_info(dest); pi;
-			     pi = pi->next) {
+			/* the import can move the path to the head of the list */
+			for (pi = bgp_dest_get_bgp_path_info(dest);
+			     (pi != NULL) && (nextpi = pi->next, 1); pi = nextpi) {
 				bool old_soo_fnd = false;
 				bool new_soo_fnd = false;
 

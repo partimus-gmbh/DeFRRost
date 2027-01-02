@@ -187,6 +187,26 @@ bool __wrap_bgp_mac_exist(const struct ethaddr *mac)
 	return mac_is_local && !memcmp(mac, &moving_rmac, ETH_ALEN);
 }
 
+/* the copies withdrawn from a tenant */
+static unsigned int withdrawn;
+
+void __wrap_vpn_leak_from_vrf_withdraw(struct bgp *to_bgp, struct bgp *from_bgp,
+				       struct bgp_path_info *path_vrf)
+{
+	withdrawn++;
+	__real_vpn_leak_from_vrf_withdraw(to_bgp, from_bgp, path_vrf);
+}
+
+/* the imports of the paths a neighbor sent with an identifier */
+static unsigned int imported;
+
+void __wrap_bgp_evpn_path_es_local_settle(struct bgp_path_info *pi)
+{
+	if (pi->addpath_rx_id)
+		imported++;
+	__real_bgp_evpn_path_es_local_settle(pi);
+}
+
 /* The frame. */
 
 static void check(const char *name, bool ok)
@@ -1122,14 +1142,23 @@ static void segment_copies_cases(void)
 	for (int evi = 0; evi < 2; evi++) {
 		const char *with = evi ? "with an EVI" : "without an EVI";
 
+		withdrawn = 0;
 		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
 		if (evi)
 			bgp_evpn_local_es_evi_add(base, &esi, L2VNI);
 		snprintfrr(name, sizeof(name), "a segment %s in LACP bypass", with);
 		check(name, host_copies("the bypass", 1));
+		snprintfrr(name, sizeof(name),
+			   "a segment %s in LACP bypass: no copy is withdrawn on the way", with);
+		check(name, !withdrawn);
+		withdrawn = 0;
 		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
 		snprintfrr(name, sizeof(name), "the end of LACP bypass of a segment %s", with);
 		check(name, host_copies("the end of the bypass", 0));
+		snprintfrr(name, sizeof(name),
+			   "the end of LACP bypass of a segment %s: each copy is withdrawn once",
+			   with);
+		check(name, withdrawn == array_size(moving_hosts));
 		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
 		snprintfrr(name, sizeof(name), "LACP bypass again of a segment %s", with);
 		check(name, host_copies("the bypass", 1));
@@ -1143,6 +1172,12 @@ static void segment_copies_cases(void)
 
 	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
 	check("a segment that becomes local without an EVI", host_copies("the add", 0));
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
+	bgp_evpn_local_es_del(base, &esi);
+	withdrawn = 0;
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	check("a segment that ended in LACP bypass is local again without it",
+	      host_copies("the add", 0) && withdrawn == array_size(moving_hosts));
 	bgp_evpn_local_es_del(base, &esi);
 
 	for (size_t i = 0; i < array_size(moving_hosts); i++)
@@ -1222,6 +1257,22 @@ static void segment_selection_cases(void)
 	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
 	site_none();
 	check("a segment local since the site of origin left the paths out: the selection",
+	      selected_path(&paths[0]) == ITSELF);
+	bgp_evpn_local_es_del(base, &esi);
+
+	/* the paths come while the site of origin is theirs: the segment does not know them */
+	for (size_t i = 0; i < array_size(paths); i++)
+		withdraw(&paths[i]);
+	drain(base);
+	site_own();
+	for (size_t i = 0; i < array_size(paths); i++)
+		receive(&paths[i]);
+	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
+	imported = 0;
+	site_none();
+	check("paths the site of origin left out from the start: each is imported once",
+	      imported == array_size(paths));
+	check("paths the site of origin left out from the start: the selection",
 	      selected_path(&paths[0]) == ITSELF);
 
 	for (size_t i = 0; i < array_size(paths); i++)
