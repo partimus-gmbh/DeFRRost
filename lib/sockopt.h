@@ -80,6 +80,13 @@ extern void sockopt_iphdrincl_swab_systoh(struct ip *iph);
 extern int sockopt_tcp_rtt(int sock);
 
 /*
+ * The other end has closed or reset the TCP connection of sock, as far as the
+ * kernel knows by now. Data may still wait in the socket. False also where the
+ * kernel does not tell.
+ */
+extern bool sockopt_tcp_peer_closed(int sock);
+
+/*
  * TCP MD5 signature option. This option allows TCP MD5 to be enabled on
  * addresses.
  *

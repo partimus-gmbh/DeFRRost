@@ -12,6 +12,8 @@ enum bgp_fsm_state_progress {
 	BGP_FSM_FAILURE = -1,
 	BGP_FSM_SUCCESS = 0,
 	BGP_FSM_SUCCESS_STATE_TRANSFER = 1,
+	/* no connection was opened: Active, whatever the table's next state is */
+	BGP_FSM_SUCCESS_ACTIVE = 2,
 };
 
 /* Macro for BGP read, write and timer thread.  */
@@ -117,6 +119,9 @@ extern int bgp_event_update(struct peer_connection *connection,
 			    enum bgp_fsm_events event);
 extern enum bgp_fsm_state_progress bgp_stop(struct peer_connection *connection);
 extern void bgp_timer_set(struct peer_connection *connection);
+
+/* The accepted connection of peer has ended: a dial that waits for it is due. */
+extern void bgp_dial_accepted_ended(struct peer *peer);
 extern void bgp_routeadv_timer(struct event *event);
 extern void bgp_fsm_change_status(struct peer_connection *connection,
 				  enum bgp_fsm_status status);

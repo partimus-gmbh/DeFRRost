@@ -32,6 +32,8 @@ bfdd/ptm_msg.c
 bfdd/ptm_msg.h
 bfdd/sbfd_reflector_range.c
 bfdd/sbfd_reflector_range.h
+bgpd/bgp_accept_decide.c
+bgpd/bgp_accept_decide.h
 bgpd/bgp_af_cfg.c
 bgpd/bgp_af_cfg.h
 bgpd/bgp_bmp_fanq.c
@@ -238,6 +240,7 @@ tests/bfdd/test_bfd_state.c
 tests/bfdd/test_dplane_keys.c
 tests/bfdd/test_ptm_msg.c
 tests/bfdd/test_sbfd_reflector_range.c
+tests/bgpd/test_bgp_accept_decide.c
 tests/bgpd/test_bgp_adv_labels.c
 tests/bgpd/test_bgp_af_cfg_rules.c
 tests/bgpd/test_bgp_af_cfg_rules.h
@@ -286,6 +289,7 @@ tests/bgpd/test_bgp_copy_core.c
 tests/bgpd/test_bgp_copy_link.c
 tests/bgpd/test_bgp_copy_link.h
 tests/bgpd/test_bgp_damp_end.c
+tests/bgpd/test_bgp_dial_both_ends.c
 tests/bgpd/test_bgp_eor_refresh.c
 tests/bgpd/test_bgp_eor_refresh.h
 tests/bgpd/test_bgp_evpn_base_fate.c

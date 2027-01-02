@@ -3758,6 +3758,7 @@ int peer_delete(struct peer *peer)
 	struct bgp_filter *filter;
 	struct listnode *pn;
 	int accept_peer;
+	struct peer *other;
 	bool clear_queue_lock_held = false;
 
 	assert(peer->connection->status != Deleted);
@@ -3848,8 +3849,10 @@ int peer_delete(struct peer *peer)
 		clear_queue_lock_held = bgp_clear_node_queue_drain(peer);
 
 	if (peer->doppelganger) {
-		peer->doppelganger->doppelganger = NULL;
+		other = peer->doppelganger;
+		other->doppelganger = NULL;
 		peer->doppelganger = NULL;
+		bgp_dial_accepted_ended(other);
 	}
 
 	bgp_fsm_change_status(peer->connection, Deleted);

@@ -1745,6 +1745,21 @@ struct peer_connection {
 
 	int fd;
 
+	/*
+	 * Accepted from a restarted peer: the OPEN exchange begins when the
+	 * neighbor's own connection has left Clearing (bgp_accept_waits(),
+	 * bgp_accepted_open_waiting()). The socket is neither read nor written
+	 * until then.
+	 */
+	bool open_waits;
+
+	/*
+	 * Not dialled, in Active: an accepted connection of the neighbor comes
+	 * up (bgp_dial_waits()). The end of that one (bgp_dial_accepted_ended())
+	 * or t_connect starts the dial.
+	 */
+	bool dial_waits;
+
 	/* Thread flags */
 	_Atomic uint32_t thread_flags;
 #define PEER_THREAD_WRITES_ON (1U << 0)
