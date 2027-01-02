@@ -124,6 +124,8 @@ struct listener_glob {
 	size_t session_count;
 
 	/* The interface each session last arrived with, by `sessions` slot. */
+	/* the flags of each session's first registration */
+	uint32_t session_first_flags[BFD_DPLANE_MAX_SESSIONS];
 	uint32_t session_ifindex[BFD_DPLANE_MAX_SESSIONS];
 	char session_ifname[BFD_DPLANE_MAX_SESSIONS][sizeof(((struct bfddp_session *)0)->ifname) + 1];
 };
@@ -148,7 +150,7 @@ static const char *get_timestamp(void)
 	return buf;
 }
 
-static bool session_add(uint32_t lid)
+static bool session_add(uint32_t lid, uint32_t flags)
 {
 	size_t i;
 
@@ -159,6 +161,7 @@ static bool session_add(uint32_t lid)
 	if (glob->session_count >= BFD_DPLANE_MAX_SESSIONS)
 		return false;
 
+	glob->session_first_flags[glob->session_count] = flags;
 	glob->sessions[glob->session_count++] = lid;
 
 	return true;
@@ -174,6 +177,7 @@ static void session_del(uint32_t lid)
 
 		last = glob->session_count - 1;
 		glob->sessions[i] = glob->sessions[last];
+		glob->session_first_flags[i] = glob->session_first_flags[last];
 		glob->session_ifindex[i] = glob->session_ifindex[last];
 		memcpy(glob->session_ifname[i], glob->session_ifname[last],
 		       sizeof(glob->session_ifname[i]));
@@ -251,6 +255,9 @@ static void sigusr1_handler(int signum)
 	fprintf(out, "Sessions registered: %zu\n", glob->session_count);
 	for (i = 0; i < glob->session_count; i++)
 		fprintf(out, "  lid: %u\n", glob->sessions[i]);
+	for (i = 0; i < glob->session_count; i++)
+		fprintf(out, "  first: lid %u flags 0x%x\n", glob->sessions[i],
+			glob->session_first_flags[i]);
 	for (i = 0; i < glob->session_count; i++)
 		fprintf(out, "  interface: lid %u ifindex %u ifname %s\n", glob->sessions[i],
 			glob->session_ifindex[i],
@@ -510,7 +517,7 @@ static void handle_message(int sock, const struct bfddp_message *msg)
 			glob->auth_sessions++;
 		glob->echo_flag = !!(ntohl(msg->data.session.flags) & SESSION_ECHO);
 		glob->echo_tx_requested = ntohl(msg->data.session.min_echo_tx);
-		if (session_add(ntohl(msg->data.session.lid)))
+		if (session_add(ntohl(msg->data.session.lid), ntohl(msg->data.session.flags)))
 			send_state_change(sock, &msg->data.session);
 		session_set_iface(&msg->data.session);
 		break;

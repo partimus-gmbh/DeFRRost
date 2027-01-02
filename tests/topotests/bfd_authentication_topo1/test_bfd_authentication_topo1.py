@@ -34,7 +34,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -173,15 +173,14 @@ def test_bfd_authentication_simple_password_auth_direct_down():
         cryptographic-algorithm cleartext
         exit
         exit
-        bfd
-        profile 0
-        authentication key-chain abcd
-        exit
-        peer 10.0.1.2 interface eth-rt2
-        profile 0
-        exit
-        exit
         """
+    )
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.profile("0") + ' authentication key-chain "abcd"',
+            bfd_config.single_hop("10.0.1.2", "eth-rt2") + ' profile "0"',
+        ],
     )
 
     # Verify BFD session is down with authentication
@@ -205,12 +204,14 @@ def test_bfd_authentication_simple_password_auth_direct_up():
         cryptographic-algorithm cleartext
         exit
         exit
-        bfd
-        peer 10.0.1.1 interface eth-rt1
-        authentication key-chain efgh
-        exit
-        exit
         """
+    )
+    bfd_config.commit(
+        tgen.gears["rt2"],
+        [
+            bfd_config.single_hop("10.0.1.1", "eth-rt1")
+            + ' authentication key-chain "efgh"',
+        ],
     )
 
     # Verify BFD session is up with authentication
@@ -282,15 +283,13 @@ def test_bfd_authentication_sha1_auth_direct_down_remove_auth_from_bfd_session()
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        peer 10.0.1.1 interface eth-rt1
-        no authentication key-chain efgh
-        exit
-        exit
-        """
+    bfd_config.commit(
+        tgen.gears["rt2"],
+        [
+            bfd_config.remove(
+                bfd_config.single_hop("10.0.1.1", "eth-rt1"), "authentication key-chain"
+            ),
+        ],
     )
 
     # Verify BFD session is down with authentication
@@ -309,15 +308,12 @@ def test_bfd_authentication_sha1_auth_direct_up_readd_auth_to_bfd_session():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        peer 10.0.1.1 interface eth-rt1
-        authentication key-chain efgh
-        exit
-        exit
-        """
+    bfd_config.commit(
+        tgen.gears["rt2"],
+        [
+            bfd_config.single_hop("10.0.1.1", "eth-rt1")
+            + ' authentication key-chain "efgh"',
+        ],
     )
 
     # Verify BFD session is up with authentication
@@ -336,15 +332,11 @@ def test_bfd_authentication_sha1_auth_direct_down_remove_auth_from_bfd_profile()
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        profile 0
-        no authentication key-chain abcd
-        exit
-        exit
-        """
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.remove(bfd_config.profile("0"), "authentication key-chain"),
+        ],
     )
 
     # Verify BFD session is down with authentication
@@ -363,15 +355,11 @@ def test_bfd_authentication_sha1_auth_direct_up_readd_auth_to_bfd_profile():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        profile 0
-        authentication key-chain abcd
-        exit
-        exit
-        """
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.profile("0") + ' authentication key-chain "abcd"',
+        ],
     )
 
     # Verify BFD session is up with authentication
@@ -388,15 +376,11 @@ def test_bfd_authentication_sha1_auth_direct_down_remove_bfd_profile_from_peer()
 
     tgen = get_topogen()
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        peer 10.0.1.2 interface eth-rt2
-        no profile 0
-        exit
-        exit
-        """
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.remove(bfd_config.single_hop("10.0.1.2", "eth-rt2"), "profile"),
+        ],
     )
 
     # Verify BFD session is down with authentication
@@ -415,15 +399,11 @@ def test_bfd_authentication_sha1_auth_direct_up_add_bfd_profile_to_peer():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        peer 10.0.1.2 interface eth-rt2
-        profile 0
-        exit
-        exit
-        """
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.single_hop("10.0.1.2", "eth-rt2") + ' profile "0"',
+        ],
     )
 
     # Verify BFD session is up with authentication
@@ -442,12 +422,11 @@ def test_bfd_authentication_sha1_auth_direct_down_remove_bfd_profile():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        no profile 0
-        """
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.remove(bfd_config.profile("0")),
+        ],
     )
 
     # Verify BFD session is down with authentication
@@ -466,14 +445,11 @@ def test_bfd_authentication_sha1_auth_direct_down_add_bfd_profile():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        profile 0
-        authentication key-chain abcd
-        exit
-        """
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.profile("0") + ' authentication key-chain "abcd"',
+        ],
     )
 
     # Verify BFD session is up with authentication
@@ -590,11 +566,13 @@ def test_bfd_authentication_sha1_auth_keychain1_direct_different_keystring_down(
         cryptographic-algorithm hmac-sha-1
         exit
         exit
-        bfd
-        profile 0
-        authentication key-chain kc1
-        exit
         """
+    )
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.profile("0") + ' authentication key-chain "kc1"',
+        ],
     )
 
     # Verify BFD session is down with authentication
@@ -620,11 +598,14 @@ def test_bfd_authentication_sha1_auth_keychain1_direct_up():
         cryptographic-algorithm hmac-sha-1
         exit
         exit
-        bfd
-        peer 10.0.1.1 interface eth-rt1
-        authentication key-chain kc1
-        exit
         """
+    )
+    bfd_config.commit(
+        tgen.gears["rt2"],
+        [
+            bfd_config.single_hop("10.0.1.1", "eth-rt1")
+            + ' authentication key-chain "kc1"',
+        ],
     )
 
     # Verify BFD session is up with authentication
@@ -653,11 +634,13 @@ def test_bfd_authentication_sha1_auth_keychain1_direct_different_key_id_down():
         cryptographic-algorithm hmac-sha-1
         exit
         exit
-        bfd
-        profile 0
-        authentication key-chain kc1
-        exit
         """
+    )
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.profile("0") + ' authentication key-chain "kc1"',
+        ],
     )
 
     # Verify BFD session is down with authentication
@@ -703,21 +686,18 @@ def test_bfd_authentication_sha1_auth_keychain1_meticulous_up():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        profile 0
-        authentication algorithm meticulous
-        """
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.profile("0") + " authentication meticulous true",
+        ],
     )
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        peer 10.0.1.1 interface eth-rt1
-        authentication algorithm meticulous
-        """
+    bfd_config.commit(
+        tgen.gears["rt2"],
+        [
+            bfd_config.single_hop("10.0.1.1", "eth-rt1")
+            + " authentication meticulous true",
+        ],
     )
 
     # Verify BFD session is up with authentication
@@ -730,24 +710,21 @@ def test_bfd_authentication_sha1_auth_keychain1_meticulous_up():
     )
 
 
+RT1_PEER = bfd_config.single_hop("10.0.1.2", "eth-rt2")
+
+
 def test_bfd_authentication_peer_keychain_not_configured_yet():
-    "Test BFD peer keychain not configured yet, profile keychain used"
+    "Test BFD peer naming a keychain not configured yet is refused"
     logger.info("Test: BFD-AUTHEN peer keychain not configured yet")
 
     tgen = get_topogen()
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    output = tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        peer 10.0.1.2 interface eth-rt2
-        authentication key-chain kc2
-        """
-    )
-    assert "Configuration failed" not in output, (
-        "rt1 refuses a peer keychain not configured yet:\n" + output
+    bfd_config.commit_refused(
+        tgen.gears["rt1"],
+        [RT1_PEER + ' authentication key-chain "kc2"'],
+        'Invalid leafref value "kc2"',
     )
 
     # Verify BFD session stays up with the profile keychain
@@ -757,8 +734,8 @@ def test_bfd_authentication_peer_keychain_not_configured_yet():
 
 
 def test_bfd_authentication_peer_keychain_configured():
-    "Test BFD peer keychain configured after the peer"
-    logger.info("Test: BFD-AUTHEN peer keychain configured after the peer")
+    "Test BFD peer keychain configured, then named by the peer"
+    logger.info("Test: BFD-AUTHEN peer keychain configured, then named")
 
     tgen = get_topogen()
     if not tgen.gears["rt1"].has_crypto_openssl():
@@ -773,6 +750,7 @@ def test_bfd_authentication_peer_keychain_configured():
         cryptographic-algorithm hmac-sha-1
         """
     )
+    bfd_config.commit(tgen.gears["rt1"], [RT1_PEER + ' authentication key-chain "kc2"'])
 
     # Verify BFD session is up with the peer keychain
     router_compare_json_output(
@@ -781,13 +759,25 @@ def test_bfd_authentication_peer_keychain_configured():
 
 
 def test_bfd_authentication_peer_keychain_removed():
-    "Test BFD peer keychain removed, profile keychain used again"
+    "Test BFD peer keychain in use kept, profile keychain used once unnamed"
     logger.info("Test: BFD-AUTHEN peer keychain removed")
 
     tgen = get_topogen()
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
+    # a key chain the session names cannot be deleted
+    output = tgen.gears["rt1"].vtysh_cmd(
+        """
+        configure terminal
+        no key chain kc2
+        """
+    )
+    assert "key chain kc2" in tgen.gears["rt1"].vtysh_cmd("show running-config"), (
+        "rt1 deleted the key chain the session names:\n" + output
+    )
+
+    bfd_config.setting(tgen.gears["rt1"], RT1_PEER, "authentication key-chain")
     tgen.gears["rt1"].vtysh_cmd(
         """
         configure terminal
@@ -868,21 +858,20 @@ def test_bfd_authentication_rfc_sha1_not_meticulous_up():
     if not tgen.gears["rt1"].has_crypto_openssl():
         pytest.skip("crypto-openssl disabled. skipping SHA1 test")
 
-    tgen.gears["rt1"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        profile 0
-        no authentication algorithm meticulous
-        """
+    bfd_config.commit(
+        tgen.gears["rt1"],
+        [
+            bfd_config.remove(bfd_config.profile("0"), "authentication meticulous"),
+        ],
     )
-    tgen.gears["rt2"].vtysh_cmd(
-        """
-        configure terminal
-        bfd
-        peer 10.0.1.1 interface eth-rt1
-        no authentication algorithm meticulous
-        """
+    bfd_config.commit(
+        tgen.gears["rt2"],
+        [
+            bfd_config.remove(
+                bfd_config.single_hop("10.0.1.1", "eth-rt1"),
+                "authentication meticulous",
+            ),
+        ],
     )
 
     router_compare_json_output(

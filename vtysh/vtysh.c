@@ -1655,27 +1655,6 @@ struct cmd_node link_params_node = {
 	.prompt = "%s(config-link-params)# ",
 };
 
-static struct cmd_node bfd_node = {
-	.name = "bfd",
-	.node = BFD_NODE,
-	.parent_node = CONFIG_NODE,
-	.prompt = "%s(config-bfd)# ",
-};
-
-static struct cmd_node bfd_peer_node = {
-	.name = "bfd peer",
-	.node = BFD_PEER_NODE,
-	.parent_node = BFD_NODE,
-	.prompt = "%s(config-bfd-peer)# ",
-};
-
-static struct cmd_node bfd_profile_node = {
-	.name = "bfd profile",
-	.node = BFD_PROFILE_NODE,
-	.parent_node = BFD_NODE,
-	.prompt = "%s(config-bfd-profile)# ",
-};
-
 static struct cmd_node pim_node = {
 	.name = "pim",
 	.node = PIM_NODE,
@@ -2094,112 +2073,6 @@ DEFSH(VTYSH_PBRD, vtysh_no_pbr_map_cmd, "no pbr-map PBRMAP [seq (1-700)]",
 	"Sequence number\n")
 #endif /* HAVE_PBRD */
 
-DEFUNSH(VTYSH_MGMTD, bfd_enter, bfd_enter_cmd, "bfd", "Configure BFD peers\n")
-{
-	vty->node = BFD_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_MGMTD, bfd_peer_enter, bfd_peer_enter_cmd,
-	"peer <A.B.C.D|X:X::X:X> [{multihop|local-address <A.B.C.D|X:X::X:X>|interface IFNAME|vrf NAME}]",
-	"Configure peer\n"
-	"IPv4 peer address\n"
-	"IPv6 peer address\n"
-	"Configure multihop\n"
-	"Configure local address\n"
-	"IPv4 local address\n"
-	"IPv6 local address\n"
-	INTERFACE_STR
-	"Configure interface name to use\n"
-	"Configure VRF\n"
-	"Configure VRF name\n")
-{
-	vty->node = BFD_PEER_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_MGMTD, sbfd_echo_peer_enter, sbfd_echo_peer_enter_cmd,
-	"peer <A.B.C.D|X:X::X:X> bfd-mode sbfd-echo bfd-name BFDNAME [multihop$multihop] local-address <A.B.C.D|X:X::X:X> [vrf NAME] srv6-source-ipv6 X:X::X:X srv6-encap-data X:X::X:X...",
-	"Configure peer\n"
-	"IPv4 peer address\n"
-	"IPv6 peer address\n"
-	"Specify bfd session mode\n"
-	"Enable sbfd-echo mode\n"
-	"Specify bfd session name\n"
-	"bfd session name\n"
-	"Configure multihop\n"
-	"Configure local\n"
-	"IPv4 local address\n"
-	"IPv6 local address\n"
-	"Configure VRF\n"
-	"Configure VRF name\n"
-	"Configure source ipv6 address for srv6 encap\n"
-	"IPv6 local address\n"
-	"Configure sidlist data for srv6 encap\n"
-	"X:X::X:X IPv6 sid address\n")
-{
-	vty->node = BFD_PEER_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_MGMTD, sbfd_init_peer_enter, sbfd_init_peer_enter_cmd,
-	"peer <A.B.C.D|X:X::X:X> bfd-mode sbfd-init bfd-name BFDNAME [multihop$multihop] local-address <A.B.C.D|X:X::X:X> [vrf NAME] remote-discr (1-4294967295) srv6-source-ipv6 X:X::X:X srv6-encap-data X:X::X:X...",
-	"Configure peer\n"
-	"IPv4 peer address\n"
-	"IPv6 peer address\n"
-	"Specify bfd session mode\n"
-	"Enable sbfd-init mode\n"
-	"Specify bfd session name\n"
-	"bfd session name\n"
-	"Configure multihop\n"
-	"Configure local\n"
-	"IPv4 local address\n"
-	"IPv6 local address\n"
-	"Configure VRF\n"
-	"Configure VRF name\n"
-	"Configure bfd session remote discriminator\n"
-	"Configure remote discriminator\n"
-	"Configure source ipv6 address for srv6 encap\n"
-	"IPv6 local address\n"
-	"Configure sidlist data for srv6 encap\n"
-	"X:X::X:X IPv6 sid address\n"
-	)
-{
-	vty->node = BFD_PEER_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_MGMTD, sbfd_init_peer_raw_enter, sbfd_init_peer_raw_enter_cmd,
-	"peer <A.B.C.D|X:X::X:X> bfd-mode sbfd-init bfd-name BFDNAME [multihop$multihop] local-address <A.B.C.D|X:X::X:X> [vrf NAME] remote-discr (1-4294967295)",
-	"Configure peer\n"
-	"IPv4 peer address\n"
-	"IPv6 peer address\n"
-	"Specify bfd session mode\n"
-	"Enable sbfd-init mode\n"
-	"Specify bfd session name\n"
-	"bfd session name\n"
-	"Configure multihop\n"
-	"Configure local\n"
-	"IPv4 local address\n"
-	"IPv6 local address\n"
-	"Configure VRF\n"
-	"Configure VRF name\n"
-	"Configure bfd session remote discriminator\n"
-	"Configure remote discriminator\n")
-{
-	vty->node = BFD_PEER_NODE;
-	return CMD_SUCCESS;
-}
-
-DEFUNSH(VTYSH_MGMTD, bfd_profile_enter, bfd_profile_enter_cmd,
-	"profile BFDPROF",
-	BFD_PROFILE_STR
-	BFD_PROFILE_NAME_STR)
-{
-	vty->node = BFD_PROFILE_NODE;
-	return CMD_SUCCESS;
-}
-
 #ifdef HAVE_PIMD
 DEFUNSH(VTYSH_PIMD, router_pim, router_pim_cmd,
 	"router pim [vrf NAME]",
@@ -2451,15 +2324,6 @@ DEFUNSH(VTYSH_MGMTD, vtysh_quit_isis_srv6_node_msd, vtysh_quit_isis_srv6_node_ms
 {
 	return vtysh_exit_isisd(self, vty, argc, argv);
 }
-
-DEFUNSH(VTYSH_MGMTD, vtysh_exit_bfdd, vtysh_exit_bfdd_cmd, "exit",
-	"Exit current mode and down to previous mode\n")
-{
-	return vtysh_exit(vty);
-}
-
-ALIAS(vtysh_exit_bfdd, vtysh_quit_bfdd_cmd, "quit",
-      "Exit current mode and down to previous mode\n")
 
 #ifdef HAVE_FABRICD
 DEFUNSH(VTYSH_FABRICD, vtysh_exit_fabricd, vtysh_exit_fabricd_cmd, "exit",
@@ -5061,9 +4925,6 @@ void vtysh_init_vty(void)
 	install_node(&isis_srv6_node_msd_node);
 	install_node(&openfabric_node);
 	install_node(&pbr_map_node);
-	install_node(&bfd_node);
-	install_node(&bfd_peer_node);
-	install_node(&bfd_profile_node);
 	install_node(&segment_routing_node);
 	install_node(&sr_traffic_eng_node);
 	install_node(&srte_segment_list_node);
@@ -5190,25 +5051,6 @@ void vtysh_init_vty(void)
 	install_element(PBRMAP_NODE, &vtysh_quit_pbr_map_cmd);
 	install_element(PBRMAP_NODE, &vtysh_end_all_cmd);
 #endif /* HAVE_PBRD */
-
-	/* bfdd, configured in mgmtd */
-	install_element(CONFIG_NODE, &bfd_enter_cmd);
-	install_element(BFD_NODE, &vtysh_exit_bfdd_cmd);
-	install_element(BFD_NODE, &vtysh_quit_bfdd_cmd);
-	install_element(BFD_NODE, &vtysh_end_all_cmd);
-
-	install_element(BFD_NODE, &bfd_peer_enter_cmd);
-	install_element(BFD_NODE, &sbfd_init_peer_enter_cmd);
-	install_element(BFD_NODE, &sbfd_init_peer_raw_enter_cmd);
-	install_element(BFD_NODE, &sbfd_echo_peer_enter_cmd);
-	install_element(BFD_PEER_NODE, &vtysh_exit_bfdd_cmd);
-	install_element(BFD_PEER_NODE, &vtysh_quit_bfdd_cmd);
-	install_element(BFD_PEER_NODE, &vtysh_end_all_cmd);
-
-	install_element(BFD_NODE, &bfd_profile_enter_cmd);
-	install_element(BFD_PROFILE_NODE, &vtysh_exit_bfdd_cmd);
-	install_element(BFD_PROFILE_NODE, &vtysh_quit_bfdd_cmd);
-	install_element(BFD_PROFILE_NODE, &vtysh_end_all_cmd);
 
 	install_element(CONFIG_NODE, &segment_routing_cmd);
 	install_element(SEGMENT_ROUTING_NODE, &vtysh_exit_sr_cmd);

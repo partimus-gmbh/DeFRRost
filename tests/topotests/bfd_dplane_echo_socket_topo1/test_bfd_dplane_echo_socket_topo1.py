@@ -29,15 +29,15 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
 
 DPLANE_PORT = 50700
 PEERS = {
-    "10.0.1.2": "peer 10.0.1.2 local-address 10.0.1.1 interface r1-eth0",
-    "fd00:1::2": "peer fd00:1::2 local-address fd00:1::1 interface r1-eth0",
+    "10.0.1.2": bfd_config.single_hop("10.0.1.2", "r1-eth0"),
+    "fd00:1::2": bfd_config.single_hop("fd00:1::2", "r1-eth0"),
 }
 
 
@@ -121,18 +121,16 @@ def test_no_echo_socket_from_config():
 
 
 def test_no_echo_socket_when_set_at_runtime():
-    "echo-mode set from vtysh opens no socket either."
+    "echo set at run time opens no socket either."
     tgen = get_topogen()
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
     router = tgen.gears["r1"]
-    for peer, config in PEERS.items():
-        router.vtysh_cmd(
-            "configure terminal\nbfd\n{}\nno echo-mode\nend".format(config)
-        )
+    for peer, entry in PEERS.items():
+        bfd_config.setting(router, entry, "echo enabled")
         assert _echo_tx(router, peer) == 0, "echo-mode is still on for {}".format(peer)
-        router.vtysh_cmd("configure terminal\nbfd\n{}\necho-mode\nend".format(config))
+        bfd_config.setting(router, entry, "echo enabled", "true")
         assert _echo_tx(router, peer), "echo-mode did not come back for {}".format(peer)
 
     found = _echo_sockets(router)

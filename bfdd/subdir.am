@@ -11,17 +11,24 @@ endif
 
 bfdd_libbfd_a_SOURCES = \
 	bfdd/bfd.c \
+	bfdd/bfd_discr.c \
 	bfdd/bfd_hold.c \
-	bfdd/bfdd_nb.c \
-	bfdd/bfdd_nb_check.c \
-	bfdd/bfdd_nb_config.c \
-	bfdd/bfdd_nb_state.c \
+	bfdd/bfd_key.c \
+	bfdd/bfd_model.c \
+	bfdd/bfd_model_state.c \
+	bfdd/bfd_model_rules.c \
+	bfdd/bfd_owner.c \
+	bfdd/bfd_plan.c \
+	bfdd/bfd_settings.c \
+	bfdd/bfd_state.c \
 	bfdd/bfdd_vty.c \
 	bfdd/bfd_packet.c \
 	bfdd/dplane.c \
 	bfdd/event.c \
 	bfdd/ptm_adapter.c \
+	bfdd/ptm_msg.c \
 	bfdd/bfd_trace.c \
+	bfdd/sbfd_reflector_range.c \
 	# end
 
 # Install headers so it can be used by external data plane
@@ -32,21 +39,26 @@ bfdd_headers_HEADERS = \
 	# end
 
 clippy_scan += \
-	bfdd/bfdd_cli.c \
 	bfdd/bfdd_vty.c \
 	# end
 
 noinst_HEADERS += \
-	bfdd/bfdd_nb.h \
+	bfdd/bfd_model.h \
+	bfdd/bfd_plan.h \
+	bfdd/bfd_settings.h \
+	bfdd/bfd_state.h \
 	bfdd/bfd.h \
 	bfdd/bfd_hold.h \
+	bfdd/bfd_key.h \
 	bfdd/bfd_timer.h \
 	bfdd/bfd_trace.h \
+	bfdd/ptm_msg.h \
 	bfdd/sbfd_reflector_range.h \
 	# end
 
 nodist_bfdd_bfdd_SOURCES = \
-	yang/frr-bfdd.yang.c \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
 	# end
 
 bfdd_bfdd_SOURCES = bfdd/bfdd.c

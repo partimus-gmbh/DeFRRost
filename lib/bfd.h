@@ -19,6 +19,29 @@ extern "C" {
 #define BFD_DEF_DETECT_MULT 3
 #define BFD_DEF_STRICT_HOLD_TIME 30 /* seconds */
 
+/*
+ * The values a registration may set, bfdd's ranges: a detect multiplier of
+ * 1 to 255, intervals of 10 to 4294967 milliseconds (the largest the 32 bit
+ * microsecond fields of RFC 5880 hold).
+ */
+#define BFD_MIN_DETECT_MULT 1
+#define BFD_MAX_DETECT_MULT 255
+#define BFD_MIN_INTERVAL    10
+#define BFD_MAX_INTERVAL    4294967
+
+/*
+ * Presence flags of a registration: after the profile name the byte
+ * BFD_REG_FLAGS_V1, then one byte of BFD_REG_SET_* bits. A value whose bit
+ * is set is set, also where it equals the default. A value whose bit is
+ * clear is unset: the session takes its profile's value, else the default.
+ * A registration without them sets each value other than the default.
+ */
+#define BFD_REG_FLAGS_V1	0x01
+#define BFD_REG_SET_DETECT_MULT 0x01
+#define BFD_REG_SET_MIN_RX	0x02
+#define BFD_REG_SET_MIN_TX	0x04
+#define BFD_REG_SET_ALL		(BFD_REG_SET_DETECT_MULT | BFD_REG_SET_MIN_RX | BFD_REG_SET_MIN_TX)
+
 #define BFD_STATUS_UNKNOWN    (1 << 0) /* BFD session status never received */
 #define BFD_STATUS_DOWN       (1 << 1) /* BFD session status is down */
 #define BFD_STATUS_UP         (1 << 2) /* BFD session status is up */
@@ -201,6 +224,17 @@ void bfd_sess_set_cbit(struct bfd_session_params *bsp, bool enable);
 void bfd_sess_set_timers(struct bfd_session_params *bsp,
 			 uint8_t detection_multiplier, uint32_t min_rx,
 			 uint32_t min_tx);
+
+/*
+ * The timers as bfd_sess_set_timers() does (milliseconds), with what the
+ * client sets: set holds BFD_REG_SET_* of each value it sets. bfdd runs a
+ * value whose bit is set, also where it equals the default, and gives a
+ * value whose bit is clear the profile's value, else the default.
+ * bfd_sess_set_timers() goes back to the rule without them: a value equal
+ * to the default is unset.
+ */
+void bfd_sess_set_timers_set(struct bfd_session_params *bsp, uint8_t detection_multiplier,
+			     uint32_t min_rx, uint32_t min_tx, uint8_t set);
 
 /**
  * Configures the automatic source selection for the BFD session.
@@ -415,12 +449,18 @@ struct bfd_session_arg {
 	 * no longer uses this interface.
 	 */
 
-	/** Minimum required receive interval (in microseconds). */
+	/** Minimum required receive interval (in milliseconds). */
 	uint32_t min_rx;
-	/** Minimum desired transmission interval (in microseconds). */
+	/** Minimum desired transmission interval (in milliseconds). */
 	uint32_t min_tx;
 	/** Detection multiplier. */
 	uint32_t detection_multiplier;
+	/*
+	 * Whether the message carries presence flags (BFD_REG_FLAGS_V1), and
+	 * BFD_REG_SET_* of the values the client sets.
+	 */
+	bool set_stated;
+	uint8_t set;
 	/* bfd session name*/
 	char bfd_name[BFD_NAME_SIZE + 1];
 };
@@ -436,6 +476,14 @@ struct bfd_session_arg {
  * \see bfd_session_arg.
  */
 extern int zclient_bfd_command(struct zclient *zc, struct bfd_session_arg *arg);
+
+/*
+ * Write the registration args of the client pid into s, after the ZAPI
+ * header: what zclient_bfd_command() sends. bfdd reads it in
+ * bfdd/ptm_msg.c.
+ */
+extern void bfd_session_arg_encode(struct stream *s, uint32_t pid,
+				   const struct bfd_session_arg *args);
 
 /**
  * Enables or disables BFD protocol integration API debugging.

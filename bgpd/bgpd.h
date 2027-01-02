@@ -2525,6 +2525,12 @@ struct peer {
 		uint32_t min_rx;
 		/** Minimum required TX interval. */
 		uint32_t min_tx;
+		/*
+		 * BFD_REG_SET_* of the values above the configuration sets:
+		 * bfdd runs those, also where they equal the default, and
+		 * gives the others the profile's value, else the default.
+		 */
+		uint8_t set;
 		/** Profile name. */
 		char profile[BFD_PROFILE_NAME_LEN];
 		/** Peer BFD session */

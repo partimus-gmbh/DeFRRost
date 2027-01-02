@@ -261,6 +261,14 @@ extern int vrf_enable(struct vrf *vrf);
 extern void vrf_delete(struct vrf *vrf);
 
 extern bool vrf_notify_oper_changes;
+
+/*
+ * The VRF of an l3vpn entry of frr-services: its vrf leaf, else the l3vpn's
+ * name (configured, if not NULL, says whether the leaf is set).
+ */
+struct lyd_node;
+extern const char *vrf_of_l3vpn(const struct lyd_node *l3vpn, bool *configured);
+
 extern const struct frr_yang_module_info frr_vrf_info;
 extern const struct frr_yang_module_info frr_vrf_cli_info;
 

@@ -31,14 +31,14 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
 
 R1_ADDR = "192.168.1.1"
 R2_ADDR = "192.168.1.2"
-R1_PEER = "peer {} local-address {} interface r1-eth0".format(R2_ADDR, R1_ADDR)
+R1_PEER = bfd_config.single_hop(R2_ADDR, "r1-eth0")
 
 
 def build_topo(tgen):
@@ -110,7 +110,7 @@ def test_passive_rediscover():
     old_id = _peer(r1, R2_ADDR)["id"]
     r2_id = _peer(r2, R1_ADDR)["id"]
 
-    r1.vtysh_cmd("configure terminal\nbfd\n{}\nshutdown\nend".format(R1_PEER))
+    bfd_config.setting(r1, R1_PEER, "admin-state", "disable")
 
     # bfdd sends one AdminDown; send the rest a Detection Time would carry.
     r1.cmd(
@@ -120,8 +120,10 @@ def test_passive_rediscover():
     )
 
     # A new session, so a new discriminator.
-    r1.vtysh_cmd("configure terminal\nbfd\nno {}\nend".format(R1_PEER))
-    r1.vtysh_cmd("configure terminal\nbfd\n{}\npassive-mode\nend".format(R1_PEER))
+    bfd_config.commit(r1, ["delete " + R1_PEER])
+    bfd_config.commit(
+        r1, [R1_PEER + " source-address " + R1_ADDR, R1_PEER + " passive true"]
+    )
     new_id = _peer(r1, R2_ADDR)["id"]
     assert new_id != old_id, "the recreated session kept its discriminator"
 

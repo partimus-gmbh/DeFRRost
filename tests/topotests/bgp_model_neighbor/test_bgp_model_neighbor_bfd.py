@@ -37,6 +37,7 @@ import os
 import sys
 
 import pytest
+from lib import bfd_config
 from lib.topogen import Topogen
 
 CWD = os.path.dirname(os.path.realpath(__file__))
@@ -48,7 +49,6 @@ from neighbor_lib import (
     R1,
     R2,
     backend,
-    classic,
     commit,
     established,
     loads_ok,
@@ -64,7 +64,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd, pytest.mark.bfdd]
 
 NEIGHBOR = "/neighbor[address='%s']" % R2
 GROUP = "/group[name='G']"
-# r1's bfdd profile "slow" and r2's "calm". A loaded runner must not take
+# r1's frr-bfd profile "slow" and r2's "calm". A loaded runner must not take
 # a BFD session down by its detect time (RFC 5880 6.8.4): the local
 # required receive interval or the remote's transmit interval, the larger,
 # times the remote's multiplier. r2 detects r1 after 7 x 1000 ms under
@@ -73,11 +73,12 @@ GROUP = "/group[name='G']"
 # 5 x 1200 ms with G's receive interval 1200. A stall of r1's or r2's bfdd
 # longer than that fails the cases that keep the BGP session.
 SLOW = 7
-SLOW_PROFILE = (
-    "bfd\n profile slow\n  detect-multiplier %d\n"
-    "  receive-interval 1000\n  transmit-interval 1000\n" % SLOW
-)
-CALM_PROFILE = "bfd\n profile calm\n  detect-multiplier 5\n"
+SLOW_PROFILE = [
+    bfd_config.profile("slow") + " detect-multiplier %d" % SLOW,
+    bfd_config.profile("slow") + " receive-interval 1000",
+    bfd_config.profile("slow") + " transmit-interval 1000",
+]
+CALM_PROFILE = [bfd_config.profile("calm") + " detect-multiplier 5"]
 MULTIPLIER, RX, TX = 4, 1200, 1500
 
 
@@ -182,8 +183,8 @@ def test_enabled_false_under_the_group_profile(tgen):
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
-    classic(r1, SLOW_PROFILE)
-    classic(r2, CALM_PROFILE)
+    bfd_config.commit(r1, SLOW_PROFILE)
+    bfd_config.commit(r2, CALM_PROFILE)
     peer(r2, 65002, {"bfd": {"enabled": True, "profile": "calm"}})
     tree = dict(INSTANCE)
     tree["group"] = [

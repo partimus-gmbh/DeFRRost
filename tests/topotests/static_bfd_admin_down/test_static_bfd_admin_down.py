@@ -70,7 +70,7 @@ pytestmark = [pytest.mark.staticd, pytest.mark.bfdd]
 CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import step
@@ -152,21 +152,17 @@ def _check_route_not_installed(router, prefix, cmd):
 def _ensure_link_up_bfd_up_and_routes(r1, r2):
     """Restore link, clear BFD admin shutdown, wait for UP and routes on r1."""
     r2.link_enable("r2-eth0", enabled=True)
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  no shutdown
- exit
- peer 192.168.1.2 interface r1-eth0
-  no shutdown
- exit
- peer fc00::2 interface r1-eth0
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.profile("admin-test"), "admin-state"),
+            bfd_config.remove(
+                bfd_config.single_hop("192.168.1.2", "r1-eth0"), "admin-state"
+            ),
+            bfd_config.remove(
+                bfd_config.single_hop("fc00::2", "r1-eth0"), "admin-state"
+            ),
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_up, r1, peer_ip)
@@ -244,15 +240,11 @@ def test_bfd_profile_admin_down_no_route_churn():
     staticd_log.snapshot()
 
     step("Shutdown BFD profile on r1 to trigger admin down")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.profile("admin-test") + " admin-state disable",
+        ],
     )
 
     step("Verify BFD sessions enter shutdown state")
@@ -269,15 +261,11 @@ exit
     assert res is None, "IPv4 static route removed during admin down"
 
     step("Re-enable BFD profile (no shutdown) -> triggers Admin Down -> Down -> Up")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.profile("admin-test"), "admin-state"),
+        ],
     )
 
     step("Wait for BFD sessions to come back up")
@@ -305,7 +293,10 @@ exit
     log_content = staticd_log.from_mark(staticd_log.last_snap_mark)
     logger.info("staticd log content after admin down cycle:\n%s", log_content)
 
-    assert "BFD transitioning from Admin Down to Down, starting hold-down timer" in log_content, (
+    assert (
+        "BFD transitioning from Admin Down to Down, starting hold-down timer"
+        in log_content
+    ), (
         "Expected debug message 'BFD transitioning from Admin Down to Down, "
         "starting hold-down timer' not found in staticd log. The fix may not be applied."
     )
@@ -343,18 +334,12 @@ def test_bfd_peer_shutdown_no_route_churn():
     staticd_log.snapshot()
 
     step("Shutdown BFD peers directly on r1")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 192.168.1.2 interface r1-eth0
-  shutdown
- exit
- peer fc00::2 interface r1-eth0
-  shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.single_hop("192.168.1.2", "r1-eth0") + " admin-state disable",
+            bfd_config.single_hop("fc00::2", "r1-eth0") + " admin-state disable",
+        ],
     )
 
     step("Verify BFD sessions enter shutdown state")
@@ -364,18 +349,16 @@ exit
         assert res is None, "BFD peer {} did not enter shutdown on r1".format(peer_ip)
 
     step("Re-enable BFD peers on r1")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- peer 192.168.1.2 interface r1-eth0
-  no shutdown
- exit
- peer fc00::2 interface r1-eth0
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(
+                bfd_config.single_hop("192.168.1.2", "r1-eth0"), "admin-state"
+            ),
+            bfd_config.remove(
+                bfd_config.single_hop("fc00::2", "r1-eth0"), "admin-state"
+            ),
+        ],
     )
 
     step("Wait for BFD peers to come back up")
@@ -390,7 +373,10 @@ exit
     log_content = staticd_log.from_mark(staticd_log.last_snap_mark)
     logger.info("staticd log content after peer shutdown cycle:\n%s", log_content)
 
-    assert "BFD transitioning from Admin Down to Down, starting hold-down timer" in log_content, (
+    assert (
+        "BFD transitioning from Admin Down to Down, starting hold-down timer"
+        in log_content
+    ), (
         "Expected 'BFD transitioning from Admin Down to Down, starting hold-down timer' "
         "not found in staticd log during peer shutdown cycle."
     )
@@ -437,15 +423,11 @@ def test_admin_down_with_peer_unreachable():
         assert res is None, "BFD peer {} not up before test".format(peer_ip)
 
     step("Admin-down BFD profile on r1")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.profile("admin-test") + " admin-state disable",
+        ],
     )
 
     step("Verify BFD sessions enter shutdown state")
@@ -459,15 +441,11 @@ exit
     time.sleep(2)
 
     step("Lift admin-down -> BFD transitions ADMIN_DOWN -> DOWN (peer unreachable)")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.profile("admin-test"), "admin-state"),
+        ],
     )
 
     step("Verify BFD sessions go to down state (not up, peer is unreachable)")
@@ -553,15 +531,11 @@ def test_holddown_cancelled_when_profile_shutdown_reapplied():
     staticd_log.snapshot()
 
     step("Profile shutdown: admin-down, routes stay installed")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.profile("admin-test") + " admin-state disable",
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_status, r1, peer_ip, "shutdown")
@@ -576,27 +550,19 @@ exit
         assert res is None, "Route {} missing during admin-down".format(prefix)
 
     step("no shutdown then re-apply shutdown before hold-down can expire")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.profile("admin-test"), "admin-state"),
+        ],
     )
     # Allow time for Admin Down -> Down and hold-down timer arm (BFD_ADMIN_HOLDDOWN_SEC is 5s).
     time.sleep(2)
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.profile("admin-test") + " admin-state disable",
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_status, r1, peer_ip, "shutdown")
@@ -613,23 +579,32 @@ exit
     ]:
         test_func = functools.partial(_check_route_installed, r1, prefix, cmd)
         _, res = topotest.run_and_expect(test_func, None, count=10, wait=1)
-        assert res is None, "Route {} wrongly withdrawn after stale timer window".format(prefix)
+        assert (
+            res is None
+        ), "Route {} wrongly withdrawn after stale timer window".format(prefix)
 
-    step("Verify staticd log: timer cancelled on re-admin-down, no spurious expiry removal")
+    step(
+        "Verify staticd log: timer cancelled on re-admin-down, no spurious expiry removal"
+    )
     time.sleep(1)
     staticd_log.update_content()
     log_content = staticd_log.from_mark(staticd_log.last_snap_mark)
     logger.info("staticd log (hold-down cancel on re-shutdown):\n%s", log_content)
 
     assert (
-        "admin-down hold-down expired, peer unreachable, removing route" not in log_content
+        "admin-down hold-down expired, peer unreachable, removing route"
+        not in log_content
     ), "Hold-down expiry should not remove route while re-asserting admin-down (timer must be cancelled)"
 
-    if "BFD transitioning from Admin Down to Down, starting hold-down timer" in log_content:
+    if (
+        "BFD transitioning from Admin Down to Down, starting hold-down timer"
+        in log_content
+    ):
         # Hold-down may be cleared by BFD Up before the second ``shutdown`` (typical), or still
         # pending and cleared on re-admin-down. Both are valid; expiry must never run while wrong.
         holddown_cleared = (
-            "BFD admin-down, cancelling pending admin-down hold-down timer" in log_content
+            "BFD admin-down, cancelling pending admin-down hold-down timer"
+            in log_content
             or "BFD up, cancelling admin-down hold-down timer" in log_content
         )
         assert holddown_cleared, (
@@ -650,7 +625,9 @@ def test_bfd_real_failure_removes_routes():
     r1 = tgen.gears["r1"]
     r2 = tgen.gears["r2"]
 
-    step("Ensure link up and BFD not administratively shut down (earlier tests may leave profile shutdown)")
+    step(
+        "Ensure link up and BFD not administratively shut down (earlier tests may leave profile shutdown)"
+    )
     _ensure_link_up_bfd_up_and_routes(r1, r2)
 
     step("Bring r2-eth0 down to simulate real BFD failure")
@@ -664,7 +641,10 @@ def test_bfd_real_failure_removes_routes():
 
     step("Verify static routes are removed (real failure)")
     test_func = functools.partial(
-        _check_route_not_installed, r1, "10.10.10.0/24", "show ip route 10.10.10.0/24 json"
+        _check_route_not_installed,
+        r1,
+        "10.10.10.0/24",
+        "show ip route 10.10.10.0/24 json",
     )
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert res is None, "IPv4 static route not removed after real BFD failure"
@@ -745,7 +725,10 @@ def test_transition_up_down_then_admin_down_then_admin_up():
         _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
         assert res is None, "BFD peer {} did not go down".format(peer_ip)
     test_func = functools.partial(
-        _check_route_not_installed, r1, "10.10.10.0/24", "show ip route 10.10.10.0/24 json"
+        _check_route_not_installed,
+        r1,
+        "10.10.10.0/24",
+        "show ip route 10.10.10.0/24 json",
     )
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert res is None, "IPv4 route should be withdrawn after BFD down"
@@ -756,35 +739,29 @@ def test_transition_up_down_then_admin_down_then_admin_up():
     assert res is None, "IPv6 route should be withdrawn after BFD down"
 
     step("DOWN -> ADMIN DOWN: profile shutdown while session is already down")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.profile("admin-test") + " admin-state disable",
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_status, r1, peer_ip, "shutdown")
         _, res = topotest.run_and_expect(test_func, None, count=10, wait=1)
-        assert res is None, "BFD peer {} not in shutdown after profile shutdown".format(peer_ip)
+        assert res is None, "BFD peer {} not in shutdown after profile shutdown".format(
+            peer_ip
+        )
 
     step("Restore forwarding while still administratively shut down")
     r2.link_enable("r2-eth0", enabled=True)
     time.sleep(2)
 
     step("ADMIN DOWN -> ADMIN UP: no shutdown; expect UP and routes installed")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.profile("admin-test"), "admin-state"),
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_up, r1, peer_ip)
@@ -801,25 +778,28 @@ exit
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert res is None, "IPv6 static route not installed after recovery chain"
 
-    step("Verify staticd log: no admin hold-down when path was already down before admin-down")
+    step(
+        "Verify staticd log: no admin hold-down when path was already down before admin-down"
+    )
     time.sleep(1)
     staticd_log.update_content()
     log_content = staticd_log.from_mark(staticd_log.last_snap_mark)
     logger.info("staticd log (up->down->admin cycle):\n%s", log_content)
 
-    assert "BFD transitioning from Admin Down to Down, starting hold-down timer" not in log_content, (
-        "Admin hold-down should not start when next hop was already path_down before profile shutdown"
-    )
-    assert "cancelling admin-down hold-down timer" not in log_content, (
-        "No admin hold-down timer should run in this scenario"
-    )
+    assert (
+        "BFD transitioning from Admin Down to Down, starting hold-down timer"
+        not in log_content
+    ), "Admin hold-down should not start when next hop was already path_down before profile shutdown"
+    assert (
+        "cancelling admin-down hold-down timer" not in log_content
+    ), "No admin hold-down timer should run in this scenario"
     assert "admin-down hold-down expired" not in log_content
-    assert "state: 2, previous_state: 8, path_down: 1" in log_content, (
-        "Expected Admin Down -> Down with path_down still set (normal Down branch)"
-    )
-    assert log_content.count("next hop is up, add it to RIB") >= 2, (
-        "Expected both BFD-monitored nexthops reinstalled after admin up"
-    )
+    assert (
+        "state: 2, previous_state: 8, path_down: 1" in log_content
+    ), "Expected Admin Down -> Down with path_down still set (normal Down branch)"
+    assert (
+        log_content.count("next hop is up, add it to RIB") >= 2
+    ), "Expected both BFD-monitored nexthops reinstalled after admin up"
 
 
 def test_transition_down_up_then_profile_admin_cycle():
@@ -847,7 +827,10 @@ def test_transition_down_up_then_profile_admin_cycle():
         _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
         assert res is None, "BFD peer {} did not go down".format(peer_ip)
     test_func = functools.partial(
-        _check_route_not_installed, r1, "10.10.10.0/24", "show ip route 10.10.10.0/24 json"
+        _check_route_not_installed,
+        r1,
+        "10.10.10.0/24",
+        "show ip route 10.10.10.0/24 json",
     )
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert res is None, "IPv4 route should be gone while BFD down"
@@ -870,16 +853,14 @@ def test_transition_down_up_then_profile_admin_cycle():
     staticd_log = WatchLog(r1.net.rundir / "staticd.log")
     staticd_log.snapshot()
 
-    step("Profile shutdown then no shutdown (ADMIN DOWN -> UP) after prior failure cycle")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  shutdown
- exit
-exit
-"""
+    step(
+        "Profile shutdown then no shutdown (ADMIN DOWN -> UP) after prior failure cycle"
+    )
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.profile("admin-test") + " admin-state disable",
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_status, r1, peer_ip, "shutdown")
@@ -892,15 +873,11 @@ exit
     _, res = topotest.run_and_expect(test_func, None, count=5, wait=1)
     assert res is None, "IPv4 route should stay installed during admin down"
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.profile("admin-test"), "admin-state"),
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_up, r1, peer_ip)
@@ -922,7 +899,10 @@ exit
     log_content = staticd_log.from_mark(staticd_log.last_snap_mark)
     logger.info("staticd log (down-up then admin cycle):\n%s", log_content)
 
-    assert "BFD transitioning from Admin Down to Down, starting hold-down timer" in log_content
+    assert (
+        "BFD transitioning from Admin Down to Down, starting hold-down timer"
+        in log_content
+    )
     assert "cancelling admin-down hold-down timer" in log_content
     assert "next hop is down, remove it from RIB" not in log_content
     assert "admin-down hold-down expired" not in log_content
@@ -950,7 +930,10 @@ def test_state_transition_up_to_down():
         _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
         assert res is None, "BFD peer {} not down".format(peer_ip)
     test_func = functools.partial(
-        _check_route_not_installed, r1, "10.10.10.0/24", "show ip route 10.10.10.0/24 json"
+        _check_route_not_installed,
+        r1,
+        "10.10.10.0/24",
+        "show ip route 10.10.10.0/24 json",
     )
     _, res = topotest.run_and_expect(test_func, None, count=30, wait=1)
     assert res is None, "IPv4 route should be withdrawn when BFD is down"
@@ -979,15 +962,11 @@ def test_state_transition_up_to_admin_down():
     _ensure_link_up_bfd_up_and_routes(r1, r2)
 
     step("UP -> shutdown (admin down)")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.profile("admin-test") + " admin-state disable",
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_status, r1, peer_ip, "shutdown")
@@ -999,15 +978,11 @@ exit
     _, res = topotest.run_and_expect(test_func, None, count=5, wait=1)
     assert res is None, "IPv4 route should remain during admin down"
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.profile("admin-test"), "admin-state"),
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_up, r1, peer_ip)
@@ -1076,30 +1051,22 @@ def test_state_transition_down_to_admin_down():
         assert res is None, "BFD peer {} not down".format(peer_ip)
 
     step("DOWN -> shutdown (admin down)")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.profile("admin-test") + " admin-state disable",
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_status, r1, peer_ip, "shutdown")
         _, res = topotest.run_and_expect(test_func, None, count=10, wait=1)
         assert res is None, "BFD peer {} not shutdown".format(peer_ip)
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.profile("admin-test"), "admin-state"),
+        ],
     )
     r2.link_enable("r2-eth0", enabled=True)
     for peer_ip in ["192.168.1.2", "fc00::2"]:
@@ -1122,15 +1089,11 @@ def test_state_transition_admin_down_to_up():
     r2 = tgen.gears["r2"]
     _ensure_link_up_bfd_up_and_routes(r1, r2)
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.profile("admin-test") + " admin-state disable",
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_status, r1, peer_ip, "shutdown")
@@ -1138,15 +1101,11 @@ exit
         assert res is None, "BFD peer {} not shutdown".format(peer_ip)
 
     step("shutdown -> UP (admin up)")
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.profile("admin-test"), "admin-state"),
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_up, r1, peer_ip)
@@ -1179,15 +1138,11 @@ def test_state_transition_admin_down_to_down():
     r2 = tgen.gears["r2"]
     _ensure_link_up_bfd_up_and_routes(r1, r2)
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.profile("admin-test") + " admin-state disable",
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_status, r1, peer_ip, "shutdown")
@@ -1198,15 +1153,11 @@ exit
     r2.link_enable("r2-eth0", enabled=False)
     time.sleep(2)
 
-    r1.vtysh_cmd(
-        """
-configure terminal
-bfd
- profile admin-test
-  no shutdown
- exit
-exit
-"""
+    bfd_config.commit(
+        r1,
+        [
+            bfd_config.remove(bfd_config.profile("admin-test"), "admin-state"),
+        ],
     )
     for peer_ip in ["192.168.1.2", "fc00::2"]:
         test_func = functools.partial(_check_bfd_status, r1, peer_ip, "down")

@@ -1,7 +1,7 @@
 if !BFDD
 PYTEST_IGNORE += --ignore=bfdd/
 endif
-# the sbfd reflector ranges of the configuration commands of bfdd
+# the overlap check of sbfd reflector ranges
 if BFDD
 check_PROGRAMS += tests/bfdd/test_sbfd_reflector_range
 endif
@@ -23,7 +23,100 @@ tests_bfdd_test_bfd_hold_SOURCES = \
 	tests/bfdd/test_bfd_hold.c \
 	bfdd/bfd_hold.c \
 	# end
+# frr-bfd's schema and the rules mgmtd runs on it
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_model_rules
+endif
+tests_bfdd_test_bfd_model_rules_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_model_rules_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_model_rules_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_bfdd_test_bfd_model_rules_SOURCES = \
+	tests/bfdd/test_bfd_model_rules.c \
+	bfdd/bfd_key.c \
+	bfdd/bfd_model_rules.c \
+	bfdd/sbfd_reflector_range.c \
+	# end
+nodist_tests_bfdd_test_bfd_model_rules_SOURCES = \
+	yang/frr-bfd.yang.c \
+	yang/frr-services.yang.c \
+	# end
+# the settings of a BFD session from its own layer and its profile's
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_settings
+endif
+tests_bfdd_test_bfd_settings_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_settings_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_settings_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_bfd_settings_SOURCES = \
+	tests/bfdd/test_bfd_settings.c \
+	bfdd/bfd_settings.c \
+	# end
+# who gives a shared BFD session its own layer, over every order of events
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_owner
+endif
+tests_bfdd_test_bfd_owner_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_owner_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_owner_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_bfd_owner_SOURCES = \
+	tests/bfdd/test_bfd_owner.c \
+	bfdd/bfd_owner.c \
+	bfdd/bfd_settings.c \
+	# end
+# the state entry of a BFD session from its facts
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_state
+endif
+tests_bfdd_test_bfd_state_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_state_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_state_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_bfd_state_SOURCES = \
+	tests/bfdd/test_bfd_state.c \
+	bfdd/bfd_settings.c \
+	bfdd/bfd_state.c \
+	# end
+# what a client's registration of a BFD session sets, every message
+if BFDD
+check_PROGRAMS += tests/bfdd/test_ptm_msg
+endif
+tests_bfdd_test_ptm_msg_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_ptm_msg_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_ptm_msg_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_ptm_msg_SOURCES = \
+	tests/bfdd/test_ptm_msg.c \
+	bfdd/ptm_msg.c \
+	# end
+# the walk of the sessions by their local discriminator while they come and go
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_discr
+endif
+tests_bfdd_test_bfd_discr_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_discr_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_discr_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_bfd_discr_SOURCES = \
+	tests/bfdd/test_bfd_discr.c \
+	bfdd/bfd_discr.c \
+	# end
+# what resolving a BFD session does, in its order, over every fact
+if BFDD
+check_PROGRAMS += tests/bfdd/test_bfd_plan
+endif
+tests_bfdd_test_bfd_plan_CFLAGS = $(TESTS_CFLAGS)
+tests_bfdd_test_bfd_plan_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_bfdd_test_bfd_plan_LDADD = $(ALL_TESTS_LDADD)
+tests_bfdd_test_bfd_plan_SOURCES = \
+	tests/bfdd/test_bfd_plan.c \
+	bfdd/bfd_plan.c \
+	bfdd/bfd_settings.c \
+	# end
 EXTRA_DIST += \
+	tests/bfdd/test_bfd_discr.py \
 	tests/bfdd/test_bfd_hold.py \
+	tests/bfdd/test_bfd_model_rules.py \
+	tests/bfdd/test_bfd_owner.py \
+	tests/bfdd/test_bfd_plan.py \
+	tests/bfdd/test_bfd_settings.py \
+	tests/bfdd/test_bfd_state.py \
+	tests/bfdd/test_ptm_msg.py \
 	tests/bfdd/test_sbfd_reflector_range.py \
 	# end

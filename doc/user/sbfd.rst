@@ -102,34 +102,27 @@ This packet will be routed in the topo according to the dst ip 200::A, it will g
 
 
 
-   In this example, Command used to configure the SBFDInitiator on A is:
+In this example, the SBFDInitiator on A is configured in the MD-CLI
+(:ref:`bfd-md-configuration`) as:
 
-.. clicmd:: peer 200::D bfd-mode sbfd-init bfd-name a-b-d multihop local-address 200::A remote-discr 456 srv6-source-ipv6 200::A srv6-encap-data 100::B 100::D
+::
 
+   /configure services l3vpn "default" bfd sbfd "a-b-d" source-address 200::A
+   /configure services l3vpn "default" bfd sbfd "a-b-d" multi-hop true
+   /configure services l3vpn "default" bfd sbfd "a-b-d" initiator address 200::D
+   /configure services l3vpn "default" bfd sbfd "a-b-d" initiator remote-discriminator 456
+   /configure services l3vpn "default" bfd sbfd "a-b-d" srv6 source-address 200::A
+   /configure services l3vpn "default" bfd sbfd "a-b-d" srv6 segment [100::B 100::D]
 
-   Command used to configure the SBFDReflector on D is:
+The SBFDReflector on D is a reflector entry:
 
-.. clicmd:: sbfd reflector source-address 200::D discriminator 456
+::
 
-   The discriminator can be one value, a range such as ``456-460``, or a list
-   of both, such as ``discriminator 456 500-510``. Values go from 1 to
-   4294967295 and the first value of a range must be lower than the last. If
-   any of them is not valid, the command is rejected and adds no reflector.
+   /configure bfd sbfd-reflector 456 last-discriminator 456
 
-   ``no sbfd reflector START [END]`` removes the reflector START, or every
-   reflector from START to END. A range without any reflector in it is no
-   error, a START alone that is not configured is. ``no sbfd reflector``
-   removes all reflectors.
-
-   A range is one entry of the list ``sbfd-reflector`` of ``frr-bfdd``, with
-   its first and last discriminator and its source address, and one line of
-   the running configuration. The discriminators of two entries do not
-   overlap: mgmtd refuses a commit where they do. The command keeps a
-   discriminator that is already configured with its source address. A range
-   over entries of the same source address becomes one entry with them, a
-   range over entries of another source address adds only the discriminators
-   they do not hold. A removal of a part of an entry cuts it, or splits it in
-   two where the part lies inside.
+An entry answers for the discriminators from its first to its last one, 1
+to 4294967295. The discriminators of two entries do not overlap: mgmtd
+refuses a commit where they do.
 
 
 .. _sbfd-echo:
@@ -178,9 +171,14 @@ This packet will be routed in the topo according to the dst ip 200::A, it will g
 
 
 
-   In this example, Command used to configure the SBFDInitiator on A is:
+In this example, the SBFD echo session on A is configured as:
 
-.. clicmd:: peer 200::A bfd-mode sbfd-echo bfd-name a-b-d local-address 200::A srv6-source-ipv6 200::A srv6-encap-data 100::B 100::D
+::
+
+   /configure services l3vpn "default" bfd sbfd "a-b-d" source-address 200::A
+   /configure services l3vpn "default" bfd sbfd "a-b-d" echo
+   /configure services l3vpn "default" bfd sbfd "a-b-d" srv6 source-address 200::A
+   /configure services l3vpn "default" bfd sbfd "a-b-d" srv6 segment [100::B 100::D]
 
 
    no configuration needed on D.
@@ -226,7 +224,11 @@ This packet will be routed in the topo according to the dst ip 200::A, it will g
 
    In this example, Command used to configure the SBFDInitiator on A is:
 
-.. clicmd:: peer 200::D bfd-mode sbfd-init bfd-name a-d local-address 200::A remote-discr 456
+::
+
+   /configure services l3vpn "default" bfd sbfd "a-d" source-address 200::A
+   /configure services l3vpn "default" bfd sbfd "a-d" initiator address 200::D
+   /configure services l3vpn "default" bfd sbfd "a-d" initiator remote-discriminator 456
 
 
    Command used to configure the SBFDReflector on D is the same as

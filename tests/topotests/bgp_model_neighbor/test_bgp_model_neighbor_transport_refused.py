@@ -4,15 +4,13 @@
 # Copyright (c) 2026 Robin Christ for partimus GmbH
 #
 """
-The rules of the transport, BFD and password leaves of the model's
-neighbors (bgpd/bgp_model_rules.c), refused by mgmtd with bgpd running
-and with bgpd stopped, on resolved values:
+The rules of the transport and password leaves of the model's neighbors
+(bgpd/bgp_model_rules.c), refused by mgmtd with bgpd running and with
+bgpd stopped, on resolved values:
 
 - tcp-md5-password of at most 80 bytes: 41 two-byte characters (82
   bytes, which the YANG takes as 41 characters), from the neighbor and
   from its group;
-- bfd/profile of at most 63 bytes: 32 two-byte characters, also while
-  BFD is not enabled;
 - transport/ip-transparent only with a source, from any layer.
 
 Each refused commit leaves running, candidate and what bgpd holds as
@@ -20,6 +18,7 @@ they were (show bgp state-text).
 """
 
 import pytest
+from lib import bfd_config
 from lib.mgmt_edit import config_loads_ok, edit_ok, edit_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -33,10 +32,6 @@ MODULE = "frr-bgp:bgp"
 # The texts of bgpd/bgp_model_rules.c.
 PASSWORD = (
     "tcp-md5-password has 82 bytes: a TCP MD5 key holds at most 80 bytes of UTF-8"
-)
-PROFILE = (
-    "bfd/profile has 64 bytes: bgpd holds a BFD profile name of at most 63 bytes "
-    "of UTF-8"
 )
 TRANSPARENT = (
     "transport/ip-transparent needs transport/source-address or "
@@ -125,14 +120,6 @@ REFUSED = [
         "neighbor 192.0.2.2: " + PASSWORD,
     ),
     (
-        {"neighbor": neighbor(bfd={"enabled": True, "profile": "é" * 32})},
-        "neighbor 192.0.2.3: " + PROFILE,
-    ),
-    (
-        {"group": group(bfd={"profile": "é" * 32})},
-        "neighbor 192.0.2.2: " + PROFILE,
-    ),
-    (
         {"neighbor": neighbor(transport={"ip-transparent": True})},
         "neighbor 192.0.2.3: " + TRANSPARENT,
     ),
@@ -145,8 +132,6 @@ REFUSED = [
 IDS = [
     "password-of-the-neighbor",
     "password-of-the-group",
-    "bfd-profile-of-the-neighbor",
-    "bfd-profile-of-the-group-bfd-off",
     "ip-transparent-of-the-neighbor",
     "ip-transparent-of-the-group",
 ]
@@ -168,11 +153,13 @@ def test_the_base_instance_runs(tgen):
 
 
 def test_the_limits_are_taken(tgen):
-    """80 bytes of password, 63 of profile, ip-transparent with a source,
-    at 192.0.2.4, which is in no group and which the refusals do not use."""
+    """80 bytes of password, a frr-bfd profile of 63 characters, ip-transparent
+    with a source, at 192.0.2.4, which is in no group and which the
+    refusals do not use."""
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
+    bfd_config.commit(r1, [bfd_config.profile("p" * 63)])
     edit_ok(
         r1,
         "merge",
@@ -184,7 +171,7 @@ def test_the_limits_are_taken(tgen):
                         "address": "192.0.2.4",
                         "remote-as": 65004,
                         "tcp-md5-password": "é" * 40,
-                        "bfd": {"profile": "é" * 31 + "x"},
+                        "bfd": {"profile": "p" * 63},
                         "transport": {
                             "source-address": "192.0.2.1",
                             "ip-transparent": True,

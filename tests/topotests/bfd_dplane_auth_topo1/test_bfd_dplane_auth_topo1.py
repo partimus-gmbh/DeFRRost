@@ -9,7 +9,8 @@
 """
 Test that a session's authentication keys reach the data plane with the
 lifetimes that say when each may be used, and with the keyed SHA1 digest
-each one uses.
+each one uses. A session administratively down stays so whatever the
+data plane reports.
 
 The data plane picks the key, not the daemon: it has the packets, so it is
 the only side that can tell which key applies to one. That only works if
@@ -20,6 +21,7 @@ The listener stands in for a data plane. It runs no BFD state machine, it
 records what it was sent.
 """
 
+import json
 import os
 import re
 import signal
@@ -31,7 +33,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
-from lib import topotest
+from lib import bfd_config, topotest
 from lib.topogen import Topogen, TopoRouter, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
@@ -359,6 +361,96 @@ def test_keyed_sha1_digest_is_flagged():
     want = {1: 0, 2: 0, 3: 0, 4: 0, 5: 1, 6: 0}
     _, result = topotest.run_and_expect(_flags, want, count=30, wait=1)
     assert result == want, "the data plane holds keys with flags {}".format(result)
+
+
+# Session flags of the data plane protocol (bfddp_packet.h).
+SESSION_SHUTDOWN = 1 << 6
+SESSION_AUTH = 1 << 7
+NEW_PEER = bfd_config.single_hop("192.168.1.3", "r1-eth0")
+
+
+def _first_flags(dump):
+    "The flags of each session's first registration, by local discriminator."
+    out = {}
+    for line in dump.splitlines():
+        m = re.search(r"first: lid (\d+) flags 0x([0-9a-f]+)", line)
+        if m:
+            out[int(m.group(1))] = int(m.group(2), 16)
+    return out
+
+
+def test_a_new_session_is_first_sent_whole():
+    """A session made with authentication and administratively down in one
+    commit reaches the data plane first with both: the data plane never
+    holds it without its keys, nor as a session to bring up."""
+    _skip_on_failure()
+    r1 = get_topogen().gears["r1"]
+    before = set(_first_flags(_listener_dump()))
+    bfd_config.commit(
+        r1,
+        [
+            NEW_PEER + ' authentication key-chain "rollover"',
+            NEW_PEER + " admin-state disable",
+        ],
+    )
+
+    def _new():
+        flags = _first_flags(_listener_dump())
+        return [flags[lid] for lid in flags if lid not in before]
+
+    _, new = topotest.run_and_expect(lambda: len(_new()), 1, count=30, wait=1)
+    assert new == 1, "the data plane got no new session"
+    first = _new()[0]
+    assert first & SESSION_AUTH, "first sent without authentication: 0x%x" % first
+    assert first & SESSION_SHUTDOWN, "first sent as up: 0x%x" % first
+    bfd_config.commit(r1, ["delete " + NEW_PEER])
+
+
+SHUT_PEER = bfd_config.single_hop("192.168.1.4", "r1-eth0")
+
+
+def _shut_peer():
+    "status and diagnostic of the session of SHUT_PEER."
+    out = json.loads(
+        get_topogen()
+        .gears["r1"]
+        .vtysh_cmd("show bfd peer 192.168.1.4 interface r1-eth0 json")
+    )
+    return out.get("status"), out.get("diagnostic")
+
+
+def _shut_peer_stays_down(what):
+    "The session of SHUT_PEER is administratively down at each of a few samples."
+    for _ in range(3):
+        status, diag = _shut_peer()
+        assert (status, diag) == (
+            "shutdown",
+            "administratively down",
+        ), "%s: the session is %s, diagnostic %s" % (what, status, diag)
+        topotest.sleep(1)
+
+
+def test_a_data_plane_report_keeps_administrative_down():
+    """The listener reports Up when it gets a session, also one sent
+    administratively down. The report does not take the session out of
+    AdminDown, nor does a resolve after it."""
+    _skip_on_failure()
+    r1 = get_topogen().gears["r1"]
+    before = _dump_value(_listener_dump(), "State changes sent")
+    bfd_config.commit(r1, [SHUT_PEER + " admin-state disable"])
+
+    _, sent = topotest.run_and_expect(
+        lambda: _dump_value(_listener_dump(), "State changes sent") > before,
+        True,
+        count=30,
+        wait=1,
+    )
+    assert sent, "the listener reported nothing for the new session"
+    _shut_peer_stays_down("after the data plane reported Up")
+
+    bfd_config.setting(r1, SHUT_PEER, "detect-multiplier", "5")
+    _shut_peer_stays_down("after a resolve")
+    bfd_config.commit(r1, ["delete " + SHUT_PEER])
 
 
 def test_memory_leak():

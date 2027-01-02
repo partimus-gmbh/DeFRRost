@@ -22,7 +22,7 @@ notification from the peer.
 - Verifies BFD sessions come UP
 
 ### 3. Main Test: Admin Down Handling
-**Action**: Shutdown BFD peer on r1 (using `shutdown` command in BFD peer config)
+**Action**: Shutdown BFD peer on r1 (`admin-state disable` on its frr-bfd session entry)
 
 **What happens internally**:
 - r1 sends BFD Admin Down to r2
@@ -43,7 +43,7 @@ notification from the peer.
 - PIM neighbor remains present on r2
 
 ### 4. Re-enable Test
-- Re-enables BFD on r1 using `no shutdown`
+- Re-enables BFD on r1 using `admin-state enable`
 - Verifies BFD session comes back UP
 
 ## How to Run the Test
@@ -86,15 +86,14 @@ test_bfd_admin_down_no_impact.py::test_memory_leak PASSED
 
 ## Alternative Ways to Trigger Admin Down
 
-While the test uses `shutdown` in BFD peer configuration, you can also trigger
+While the test uses `admin-state disable` on the session entry, you can also trigger
 Admin Down by:
 
-1. **Shutting down BFD profile** (if using profiles):
+1. **Shutting down BFD profile** (if using profiles), in the MD-CLI:
    ```
-   configure terminal
-   bfd
-    profile myprofile
-     shutdown
+   edit-config exclusive
+   /configure bfd profile "myprofile" admin-state disable
+   commit
    ```
 
 2. **Administratively shutting down the interface** (sends Admin Down before interface goes down):
@@ -104,12 +103,11 @@ Admin Down by:
     shutdown
    ```
 
-3. **Using BFD peer shutdown command** (as used in the test):
+3. **Using the session entry's admin-state** (as used in the test), in the MD-CLI:
    ```
-   configure terminal
-   bfd
-    peer 10.0.1.2 interface r1-eth0
-     shutdown
+   edit-config exclusive
+   /configure services l3vpn "default" bfd single-hop 10.0.1.2 "r1-eth0" admin-state disable
+   commit
    ```
 
 ## Debugging

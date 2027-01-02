@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from lib.mgmt_edit import rejections
+from lib import bfd_config
 from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.bfdd]
@@ -103,12 +103,8 @@ def test_demand_bit_poll_sequence():
         return peer(r1)["status"] == peer(r2)["status"] == "up"
 
     def demand(enable):
-        reply = r1.vtysh_cmd(
-            "configure terminal\nbfd\npeer 192.0.2.2\n{}demand-mode\nend".format(
-                "" if enable else "no "
-            )
-        )
-        assert not rejections(reply), reply
+        entry = bfd_config.single_hop("192.0.2.2", "r1-eth0")
+        bfd_config.setting(r1, entry, "demand-mode", "true" if enable else None)
 
     wait_for(up, "both BFD sessions to be Up")
 

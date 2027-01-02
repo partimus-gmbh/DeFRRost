@@ -25,6 +25,7 @@
 #include "queue.h"
 #include "vrf.h"
 #include "bfd.h"
+#include "keychain.h"
 #include "libfrr.h"
 #include "libagentx.h"
 
@@ -435,10 +436,19 @@ static void bgp_vrf_terminate(void)
 
 /* The BGP model, with the tenants (the l3vpn entries of frr-services, which frr-bgp augments). */
 static const struct frr_yang_module_info *const bgpd_yang_modules[] = {
-	&frr_filter_info,   &frr_interface_info,     &frr_route_map_info,
-	&frr_vrf_info,	    &frr_bgp_route_map_info, &frr_services_bgpd_info,
-	&frr_bgp_info,	    &frr_bgp_policy_info,    &frr_bgp_bmp_info,
+	&frr_filter_info,
+	&frr_interface_info,
+	&frr_route_map_info,
+	&frr_vrf_info,
+	&frr_bgp_route_map_info,
+	&frr_services_bgpd_info,
+	&frr_bgp_info,
+	&frr_bgp_policy_info,
+	&frr_bgp_bmp_info,
 	&frr_bgp_rpki_info,
+	&frr_bfd_bgpd_info,
+	&ietf_key_chain_cli_info,
+	&ietf_key_chain_deviation_info,
 };
 
 /* clang-format off */

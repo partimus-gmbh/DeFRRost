@@ -16,9 +16,11 @@ reply: first one, with a pause before the reply, then five in the same
 write as the reply. Every reply carries its own number as control
 packets in and the session's discriminator as control packets out. A
 session showing a number that does not grow, or another session's
-discriminator, was given a stale reply or none.
+discriminator, was given a stale reply or none. The state list of
+frr-bfd (/frr-bfd:bfd/session) gives the same counters as the show.
 """
 
+import json
 import os
 import signal
 import sys
@@ -195,6 +197,35 @@ def test_counters_after_a_message_and_a_pause():
         pytest.skip(tgen.errors)
 
     _counters_fresh(tgen.gears["r1"], "one message ahead")
+
+
+def test_state_list_counters_fresh():
+    """A query of frr-bfd's state list asks the data plane for the
+    counters as the show does: each round gives the session's own
+    counters, newer than the round before."""
+    tgen = get_topogen()
+    if tgen.routers_have_failure():
+        pytest.skip(tgen.errors)
+
+    router = tgen.gears["r1"]
+    last = {}
+    for rnd in range(ROUNDS):
+        out = router.vtysh_cmd("show mgmt get-data /frr-bfd:bfd/session json")
+        entries = json.loads(out).get("frr-bfd:bfd", {}).get("session", [])
+        assert len(entries) == SESSION_COUNT, out
+        for e in entries:
+            lid = int(e["local-discriminator"])
+            sent = int(e["counters"]["control-packets-sent"])
+            received = int(e["counters"]["control-packets-received"])
+            assert sent == lid, (
+                "round {}: {} gives the counters sent for discriminator {}, "
+                "not its own {}".format(rnd, e["address"], sent, lid)
+            )
+            assert received > last.get(lid, 0), (
+                "round {}: {} still gives reply {}, from before this round's "
+                "query".format(rnd, e["address"], received)
+            )
+            last[lid] = received
 
 
 def test_counters_after_messages_in_the_same_read():
