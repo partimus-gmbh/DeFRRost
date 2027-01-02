@@ -15,14 +15,15 @@ state-text".
 """
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import edit_ok, edit_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-POLICY = "/frr-bgp-policy:bgp-policy"
-MODULE = "frr-bgp-policy:bgp-policy"
+POLICY = policy_model.BGP_LISTS
+MODULE = policy_model.BGP_POLICY
 START = "bgp community alias"
 
 
@@ -114,12 +115,10 @@ def test_a_name_that_does_not_read_as_a_community_is_taken(tgen):
         r1,
         "merge",
         POLICY,
-        {
-            MODULE: {
-                "community-alias": [alias_of(65000, 9, "A1:12")],
-                "large-community-alias": [large_alias_of(65000, 1, 1, "12")],
-            }
-        },
+        policy_model.bgp_lists(
+            community_alias=[alias_of(65000, 9, "A1:12")],
+            large_community_alias=[large_alias_of(65000, 1, 1, "12")],
+        ),
     )
     assert shown(r1) == [START + " 65000:1:1 12", START + " 65000:9 A1:12"]
     edit_ok(r1, "delete", POLICY + "/community-alias")
@@ -135,7 +134,10 @@ def test_a_name_that_no_community_spells_is_taken(tgen, name):
         pytest.skip(tgen.errors)
     r1 = tgen.gears["r1"]
     edit_ok(
-        r1, "merge", POLICY, {MODULE: {"community-alias": [alias_of(65000, 9, name)]}}
+        r1,
+        "merge",
+        POLICY,
+        policy_model.bgp_lists(community_alias=[alias_of(65000, 9, name)]),
     )
     assert shown(r1) == [START + " 65000:9 " + name]
     edit_ok(r1, "delete", POLICY + "/community-alias")

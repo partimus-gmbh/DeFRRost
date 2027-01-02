@@ -16,6 +16,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen, get_topogen
 
@@ -166,12 +167,9 @@ def test_route_map_check_unused():
 
 def route_map(name, weight):
     "The route-map name, entry 10 permits and sets weight."
-    set_weight = {
-        "action": "frr-bgp-route-map:weight",
-        "rmap-set-action": {"frr-bgp-route-map:weight": weight},
-    }
-    entry = {"sequence": 10, "action": "permit", "set-action": [set_weight]}
-    return {"frr-route-map:lib": {"route-map": [{"name": name, "entry": [entry]}]}}
+    set_weight = policy_model.action("weight", weight)
+    entry = policy_model.entry(10, "permit", actions=[set_weight])
+    return policy_model.route_maps(policy_model.route_map(name, entry))
 
 
 def test_route_map_bound_before_it_exists():
@@ -185,7 +183,7 @@ def test_route_map_bound_before_it_exists():
     r1 = tgen.gears["r1"]
 
     for name in ("test3", "test4"):
-        edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='%s']" % name)
+        edit_ok(r1, "delete", policy_model.at_route_map(name))
     r1.vtysh_cmd(
         """
     configure terminal
@@ -195,7 +193,7 @@ def test_route_map_bound_before_it_exists():
     """
     )
     for name, weight in (("test3", 3), ("test4", 4), ("test5", 5)):
-        edit_ok(r1, "merge", "/frr-route-map:lib", route_map(name, weight))
+        edit_ok(r1, "merge", policy_model.ROUTE_MAPS, route_map(name, weight))
 
     def _bgpd_unused():
         output = json.loads(r1.vtysh_cmd("show route-map-unused json"))

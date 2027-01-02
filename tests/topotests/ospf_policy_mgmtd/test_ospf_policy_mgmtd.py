@@ -19,6 +19,7 @@ import subprocess
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import backend_init_held, config, config_loads_ok, native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -41,24 +42,15 @@ router ospf
  distribute-list DL out static
 """
 
-RC = {
-    "name": "RC",
-    "entry": [
-        {"sequence": 10, "action": "permit", "exit-policy": "goto", "goto-value": 20},
-        {
-            "sequence": 20,
-            "action": "deny",
-            "match-condition": [
-                {
-                    "condition": "frr-route-map:ipv4-prefix-list",
-                    "rmap-match-condition": {"list-name": "LO2"},
-                }
-            ],
-        },
-        {"sequence": 30, "action": "permit"},
-    ],
-}
-RC_XPATH = "/frr-route-map:lib/route-map[name='RC']"
+RC = policy_model.route_map(
+    "RC",
+    policy_model.entry(10, "permit", exit_policy="goto", goto_value=20),
+    policy_model.entry(
+        20, "deny", matches=[policy_model.match("ipv4-prefix-list", "LO2")]
+    ),
+    policy_model.entry(30, "permit"),
+)
+RC_XPATH = policy_model.at_route_map("RC")
 DIVIDER = "yang-config json"
 
 A, B, C, Z = "10.0.1.0", "10.0.2.0", "10.0.3.0", "10.0.5.0"
@@ -73,7 +65,7 @@ WARN = (
 
 def list_xpath(kind, name):
     "The xpath of the IPv4 list kind (prefix-list, access-list) name."
-    return "/frr-filter:lib/%s[type='ipv4'][name='%s']" % (kind, name)
+    return "%s/%s[type='ipv4'][name='%s']" % (policy_model.FILTERS, kind, name)
 
 
 def list_entry(kind, name, sequence, prefix, action="permit"):
@@ -85,7 +77,7 @@ def list_entry(kind, name, sequence, prefix, action="permit"):
     else:
         entry["ipv4-prefix"] = prefix
     return {
-        "frr-filter:lib": {kind: [{"type": "ipv4", "name": name, "entry": [entry]}]}
+        policy_model.FILTER: {kind: [{"type": "ipv4", "name": name, "entry": [entry]}]}
     }
 
 
@@ -251,12 +243,12 @@ def test_goto_value_edit(tgen):
     "on-match goto 20 to 30 skips the deny entry 20: LO2 appears at r2."
     r2 = tgen.gears["r2"]
     assert wait_externals(r2, "1.1.1.1", [LO1], [LO2]) is None
-    goto = {"sequence": 10, "action": "permit", "exit-policy": "goto", "goto-value": 30}
+    goto = policy_model.entry(10, "permit", exit_policy="goto", goto_value=30)
     native_edit_ok(
         tgen.gears["r1"],
         "merge",
         "/",
-        {"frr-route-map:lib": {"route-map": [{"name": "RC", "entry": [goto]}]}},
+        policy_model.route_maps(policy_model.route_map("RC", goto)),
     )
     assert wait_externals(r2, "1.1.1.1", [LO1, LO2], []) is None
 
@@ -321,7 +313,7 @@ def test_policy_deleted_while_ospfd_stopped(tgen):
     assert wait_ospfd_map(r1, "RS", True) is None
     assert wait_ospfd_map(r1, "RC", False) is None
     assert wait_externals(r2, "1.1.1.1", [B, C], [LO1, LO2], origin=r1) is None
-    native_edit_ok(r1, "merge", "/", {"frr-route-map:lib": {"route-map": [RC]}})
+    native_edit_ok(r1, "merge", "/", policy_model.route_maps(RC))
     assert wait_externals(r2, "1.1.1.1", [B, C, LO1], [LO2]) is None
 
 
@@ -343,7 +335,7 @@ def test_policy_deleted_while_mgmtd_down(tgen):
         assert wait_externals(r2, "1.1.1.1", [B, C], [LO1, LO2]) is None
     finally:
         put_config(r1, saved)
-    native_edit_ok(r1, "merge", "/", {"frr-route-map:lib": {"route-map": [RC]}})
+    native_edit_ok(r1, "merge", "/", policy_model.route_maps(RC))
     assert wait_externals(r2, "1.1.1.1", [B, C, LO1], [LO2]) is None
 
 
@@ -357,13 +349,13 @@ def without_policy(text, maps=None):
     head = "".join(lines[: at[0]])
     doc = json.loads("".join(lines[at[0] + 1 :]))
     if maps is None:
-        doc.pop("frr-route-map:lib", None)
-        doc.pop("frr-filter:lib", None)
+        doc.pop(policy_model.ROUTE_MAP, None)
+        doc.pop(policy_model.FILTER, None)
     else:
-        rmaps = doc.get("frr-route-map:lib", {}).get("route-map", [])
+        rmaps = doc.get(policy_model.ROUTE_MAP, {}).get("route-map", [])
         kept = [rmap for rmap in rmaps if rmap["name"] not in maps]
         assert len(kept) < len(rmaps), "no route-map of %s in %s" % (maps, text)
-        doc["frr-route-map:lib"]["route-map"] = kept
+        doc[policy_model.ROUTE_MAP]["route-map"] = kept
     if not doc:
         return head
     return head + DIVIDER + "\n" + json.dumps(doc, indent=2) + "\n"

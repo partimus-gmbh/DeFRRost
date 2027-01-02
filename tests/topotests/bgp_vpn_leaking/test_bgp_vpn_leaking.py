@@ -57,6 +57,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -461,30 +462,17 @@ def test_retain_decided_as_stored():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "STRIP",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-extcommunity-none",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:extcommunity-none": True
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "STRIP",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("set-extcommunity-none", True)],
+                ),
+            )
+        ),
     )
     r2_policy(r1, {"keep-pre-policy-routes": True, "import-route-map": "STRIP"})
     expect(vrf_has(r1, "BLUE", REMOTE_NET, False), "BLUE without r2's route-target")

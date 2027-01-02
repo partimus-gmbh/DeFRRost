@@ -33,6 +33,7 @@ import re
 import sys
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import datastore
 from lib.topogen import Topogen
 from lib.topotest import write_daemon_file
@@ -59,55 +60,27 @@ DIVIDER = "yang-config json"
 # vtysh's line for mgmtd's answer to a refused load request
 ANSWER_REFUSED = "load-answer refused"
 TEXT = sid_text(SID) + "!\n"
-RMAP = "/frr-route-map:lib"
+RMAP = policy_model.ROUTE_MAPS
 MULTICAST = "224.0.0.5"
 
-ADD_ZERO = {
-    "frr-route-map:lib": {
-        "route-map": [
-            {
-                "name": "ADD-ZERO",
-                "entry": [
-                    {
-                        "sequence": 10,
-                        "action": "permit",
-                        "set-action": [
-                            {
-                                "action": "frr-route-map:set-metric",
-                                "rmap-set-action": {"add-metric": 0},
-                            }
-                        ],
-                    }
-                ],
-            }
-        ]
-    }
-}
+ADD_ZERO = policy_model.route_maps(
+    policy_model.route_map(
+        "ADD-ZERO",
+        policy_model.entry(
+            10, "permit", actions=[policy_model.action("set-metric", add_metric=0)]
+        ),
+    )
+)
 ADD_ZERO_WHY = "Can't add zero to metric"
 
-RPKI = {
-    "frr-route-map:lib": {
-        "route-map": [
-            {
-                "name": "RPKI",
-                "entry": [
-                    {
-                        "sequence": 5,
-                        "action": "permit",
-                        "match-condition": [
-                            {
-                                "condition": "frr-bgp-route-map:rpki",
-                                "rmap-match-condition": {
-                                    "frr-bgp-route-map:rpki": "notfound"
-                                },
-                            }
-                        ],
-                    }
-                ],
-            }
-        ]
-    }
-}
+RPKI = policy_model.route_maps(
+    policy_model.route_map(
+        "RPKI",
+        policy_model.entry(
+            5, "permit", matches=[policy_model.match("rpki", "notfound")]
+        ),
+    )
+)
 RPKI_WHY = "its module is not loaded: bgpd -M rpki"
 
 MULTICAST_ADDRESS = TEXT + "interface lo\n ip address %s/32\nexit\n" % MULTICAST
@@ -139,7 +112,7 @@ def with_section(section):
 
 def maps(router):
     "The names of the route-maps of mgmtd's running datastore."
-    lib = datastore(router, "running", RMAP).get("frr-route-map:lib", {})
+    lib = datastore(router, "running", RMAP).get(policy_model.ROUTE_MAP, {})
     return sorted(m["name"] for m in lib.get("route-map", []))
 
 

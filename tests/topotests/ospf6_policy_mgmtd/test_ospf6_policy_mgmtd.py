@@ -19,6 +19,7 @@ observes.
 import os
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -29,45 +30,33 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 A, B, C = "2001:db8:1::/64", "2001:db8:2::/64", "2001:db8:3::/64"
 L30, L31 = "2001:db8:30::1/128", "2001:db8:31::1/128"
-RS_XPATH = "/frr-route-map:lib/route-map[name='RS']"
-RS = {
-    "name": "RS",
-    "entry": [
-        {
-            "sequence": 10,
-            "action": "permit",
-            "match-condition": [
-                {
-                    "condition": "frr-route-map:ipv6-prefix-list",
-                    "rmap-match-condition": {"list-name": "PL"},
-                }
-            ],
-            "set-action": [
-                {
-                    "action": "frr-ospf-route-map:metric-type",
-                    "rmap-set-action": {"frr-ospf-route-map:metric-type": "type-1"},
-                }
-            ],
-        }
-    ],
-}
+RS_XPATH = policy_model.at_route_map("RS")
+RS = policy_model.route_map(
+    "RS",
+    policy_model.entry(
+        10,
+        "permit",
+        matches=[policy_model.match("ipv6-prefix-list", "PL")],
+        actions=[policy_model.action("metric-type", "type-1")],
+    ),
+)
 
 
 def xpath(kind, name):
     "The xpath of the IPv6 list kind (prefix-list, access-list) name."
-    return "/frr-filter:lib/%s[type='ipv6'][name='%s']" % (kind, name)
+    return "%s/%s[type='ipv6'][name='%s']" % (policy_model.FILTERS, kind, name)
 
 
 def ipv6_list(name, *entries):
     "An IPv6 list name with entries, (sequence, prefix) each, as model data."
-    return {
-        "type": "ipv6",
-        "name": name,
-        "entry": [
-            {"sequence": seq, "action": "permit", "ipv6-prefix": prefix}
+    return policy_model.prefix_list(
+        "ipv6",
+        name,
+        *[
+            policy_model.entry(seq, "permit", ipv6_prefix=prefix)
             for seq, prefix in entries
-        ],
-    }
+        ]
+    )
 
 
 @pytest.fixture(scope="module")
@@ -149,12 +138,10 @@ def test_list_edit_changes_routes(tgen):
         r1,
         "merge",
         "/",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [ipv6_list("PL", (15, B))],
-                "access-list": [ipv6_list("EX", (10, L31))],
-            }
-        },
+        policy_model.filters(
+            prefix_lists=[ipv6_list("PL", (15, B))],
+            access_lists=[ipv6_list("EX", (10, L31))],
+        ),
     )
     assert (
         wait_routes(r2, {A: "E1", B: "E1", C: "E1", L30: "IE", L31: "IE"}, []) is None
@@ -176,10 +163,10 @@ def test_bound_objects_removed_deny(tgen):
         r1,
         "merge",
         "/",
-        {
-            "frr-filter:lib": {"access-list": [ipv6_list("EX", (5, L30))]},
-            "frr-route-map:lib": {"route-map": [RS]},
-        },
+        policy_model.together(
+            policy_model.filters(access_lists=[ipv6_list("EX", (5, L30))]),
+            policy_model.route_maps(RS),
+        ),
     )
     assert wait_routes(r2, {A: "E1", C: "E1", L30: "IE"}, [B, L31]) is None
 
@@ -194,7 +181,7 @@ def test_advertise_list_edit(tgen):
         r3,
         "merge",
         "/",
-        {"frr-filter:lib": {"prefix-list": [ipv6_list("AP", (10, L31))]}},
+        policy_model.filters(prefix_lists=[ipv6_list("AP", (10, L31))]),
     )
     assert wait_routes(r1, {L30: "IA", L31: "IA"}, []) is None
 

@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import edit_ok, edits_ok, typed_merge, vrf_xpath
@@ -59,27 +60,16 @@ def _refresh_map(router, **sets):
     set_action = []
     for name, value in sets.items():
         action, leaf, kind = actions[name]
-        set_action.append({"action": action, "rmap-set-action": {leaf: kind(value)}})
+        set_action.append(policy_model.change(action, {leaf: kind(value)}))
     edit_ok(
         router,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "REFRESH_TEST",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": set_action,
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "REFRESH_TEST", policy_model.entry(10, "permit", actions=set_action)
+            )
+        ),
     )
 
 
@@ -377,7 +367,7 @@ def test_refresh_survives_unchanged_egress_attributes(change):
         r1.vtysh_cmd("no bgp test updates disable neighbor {}".format(R2))
         network_with_map()
         edit_ok(r1, "delete", vrf_xpath("default", network + "/route-map"))
-        edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='REFRESH_TEST']")
+        edit_ok(r1, "delete", policy_model.at_route_map("REFRESH_TEST"))
 
 
 def test_memory_leak():

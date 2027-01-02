@@ -92,8 +92,7 @@ int main(int argc, char **argv)
 	result("lib: the root list is an object",
 	       cbs && CHECK_FLAG(cbs->flags, F_NB_CB_FINISH_OBJECT) && cbs->apply_finish);
 	result("lib: the root list has no configuration callback of its own",
-	       cbs && !cbs->create && !cbs->modify && !cbs->destroy && !cbs->move &&
-		       !cbs->pre_validate);
+	       cbs && !cbs->create && !cbs->modify && !cbs->destroy && !cbs->pre_validate);
 	result("lib: the root list gives no state",
 	       cbs && !cbs->get_next && !cbs->get_keys && !cbs->lookup_entry &&
 		       !cbs->lookup_next && !cbs->get_elem && !cbs->get);

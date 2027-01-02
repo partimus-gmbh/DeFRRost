@@ -28,6 +28,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
@@ -37,7 +38,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 
 BGP = "frr-bgp-route-map:"
 METRIC = "frr-route-map:set-metric"
-RMAP_IN = "/frr-route-map:lib/route-map[name='RM_IN']"
+RMAP_IN = policy_model.at_route_map("RM_IN")
 
 # the sequence of the entry: the route it matches and what it makes of it
 ROUTES = {
@@ -156,28 +157,19 @@ def clause(sequence, *leaves):
     "The merge of an entry's set actions, leaves as (identity, leaf, value)."
     return (
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM_IN",
-                        "entry": [
-                            {
-                                "sequence": sequence,
-                                "set-action": [
-                                    {
-                                        "action": identity,
-                                        "rmap-set-action": {leaf: value},
-                                    }
-                                    for identity, leaf, value in leaves
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM_IN",
+                policy_model.entry(
+                    sequence,
+                    actions=[
+                        policy_model.change(identity, {leaf: value})
+                        for identity, leaf, value in leaves
+                    ],
+                ),
+            )
+        ),
     )
 
 

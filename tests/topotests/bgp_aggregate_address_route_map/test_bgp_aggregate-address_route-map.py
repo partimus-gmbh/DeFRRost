@@ -32,6 +32,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -102,27 +103,15 @@ def test_bgp_maximum_prefix_invalid():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "aggr-rmap",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 666},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "aggr-rmap",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-metric", 666)]
+                ),
+            )
+        ),
     )
 
     test_func = functools.partial(_bgp_aggregate_address_has_metric, r2, 666)

@@ -58,6 +58,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.evpn import (
     evpn_bgp_macip_esis,
     evpn_kernel_nexthop_group,
@@ -943,15 +944,11 @@ def r2_med(r2, on):
         "/export-route-map"
     )
     if on:
-        med = {
-            "sequence": 10,
-            "action": "permit",
-            "set-action": [
-                {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": 50}}
-            ],
-        }
-        maps = {"route-map": [{"name": "MED50", "entry": [med]}]}
-        edit_ok(r2, "merge", "/frr-route-map:lib", {"frr-route-map:lib": maps})
+        med = policy_model.entry(
+            10, "permit", actions=[policy_model.action("set-metric", 50)]
+        )
+        maps = {"route-map": [policy_model.route_map("MED50", med)]}
+        edit_ok(r2, "merge", policy_model.ROUTE_MAPS, {policy_model.ROUTE_MAP: maps})
         evpn = {"l2vpn-evpn": {"export-route-map": "MED50"}}
         neighbor = {"address": "192.168.1.1", "address-family": evpn}
         edit_ok(r2, "merge", BGP, {"frr-bgp:bgp": {"neighbor": [neighbor]}})
@@ -960,7 +957,7 @@ def r2_med(r2, on):
             r2,
             [
                 ("remove", leaf, None),
-                ("delete", "/frr-route-map:lib/route-map[name='MED50']", None),
+                ("delete", policy_model.at_route_map("MED50"), None),
             ],
         )
 

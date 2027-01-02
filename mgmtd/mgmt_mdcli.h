@@ -133,6 +133,16 @@ extern void mdcli_add_value(char *out, size_t size, const char *value, bool alwa
  */
 extern LY_ERR mdcli_find(const struct lyd_node *tree, const char *xpath, struct lyd_node **node);
 extern void mdcli_add_predicate(char *xpath, size_t size, const char *key, const char *value);
+/* The words that name an instance of a list or leaf-list: its keys, or one. */
+extern size_t mdcli_instance_words(const struct lysc_node *snode);
+/*
+ * Add the predicates of the instance those words w name to xpath, which ends
+ * at the list or leaf-list snode, and its words to disp
+ * (may be NULL). False, with a message, for a word that is no value.
+ */
+extern bool mdcli_add_instance(struct vty *vty, const struct lysc_node *snode,
+			       const struct mdcli_word *w, char *xpath, size_t xpath_size,
+			       char *disp, size_t disp_size);
 /*
  * A vty whose output goes nowhere: the messages of a walk that is no
  * command (completion), a rendering that is only counted. Its output is
@@ -169,6 +179,15 @@ extern void mdcli_each_child(const struct lysc_node *parent, enum mdcli_region r
 extern enum mdcli_walk mdcli_walk(struct mdcli_session *s, struct mdcli_pos *pos,
 				  struct mdcli_word *w, int n, int *i, struct mdcli_leaf *leaf,
 				  struct nb_cfg_change **changes, enum mdcli_walk_select select);
+/*
+ * The list or leaf-list the user orders that a walk stopped at an entry of
+ * (a leaf-list: at itself, leaf has the values), its path without the entry
+ * in list. NULL when the walk stopped elsewhere.
+ */
+extern const struct lysc_node *mdcli_ordered_target(enum mdcli_walk walk,
+						    const struct mdcli_pos *pos,
+						    const struct mdcli_leaf *leaf, char *list,
+						    size_t size);
 extern void mdcli_complete(struct mdcli_session *s, char *line);
 
 /* mgmt_mdcli_show.c */
@@ -184,7 +203,6 @@ extern int mdcli_render_state(struct vty *vty, LYD_FORMAT format, const void *re
 			      int partial_error, const struct mdcli_pos *pos,
 			      enum mdcli_format fmt, bool detail);
 extern int mdcli_compare(struct mdcli_session *s, struct mdcli_word *w, int n);
-extern LY_ERR mdcli_candidate_diff(struct lyd_node **diff);
 
 /* mgmt_mdcli_load.c */
 extern int mdcli_cmd_edit(struct mdcli_session *s, const char *args);

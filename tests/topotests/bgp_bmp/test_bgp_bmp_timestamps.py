@@ -54,6 +54,7 @@ from .bgpbmp import (
     get_bmp_messages,
     neighbors_admin_state,
 )
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, edit_ok
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
@@ -389,30 +390,17 @@ def test_prepolicy_reannouncement_timestamp():
     edit_ok(
         tgen.gears["r2ts"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM-TS",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-community",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:community-string": "65502:11"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM-TS",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    actions=[policy_model.action("set-community", "65502:11")],
+                ),
+            )
+        ),
     )
     tgen.gears["r2ts"].vtysh_cmd(
         "configure terminal\nrouter bgp 65502\naddress-family ipv4 unicast\nnetwork 203.0.113.1/32 route-map RM-TS"
@@ -451,29 +439,15 @@ def test_prepolicy_reannouncement_timestamp():
     edit_ok(
         tgen.gears["r2ts"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RM-TS",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-community",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:community-string": "65502:77"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RM-TS",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-community", "65502:77")]
+                ),
+            )
+        ),
     )
 
     def _second_update_seen():

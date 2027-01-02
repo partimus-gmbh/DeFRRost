@@ -36,6 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import edit_ok, rejections, vrf_xpath
 from lib.topogen import Topogen, get_topogen
 
@@ -226,29 +227,15 @@ def test_soft_reconfig_keeps_no_destination():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "LP",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-local-preference",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:local-pref": "222"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "LP",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-local-preference", "222")]
+                ),
+            )
+        ),
     )
     expect(functools.partial(check_local_pref, r1, R2_PREFIX, 222), "LP not changed")
 

@@ -37,6 +37,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import bgp_copies
+from lib import policy_model
 from lib.mgmt_edit import (
     config_loads_ok,
     edits_ok,
@@ -121,31 +122,20 @@ RED = {
 }
 
 # the export route-map of RED: the bandwidth by the number of multipaths
-COMPUTED_MAP = {
-    "frr-route-map:lib": {
-        "route-map": [
-            {
-                "name": "COMPUTED",
-                "entry": [
-                    {
-                        "sequence": 10,
-                        "action": "permit",
-                        "set-action": [
-                            {
-                                "action": "frr-bgp-route-map:set-extcommunity-lb",
-                                "rmap-set-action": {
-                                    "frr-bgp-route-map:extcommunity-lb": {
-                                        "lb-type": "computed-bandwidth"
-                                    }
-                                },
-                            }
-                        ],
-                    }
-                ],
-            }
-        ]
-    }
-}
+COMPUTED_MAP = policy_model.route_maps(
+    policy_model.route_map(
+        "COMPUTED",
+        policy_model.entry(
+            10,
+            "permit",
+            actions=[
+                policy_model.action(
+                    "set-extcommunity-lb", {"lb-type": "computed-bandwidth"}
+                )
+            ],
+        ),
+    )
+)
 
 
 @pytest.fixture(scope="module")

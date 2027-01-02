@@ -16,6 +16,7 @@ import pytest
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 
@@ -383,18 +384,14 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [{"sequence": 200, "action": "permit", "any": [None]}],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(200, "permit", "any")
+                )
+            ]
+        ),
     )
 
     step(
@@ -406,24 +403,14 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "deny",
-                                "ipv4-prefix": "10.1.0.4/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(10, "deny", "10.1.0.4/32")
+                )
+            ]
+        ),
     )
 
     step(
@@ -439,24 +426,14 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [
-                            {
-                                "sequence": 20,
-                                "action": "deny",
-                                "ipv4-prefix": "10.1.0.2/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(20, "deny", "10.1.0.2/32")
+                )
+            ]
+        ),
     )
 
     step(
@@ -495,7 +472,7 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     edit_ok(
         r1,
         "delete",
-        "/frr-filter:lib/prefix-list[type='ipv4'][name='nbr-filter']/entry[sequence='20']",
+        policy_model.at_prefix_list("ipv4", "nbr-filter", 20),
     )
     verify_p2mp_interface(tgen, "r1", 2, 2, delay_reflood, "nbr-filter")
     verify_p2mp_neighbor(
@@ -503,7 +480,7 @@ def p2mp_broadcast_neighbor_filter_common(delay_reflood):
     )
 
     step("Delete nbr-filter prefix-list and verify no neighbor is admitted")
-    edit_ok(r1, "delete", "/frr-filter:lib/prefix-list[type='ipv4'][name='nbr-filter']")
+    edit_ok(r1, "delete", policy_model.at_prefix_list("ipv4", "nbr-filter"))
     verify_p2mp_neighbor_missing(tgen, "r1", "2.2.2.2")
     verify_p2mp_neighbor_missing(tgen, "r1", "3.3.3.3")
     verify_p2mp_neighbor_missing(tgen, "r1", "4.4.4.4")
@@ -555,204 +532,128 @@ def test_p2mp_broadcast_neighbor_filter_delay_reflood():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [{"sequence": 30, "action": "permit", "any": [None]}],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(30, "permit", "any")
+                )
+            ]
+        ),
     )
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "deny",
-                                "ipv4-prefix": "10.1.0.3/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(10, "deny", "10.1.0.3/32")
+                )
+            ]
+        ),
     )
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [
-                            {
-                                "sequence": 20,
-                                "action": "deny",
-                                "ipv4-prefix": "10.1.0.4/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(20, "deny", "10.1.0.4/32")
+                )
+            ]
+        ),
     )
     r1.vtysh_cmd("conf t\ninterface r1-eth0\nip ospf neighbor-filter nbr-filter")
 
     edit_ok(
         r2,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [{"sequence": 30, "action": "permit", "any": [None]}],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(30, "permit", "any")
+                )
+            ]
+        ),
     )
     edit_ok(
         r2,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "deny",
-                                "ipv4-prefix": "10.1.0.4/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(10, "deny", "10.1.0.4/32")
+                )
+            ]
+        ),
     )
     r2.vtysh_cmd("conf t\ninterface r2-eth0\nip ospf neighbor-filter nbr-filter")
 
     edit_ok(
         r3,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [{"sequence": 30, "action": "permit", "any": [None]}],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(30, "permit", "any")
+                )
+            ]
+        ),
     )
     edit_ok(
         r3,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "deny",
-                                "ipv4-prefix": "10.1.0.1/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(10, "deny", "10.1.0.1/32")
+                )
+            ]
+        ),
     )
     r3.vtysh_cmd("conf t\ninterface r3-eth0\nip ospf neighbor-filter nbr-filter")
 
     edit_ok(
         r4,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [{"sequence": 30, "action": "permit", "any": [None]}],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(30, "permit", "any")
+                )
+            ]
+        ),
     )
     edit_ok(
         r4,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "deny",
-                                "ipv4-prefix": "10.1.0.1/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(10, "deny", "10.1.0.1/32")
+                )
+            ]
+        ),
     )
     edit_ok(
         r4,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "nbr-filter",
-                        "entry": [
-                            {
-                                "sequence": 20,
-                                "action": "deny",
-                                "ipv4-prefix": "10.1.0.2/32",
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4", "nbr-filter", policy_model.prefix(20, "deny", "10.1.0.2/32")
+                )
+            ]
+        ),
     )
     r4.vtysh_cmd("conf t\ninterface r4-eth0\nip ospf neighbor-filter nbr-filter")
 

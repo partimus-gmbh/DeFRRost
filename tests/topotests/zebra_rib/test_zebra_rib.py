@@ -28,6 +28,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # Import topogen and topotest helpers
 from lib import static_model
 from lib import topotest
+from lib import policy_model
 from lib.common_config import step, shutdown_bringup_interface_in_kernel
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -442,11 +443,9 @@ def test_zebra_kernel_override():
 
 def access_list(name, prefix):
     "The data of an IPv4 access-list with one permit entry, sequence 5."
-    return {
-        "type": "ipv4",
-        "name": name,
-        "entry": [{"sequence": 5, "action": "permit", "ipv4-prefix": prefix}],
-    }
+    return policy_model.prefix_list(
+        "ipv4", name, policy_model.prefix(5, "permit", prefix)
+    )
 
 
 def route_map(name, *entries):
@@ -456,21 +455,11 @@ def route_map(name, *entries):
     for seq, action, acl, src in entries:
         entry = {"sequence": seq, "action": action}
         if acl is not None:
-            entry["match-condition"] = [
-                {
-                    "condition": "frr-route-map:ipv4-address-list",
-                    "rmap-match-condition": {"list-name": acl},
-                }
-            ]
+            entry["match-condition"] = [policy_model.match("ipv4-address-list", acl)]
         if src is not None:
-            entry["set-action"] = [
-                {
-                    "action": "frr-zebra-route-map:src-address",
-                    "rmap-set-action": {"frr-zebra-route-map:ipv4-src-address": src},
-                }
-            ]
+            entry["set-action"] = [policy_model.action("src-address", src)]
         data.append(entry)
-    return {"name": name, "entry": data}
+    return policy_model.route_map(name, *data)
 
 
 def test_route_map_usage():
@@ -495,44 +484,34 @@ def test_route_map_usage():
         [
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            route_map("static", (10, "permit", None, "192.168.215.1"))
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    route_map("static", (10, "permit", None, "192.168.215.1"))
+                ),
             ),
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "access-list": [
-                            access_list("5", "10.0.0.44/32"),
-                            access_list("10", "10.0.1.0/24"),
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    access_lists=[
+                        access_list("5", "10.0.0.44/32"),
+                        access_list("10", "10.0.1.0/24"),
+                    ]
+                ),
             ),
         ],
     )
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    route_map(
-                        "sharp",
-                        (10, "permit", "10", "192.168.214.1"),
-                        (20, "permit", None, "192.168.213.1"),
-                    )
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            route_map(
+                "sharp",
+                (10, "permit", "10", "192.168.214.1"),
+                (20, "permit", None, "192.168.213.1"),
+            )
+        ),
     )
     edits_ok(
         r1,
@@ -640,12 +619,8 @@ def test_route_map_usage():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [route_map("sharp", (5, "deny", "5", None))]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(route_map("sharp", (5, "deny", "5", None))),
     )
     # we are only checking the kernel here as that this will give us the implied
     # testing of both the route-map and staticd withdrawing the route

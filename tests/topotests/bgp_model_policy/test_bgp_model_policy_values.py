@@ -23,14 +23,15 @@ r1 runs bgpd in model mode (bgpd --model). What bgpd holds is read from
 """
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import edit_ok, edit_refused, edits_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
 
 pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
-POLICY = "/frr-bgp-policy:bgp-policy"
-MODULE = "frr-bgp-policy:bgp-policy"
+POLICY = policy_model.BGP_LISTS
+MODULE = policy_model.BGP_POLICY
 
 
 @pytest.fixture(scope="module")
@@ -82,13 +83,11 @@ def large(one, two, three):
 
 
 def ext_list(name, entries):
-    return {
-        MODULE: {
-            "extended-community-list": [
-                {"name": name, "type": "standard", "entry": entries}
-            ]
-        }
-    }
+    return policy_model.bgp_lists(
+        extended_community=[
+            policy_model.community_list(name, *entries, form="standard")
+        ]
+    )
 
 
 def test_the_kind_of_an_extended_community_is_kept(tgen):
@@ -185,19 +184,15 @@ def test_a_color_is_kept_with_its_color_only_bits(tgen):
         r1,
         "merge",
         POLICY,
-        {
-            MODULE: {
-                "extended-community-list": [
-                    {
-                        "name": "EX",
-                        "type": "expanded",
-                        "entry": [
-                            entry(5, "permit", regex="^Color", color=[color(0, 1)])
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.bgp_lists(
+            extended_community=[
+                policy_model.community_list(
+                    "EX",
+                    entry(5, "permit", regex="^Color", color=[color(0, 1)]),
+                    form="expanded",
+                )
+            ]
+        ),
         "An expanded entry holds a regex and no values.",
         POLICY,
         unchanged=state_is(r1, "bgp extcommunity-list expanded EX", []),
@@ -282,15 +277,13 @@ def test_a_sequence_number_above_31_bits_is_kept(tgen, node, start, one, two, th
         {
             MODULE: {
                 node: [
-                    {
-                        "name": "SQ",
-                        "type": "standard",
-                        "entry": [
-                            entry(2147483647, "permit", **one[0]),
-                            entry(2147483648, "permit", **two[0]),
-                            entry(4294967295, "deny", **three[0]),
-                        ],
-                    }
+                    policy_model.community_list(
+                        "SQ",
+                        entry(2147483647, "permit", **one[0]),
+                        entry(2147483648, "permit", **two[0]),
+                        entry(4294967295, "deny", **three[0]),
+                        form="standard",
+                    )
                 ]
             }
         },

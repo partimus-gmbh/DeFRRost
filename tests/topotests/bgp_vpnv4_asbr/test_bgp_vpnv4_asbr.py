@@ -51,6 +51,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib import policy_model
 from lib.bgpcheck import (
     check_show_bgp_vpn_prefix_found,
     check_show_bgp_vpn_prefix_not_found,
@@ -481,30 +482,15 @@ def test_aigp_vpn_increase():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "aigp-increase",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:aigp-metric",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:aigp-metric": "+1"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "aigp-increase",
+                policy_model.entry(
+                    10, "permit", actions=[policy_model.action("aigp-metric", "+1")]
+                ),
+            )
+        ),
     )
     tgen.gears["r2"].vtysh_cmd(
         """
@@ -964,30 +950,17 @@ def test_filter_vpn_network_from_r1():
         edit_ok(
             r2,
             "merge",
-            "/frr-route-map:lib",
-            {
-                "frr-route-map:lib": {
-                    "route-map": [
-                        {
-                            "name": "rmap",
-                            "entry": [
-                                {
-                                    "sequence": 1,
-                                    "action": "deny",
-                                    "match-condition": [
-                                        {
-                                            "condition": "frr-bgp-route-map:ipv4-nexthop",
-                                            "rmap-match-condition": {
-                                                "frr-bgp-route-map:ipv4-address": "192.0.2.1"
-                                            },
-                                        }
-                                    ],
-                                }
-                            ],
-                        }
-                    ]
-                }
-            },
+            policy_model.ROUTE_MAPS,
+            policy_model.route_maps(
+                policy_model.route_map(
+                    "rmap",
+                    policy_model.entry(
+                        1,
+                        "deny",
+                        matches=[policy_model.match("ipv4-nexthop", "192.0.2.1")],
+                    ),
+                )
+            ),
         )
         r2.vtysh_cmd(
             """

@@ -23,6 +23,7 @@ import subprocess
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import backend_init_held, config_loads_ok, edit_ok, rejections
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -32,8 +33,7 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 # the BGP of vrf default, the instance of the default VRF
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 BGP_MODULE = "frr-bgp:bgp"
-POLICY = "/frr-bgp-policy:bgp-policy"
-POLICY_MODULE = "frr-bgp-policy:bgp-policy"
+POLICY = policy_model.BGP_LISTS
 CONF = "/etc/frr/frr.conf"
 
 ALIAS = {"global-admin": 65001, "local-admin": 100, "alias": "CUST"}
@@ -118,7 +118,7 @@ def bgpd_description(router):
 def seed(router):
     "The instance with AS 65001 and the alias CUST, both from mgmtd."
     edit_ok(router, "replace", BGP, {BGP_MODULE: {"autonomous-system": 65001}})
-    edit_ok(router, "replace", POLICY, {POLICY_MODULE: {"community-alias": [ALIAS]}})
+    edit_ok(router, "replace", POLICY, policy_model.bgp_lists(community_alias=[ALIAS]))
     assert wait_local_as(router, 65001) is None
     assert wait_state(router, [ALIAS_LINE]) is None
 

@@ -14,6 +14,7 @@ import os
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import datastore, native_edit_ok
 from lib.topogen import Topogen
 
@@ -34,14 +35,16 @@ def tgen(request):
 
 
 # a prefix-list and an access-list named case, with one entry each
-PLIST = "/frr-filter:lib/prefix-list[type='ipv4'][name='case']"
-ACL = "/frr-filter:lib/access-list[type='ipv4'][name='case']"
+PLIST = policy_model.at_prefix_list("ipv4", "case")
+ACL = policy_model.at_access_list("ipv4", "case")
 
 
 def case_list(kind, entry):
     "The list case of kind (prefix-list, access-list) with entry, as model data."
     return {
-        "frr-filter:lib": {kind: [{"type": "ipv4", "name": "case", "entry": [entry]}]}
+        policy_model.FILTER: {
+            kind: [{"type": "ipv4", "name": "case", "entry": [entry]}]
+        }
     }
 
 
@@ -60,14 +63,14 @@ def test_choice_case_switch(tgen):
     loaded with vtysh -f: a prefix-list entry from a prefix to any, an
     access-list entry from a destination network to any."""
     r1 = tgen.gears["r1"]
-    prefix = {"sequence": 10, "action": "permit", "ipv4-prefix": "10.0.0.0/8"}
+    prefix = policy_model.prefix(10, "permit", "10.0.0.0/8")
     native_edit_ok(r1, "merge", "/", case_list("prefix-list", prefix))
-    deny_any = {"sequence": 10, "action": "deny", "any": [None]}
+    deny_any = policy_model.prefix(10, "deny", "any")
     native_edit_ok(r1, "merge", "/", case_list("prefix-list", deny_any))
     assert case_entries(r1, PLIST) == [deny_any]
 
     network = {"address": "10.10.10.0", "mask": "0.0.0.255"}
-    entry = {"sequence": 1, "action": "permit", "source-any": [None]}
+    entry = policy_model.entry(1, "permit", source_any=[None])
     native_edit_ok(
         r1,
         "merge",

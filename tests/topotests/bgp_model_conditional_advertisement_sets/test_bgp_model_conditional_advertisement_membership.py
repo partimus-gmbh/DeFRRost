@@ -26,6 +26,7 @@ import json
 import time
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -40,8 +41,8 @@ B = "203.0.114.0/24"
 P = "203.0.115.0/24"
 R = "203.0.116.0/24"
 
-RMAP = "/frr-route-map:lib"
-FILTER = "/frr-filter:lib"
+RMAP = policy_model.ROUTE_MAPS
+FILTER = policy_model.FILTERS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 FAMILY = BGP + "/neighbor[address='%s']/address-family/ipv4-unicast"
 COND = FAMILY + "/conditional-advertisement"
@@ -82,42 +83,30 @@ def tgen(request):
 def prefix_list(name, *prefixes):
     "The IPv4 prefix-list name, permitting prefixes."
     entries = [
-        {"sequence": 5 * (i + 1), "action": "permit", "ipv4-prefix": prefix}
+        policy_model.prefix(5 * (i + 1), "permit", prefix)
         for i, prefix in enumerate(prefixes)
     ]
-    return {"type": "ipv4", "name": name, "entry": entries}
+    return policy_model.prefix_list("ipv4", name, *entries)
 
 
 def match_plist(name):
-    return {
-        "condition": "frr-route-map:ipv4-prefix-list",
-        "rmap-match-condition": {"list-name": name},
-    }
+    return policy_model.match("ipv4-prefix-list", name)
 
 
 def match_metric(value):
-    return {
-        "condition": "frr-route-map:match-metric",
-        "rmap-match-condition": {"metric": value},
-    }
+    return policy_model.match("match-metric", value)
 
 
 def match_peer(address):
-    return {
-        "condition": "frr-bgp-route-map:peer",
-        "rmap-match-condition": {"frr-bgp-route-map:peer-ipv4-address": address},
-    }
+    return policy_model.match("peer", address)
 
 
 def community(value):
-    return {
-        "action": "frr-bgp-route-map:set-community",
-        "rmap-set-action": {"frr-bgp-route-map:community-string": value},
-    }
+    return policy_model.action("set-community", value)
 
 
 def metric(value):
-    return {"action": "frr-route-map:set-metric", "rmap-set-action": {"value": value}}
+    return policy_model.action("set-metric", value)
 
 
 def permit(name, matches, sets=()):
@@ -127,28 +116,22 @@ def permit(name, matches, sets=()):
         entry["match-condition"] = list(matches)
     if sets:
         entry["set-action"] = list(sets)
-    return {"name": name, "entry": [entry]}
+    return policy_model.route_map(name, entry)
 
 
 def deny_then_permit(name, plist_name):
     "Route-map name: what plist_name matches is denied, the rest permitted."
-    return {
-        "name": name,
-        "entry": [
-            {
-                "sequence": 10,
-                "action": "deny",
-                "match-condition": [match_plist(plist_name)],
-            },
-            {"sequence": 20, "action": "permit"},
-        ],
-    }
+    return policy_model.route_map(
+        name,
+        policy_model.entry(10, "deny", matches=[match_plist(plist_name)]),
+        policy_model.entry(20, "permit"),
+    )
 
 
 def policy(maps, plists):
-    data = {"frr-route-map:lib": {"route-map": maps}}
+    data = policy_model.route_maps(*maps)
     if plists:
-        data["frr-filter:lib"] = {"prefix-list": plists}
+        data[policy_model.FILTER] = {"prefix-list": plists}
     return data
 
 

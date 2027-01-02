@@ -41,6 +41,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.common_config import required_linux_kernel_version, step
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
@@ -304,25 +305,16 @@ def test_ldp_remote_lfa():
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "PLIST",
-                        "entry": [
-                            {
-                                "sequence": 5,
-                                "action": "permit",
-                                "ipv4-prefix": "10.255.0.0/24",
-                                "ipv4-prefix-length-lesser-or-equal": 32,
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4",
+                    "PLIST",
+                    policy_model.prefix(5, "permit", "10.255.0.0/24", le=32),
+                )
+            ]
+        ),
     )
     _config(
         r1,

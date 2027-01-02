@@ -14,6 +14,7 @@ r1 runs mgmtd, zebra, staticd and bfdd.
 import os
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config, config_loads_ok, native_edit_ok
 from lib.topogen import Topogen, get_topogen
 from munet.testing.util import retry
@@ -40,12 +41,10 @@ def tgen(request):
 
 
 def acl(name, action):
-    entry = {"sequence": 5, "action": action, "ipv4-prefix": LOCAL}
-    return {
-        "frr-filter:lib": {
-            "access-list": [{"type": "ipv4", "name": name, "entry": [entry]}]
-        }
-    }
+    entry = policy_model.prefix(5, action, LOCAL)
+    return policy_model.filters(
+        access_lists=[policy_model.access_list("ipv4", name, entry)]
+    )
 
 
 def vty_answers(router, port):

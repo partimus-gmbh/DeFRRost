@@ -36,6 +36,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.topolog import logger
 from lib.common_config import (
@@ -48,21 +49,16 @@ from lib.common_config import (
 from lib.checkping import check_ping
 from lib.mgmt_edit import edit_ok
 
-RMAP = "/frr-route-map:lib/route-map[name='rmap']"
+RMAP = policy_model.at_route_map("rmap")
 
 
 def rmap_entry(entry):
     "The route-map rmap with the one entry given, as data of a merge."
-    return {"frr-route-map:lib": {"route-map": [{"name": "rmap", "entry": [entry]}]}}
+    return policy_model.route_maps(policy_model.route_map("rmap", entry))
 
 
 def match_vpn_dataplane(kind):
-    return [
-        {
-            "condition": "frr-bgp-route-map:match-vpn-dataplane",
-            "rmap-match-condition": {"frr-bgp-route-map:vpn-dataplane": kind},
-        }
-    ]
+    return [policy_model.match("match-vpn-dataplane", kind)]
 
 
 def build_topo(tgen):
@@ -825,32 +821,19 @@ def test_sid_r2_add_route_map_to_priorize_mpls_entry():
     edit_ok(
         r2,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rmap",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": match_vpn_dataplane("mpls"),
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-local-preference",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:local-pref": "250"
-                                        },
-                                    }
-                                ],
-                            },
-                            {"sequence": 20, "action": "permit"},
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rmap",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=match_vpn_dataplane("mpls"),
+                    actions=[policy_model.action("set-local-preference", "250")],
+                ),
+                policy_model.entry(20, "permit"),
+            )
+        ),
     )
     r2.vtysh_cmd(
         """
@@ -1316,13 +1299,9 @@ def test_sid_configure_r2_listener_with_route_map_import_drop_mpls():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-route-map:lib",
+        policy_model.ROUTE_MAPS,
         rmap_entry(
-            {
-                "sequence": 1,
-                "action": "permit",
-                "match-condition": match_vpn_dataplane("srv6"),
-            }
+            policy_model.entry(1, "permit", matches=match_vpn_dataplane("srv6"))
         ),
     )
     logger.info(
@@ -1345,8 +1324,8 @@ def test_sid_configure_r2_listener_with_route_map_import_drop_srv6():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-route-map:lib",
-        rmap_entry({"sequence": 1, "match-condition": match_vpn_dataplane("mpls")}),
+        policy_model.ROUTE_MAPS,
+        rmap_entry(policy_model.entry(1, matches=match_vpn_dataplane("mpls"))),
     )
     logger.info(
         "On r2, check that with a route-map match vpn dataplane mpls, only MPLS prefix is imported on vrf20"
@@ -1368,8 +1347,8 @@ def test_sid_configure_r2_listener_with_route_map_import_drop_srv6_and_mpls():
     edit_ok(
         tgen.gears["r2"],
         "merge",
-        "/frr-route-map:lib",
-        rmap_entry({"sequence": 1, "match-condition": match_vpn_dataplane("vxlan")}),
+        policy_model.ROUTE_MAPS,
+        rmap_entry(policy_model.entry(1, matches=match_vpn_dataplane("vxlan"))),
     )
     logger.info(
         "On r2, check that with a route-map match vpn dataplane vxlan, no prefix is imported on vrf20"

@@ -57,6 +57,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok
@@ -184,29 +185,15 @@ def test_bgp_suppress_duplicates_tc1():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rmap-network",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-local-preference",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:local-pref": "600"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rmap-network",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-local-preference", "600")]
+                ),
+            )
+        ),
     )
 
     # For route-map to take effect
@@ -248,33 +235,19 @@ def test_bgp_suppress_duplicates_tc2():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rmap-network",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-local-preference",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:local-pref": "500"
-                                        },
-                                    },
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 3000},
-                                    },
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rmap-network",
+                policy_model.entry(
+                    10,
+                    actions=[
+                        policy_model.action("set-local-preference", "500"),
+                        policy_model.action("set-metric", 3000),
+                    ],
+                ),
+            )
+        ),
     )
 
     # For route-map to take effect
@@ -292,27 +265,15 @@ def test_bgp_suppress_duplicates_tc2():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rmap-network",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 2000},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rmap-network",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-metric", 2000)]
+                ),
+            )
+        ),
     )
 
     # For route-map to take effect
@@ -325,27 +286,15 @@ def test_bgp_suppress_duplicates_tc2():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rmap-network",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 3000},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rmap-network",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-metric", 3000)]
+                ),
+            )
+        ),
     )
 
     # For route-map to take effect
@@ -387,27 +336,15 @@ def test_bgp_suppress_duplicates_tc3():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rmap-network",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 2000},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rmap-network",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-metric", 2000)]
+                ),
+            )
+        ),
     )
 
     # For route-map to take effect
@@ -425,27 +362,15 @@ def test_bgp_suppress_duplicates_tc3():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rmap-network",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 3000},
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rmap-network",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-metric", 3000)]
+                ),
+            )
+        ),
     )
 
     # For route-map to take effect
@@ -458,29 +383,15 @@ def test_bgp_suppress_duplicates_tc3():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rmap-network",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-local-preference",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:local-pref": "600"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rmap-network",
+                policy_model.entry(
+                    10, actions=[policy_model.action("set-local-preference", "600")]
+                ),
+            )
+        ),
     )
 
     # For route-map to take effect
@@ -522,33 +433,19 @@ def test_bgp_suppress_duplicates_tc4():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "rmap-network",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-local-preference",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:local-pref": "500"
-                                        },
-                                    },
-                                    {
-                                        "action": "frr-route-map:set-metric",
-                                        "rmap-set-action": {"value": 2000},
-                                    },
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "rmap-network",
+                policy_model.entry(
+                    10,
+                    actions=[
+                        policy_model.action("set-local-preference", "500"),
+                        policy_model.action("set-metric", 2000),
+                    ],
+                ),
+            )
+        ),
     )
 
     # For route-map to take effect

@@ -16,6 +16,7 @@ from functools import partial
 
 # pylint: disable=C0413
 # Import topogen and topotest helpers
+from lib import policy_model
 from lib.topogen import Topogen, topotest, get_topogen
 from lib.topolog import logger
 from lib.pim import verify_pim_rp_info
@@ -801,29 +802,17 @@ def test_pim_autorp_discovery_multiple_rp_different(request):
     edit_ok(
         tgen.routers()["r3"],
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "MYLIST",
-                        "entry": [
-                            {
-                                "sequence": 5,
-                                "action": "permit",
-                                "ipv4-prefix": "225.0.0.0/8",
-                            },
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "ipv4-prefix": "226.0.0.0/8",
-                            },
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4",
+                    "MYLIST",
+                    policy_model.prefix(5, "permit", "225.0.0.0/8"),
+                    policy_model.prefix(10, "permit", "226.0.0.0/8"),
+                )
+            ]
+        ),
     )
     tgen.routers()["r3"].vtysh_cmd(
         """
@@ -933,29 +922,17 @@ def test_pim_autorp_discovery_neg_prefixes(request):
     edit_ok(
         tgen.routers()["r3"],
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": "ipv4",
-                        "name": "MYLIST",
-                        "entry": [
-                            {
-                                "sequence": 15,
-                                "action": "deny",
-                                "ipv4-prefix": "225.1.0.0/16",
-                            },
-                            {
-                                "sequence": 20,
-                                "action": "deny",
-                                "ipv4-prefix": "226.1.0.0/16",
-                            },
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    "ipv4",
+                    "MYLIST",
+                    policy_model.prefix(15, "deny", "225.1.0.0/16"),
+                    policy_model.prefix(20, "deny", "226.1.0.0/16"),
+                )
+            ]
+        ),
     )
 
     step("Verify rp-info stays the same")

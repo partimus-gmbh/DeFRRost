@@ -25,6 +25,7 @@ sys.path.append(os.path.join(CWD, "../"))
 # pylint: disable=C0413
 # Import topogen and topotest helpers
 from lib import topotest
+from lib import policy_model
 from lib.bgpcheck import (
     check_show_bgp_vpn_prefix_found,
     check_show_bgp_vpn_prefix_not_found,
@@ -82,9 +83,9 @@ def check_exported_with(router, prefix, *targets):
 def community_list(name, admin, local):
     "The edit that adds the standard community list name: permit admin:local."
     community = {"global-admin": admin, "local-admin": local}
-    entry = {"sequence": 5, "action": "permit", "community": [community]}
-    lists = [{"name": name, "type": "standard", "entry": [entry]}]
-    policy = "frr-bgp-policy:bgp-policy"
+    entry = policy_model.entry(5, "permit", community=[community])
+    lists = [policy_model.community_list(name, entry, form="standard")]
+    policy = policy_model.BGP_POLICY
     return ("merge", "/" + policy, {policy: {"community-list": lists}})
 
 
@@ -318,30 +319,17 @@ def test_export_route_target_with_routemap_with_export_route_target():
     edit_ok(
         router,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RMAP",
-                        "entry": [
-                            {
-                                "sequence": 1,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-extcommunity-rt",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:extcommunity-rt": "52:100"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RMAP",
+                policy_model.entry(
+                    1,
+                    "permit",
+                    actions=[policy_model.action("set-extcommunity-rt", "52:100")],
+                ),
+            )
+        ),
     )
     bgp_merge(
         router,
@@ -382,7 +370,7 @@ def test_export_route_target_with_routemap_without_export_route_target():
     edit_ok(
         router,
         "delete",
-        "/frr-route-map:lib/route-map[name='RMAP']/entry[sequence='1']/set-action[action='frr-bgp-route-map:set-extcommunity-rt']",
+        policy_model.at_action("RMAP", 1, "set-extcommunity-rt"),
     )
 
     prefix = "172.31.0.1/32"
@@ -443,44 +431,26 @@ def test_export_suppress_route_target_with_route_map_command():
     router = tgen.gears["r1"]
     logger.info("r1, add an extended comm-list to delete 52:100")
 
-    entry = {
-        "sequence": 5,
-        "action": "permit",
-        "route-target": route_target(52, 100),
-    }
-    lists = [{"name": "1", "type": "standard", "entry": [entry]}]
+    entry = policy_model.entry(5, "permit", route_target=route_target(52, 100))
+    lists = [policy_model.community_list("1", entry, form="standard")]
     edit_ok(
         router,
         "merge",
-        "/frr-bgp-policy:bgp-policy",
-        {"frr-bgp-policy:bgp-policy": {"extended-community-list": lists}},
+        policy_model.BGP_LISTS,
+        policy_model.bgp_lists(extended_community=lists),
     )
     edit_ok(
         router,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RMAP",
-                        "entry": [
-                            {
-                                "sequence": 1,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:extended-comm-list-delete",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:comm-list-name": "1"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RMAP",
+                policy_model.entry(
+                    1, actions=[policy_model.action("extended-comm-list-delete", "1")]
+                ),
+            )
+        ),
     )
     prefix = "172.31.0.1/32"
     logger.info("r1, check that exported prefix {} is removed".format(prefix))
@@ -507,29 +477,15 @@ def test_export_add_route_target_to_route_map_command():
     edit_ok(
         router,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "RMAP",
-                        "entry": [
-                            {
-                                "sequence": 1,
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-extcommunity-rt",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:extcommunity-rt": "52:101"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "RMAP",
+                policy_model.entry(
+                    1, actions=[policy_model.action("set-extcommunity-rt", "52:101")]
+                ),
+            )
+        ),
     )
     prefix = "172.31.0.1/32"
     logger.info("r1, check that exported prefix {} is added back".format(prefix))
@@ -591,14 +547,10 @@ def test_adj_rib_in_label_change():
     edit_ok(
         r2,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "DENY-ALL", "entry": [{"sequence": 1, "action": "deny"}]}
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map("DENY-ALL", policy_model.entry(1, "deny"))
+        ),
     )
     vpn["import-route-map"] = "DENY-ALL"
     bgp_merge(r2, "default", {"neighbor": [peer]})
@@ -769,30 +721,17 @@ def test_export_route_map_match_community_from_ce():
     edit_ok(
         r100,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "CE_OUT",
-                        "entry": [
-                            {
-                                "sequence": 1,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-community",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:community-string": "65500:100"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "CE_OUT",
+                policy_model.entry(
+                    1,
+                    "permit",
+                    actions=[policy_model.action("set-community", "65500:100")],
+                ),
+            )
+        ),
     )
     bgp = unicast({"network": [{"prefix": "198.51.100.1/32"}]})
     bgp["network-requires-rib-route"] = False
@@ -808,72 +747,41 @@ def test_export_route_map_match_community_from_ce():
             community_list("CE_COMM", 65500, 100),
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "CE_PREFIX",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "198.51.100.1/32",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "CE_PREFIX",
+                            policy_model.prefix(5, "permit", "198.51.100.1/32"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "RMAP_CE",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "CE_PREFIX"
-                                                },
-                                            },
-                                            {
-                                                "condition": "frr-bgp-route-map:match-community",
-                                                "rmap-match-condition": {
-                                                    "frr-bgp-route-map:comm-list": {
-                                                        "comm-list-name": "CE_COMM"
-                                                    }
-                                                },
-                                            },
-                                        ],
-                                    },
-                                    {
-                                        "sequence": 20,
-                                        "action": "deny",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "CE_PREFIX"
-                                                },
-                                            }
-                                        ],
-                                    },
-                                    {"sequence": 30, "action": "permit"},
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "RMAP_CE",
+                        policy_model.entry(
+                            10,
+                            "permit",
+                            matches=[
+                                policy_model.match("ipv4-prefix-list", "CE_PREFIX"),
+                                policy_model.match_list("match-community", "CE_COMM"),
+                            ],
+                        ),
+                        policy_model.entry(
+                            20,
+                            "deny",
+                            matches=[
+                                policy_model.match("ipv4-prefix-list", "CE_PREFIX")
+                            ],
+                        ),
+                        policy_model.entry(30, "permit"),
+                    )
+                ),
             ),
         ],
     )
@@ -906,7 +814,7 @@ def test_export_route_map_community_removed_from_ce():
     edit_ok(
         r100,
         "delete",
-        "/frr-route-map:lib/route-map[name='CE_OUT']/entry[sequence='1']/set-action[action='frr-bgp-route-map:set-community']",
+        policy_model.at_action("CE_OUT", 1, "set-community"),
     )
 
     router = tgen.gears["r1"]
@@ -948,30 +856,17 @@ def test_import_route_map_match_community_from_vpn():
     edit_ok(
         r2,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "SET_IMP_COMM",
-                        "entry": [
-                            {
-                                "sequence": 1,
-                                "action": "permit",
-                                "set-action": [
-                                    {
-                                        "action": "frr-bgp-route-map:set-community",
-                                        "rmap-set-action": {
-                                            "frr-bgp-route-map:community-string": "65501:200"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "SET_IMP_COMM",
+                policy_model.entry(
+                    1,
+                    "permit",
+                    actions=[policy_model.action("set-community", "65501:200")],
+                ),
+            )
+        ),
     )
     network = {"prefix": "198.51.100.2/32", "route-map": "SET_IMP_COMM"}
     bgp = unicast({"network": [network]})
@@ -986,72 +881,41 @@ def test_import_route_map_match_community_from_vpn():
             community_list("IMP_COMM", 65501, 200),
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "IMP_PREFIX",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "198.51.100.2/32",
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "IMP_PREFIX",
+                            policy_model.prefix(5, "permit", "198.51.100.2/32"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "RMAP_IMP",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "IMP_PREFIX"
-                                                },
-                                            },
-                                            {
-                                                "condition": "frr-bgp-route-map:match-community",
-                                                "rmap-match-condition": {
-                                                    "frr-bgp-route-map:comm-list": {
-                                                        "comm-list-name": "IMP_COMM"
-                                                    }
-                                                },
-                                            },
-                                        ],
-                                    },
-                                    {
-                                        "sequence": 20,
-                                        "action": "deny",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-route-map:ipv4-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "list-name": "IMP_PREFIX"
-                                                },
-                                            }
-                                        ],
-                                    },
-                                    {"sequence": 30, "action": "permit"},
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "RMAP_IMP",
+                        policy_model.entry(
+                            10,
+                            "permit",
+                            matches=[
+                                policy_model.match("ipv4-prefix-list", "IMP_PREFIX"),
+                                policy_model.match_list("match-community", "IMP_COMM"),
+                            ],
+                        ),
+                        policy_model.entry(
+                            20,
+                            "deny",
+                            matches=[
+                                policy_model.match("ipv4-prefix-list", "IMP_PREFIX")
+                            ],
+                        ),
+                        policy_model.entry(30, "permit"),
+                    )
+                ),
             ),
         ],
     )
@@ -1085,7 +949,7 @@ def test_import_route_map_community_removed_from_vpn():
     edit_ok(
         r2,
         "delete",
-        "/frr-route-map:lib/route-map[name='SET_IMP_COMM']/entry[sequence='1']/set-action[action='frr-bgp-route-map:set-community']",
+        policy_model.at_action("SET_IMP_COMM", 1, "set-community"),
     )
 
     router = tgen.gears["r1"]

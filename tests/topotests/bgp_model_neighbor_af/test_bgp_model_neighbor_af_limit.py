@@ -32,6 +32,7 @@ CWD = os.path.dirname(os.path.realpath(__file__))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import policy_model
 from neighbor_af_lib import (
     R1,
     R2,
@@ -126,27 +127,17 @@ def test_the_routes_come(tgen):
     loads_ok(tgen)
     r1, r2 = tgen.gears["r1"], tgen.gears["r2"]
     wait_for(backend(r1), "bgpd is no backend of mgmtd")
-    own = {
-        "sequence": 5,
-        "action": "permit",
-        "ipv4-prefix": "10.1.0.0/16",
-        "ipv4-prefix-length-lesser-or-equal": 24,
-    }
-    prepend = {
-        "sequence": 10,
-        "action": "permit",
-        "match-condition": [
-            {
-                "condition": "frr-route-map:ipv4-prefix-list",
-                "rmap-match-condition": {"list-name": "OWN"},
-            }
-        ],
-        "set-action": [bgp_set("as-path-prepend", "prepend-as-path", "65001")],
-    }
+    own = policy_model.prefix(5, "permit", "10.1.0.0/16", le=24)
+    prepend = policy_model.entry(
+        10,
+        "permit",
+        matches=[policy_model.match("ipv4-prefix-list", "OWN")],
+        actions=[bgp_set("as-path-prepend", "prepend-as-path", "65001")],
+    )
     policy(
         r2,
-        [{"name": "TO-R1", "entry": [prepend, {"sequence": 20, "action": "permit"}]}],
-        [{"type": "ipv4", "name": "OWN", "entry": [own]}],
+        [policy_model.route_map("TO-R1", prepend, policy_model.entry(20, "permit"))],
+        [policy_model.prefix_list("ipv4", "OWN", own)],
     )
     networks = ["10.1.%d.0/24" % n for n in range(95)]
     networks += ["10.2.%d.0/24" % n for n in range(5)]

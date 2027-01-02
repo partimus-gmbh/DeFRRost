@@ -41,6 +41,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.common_config import create_interface_in_kernel
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
@@ -405,56 +406,35 @@ def test_pim_igmp_proxy_route_map():
         [
             (
                 "merge",
-                "/frr-filter:lib",
-                {
-                    "frr-filter:lib": {
-                        "prefix-list": [
-                            {
-                                "type": "ipv4",
-                                "name": "PROXY_GROUPS",
-                                "entry": [
-                                    {
-                                        "sequence": 5,
-                                        "action": "permit",
-                                        "ipv4-prefix": "225.2.2.2/32",
-                                    },
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "ipv4-prefix": "225.3.3.3/32",
-                                    },
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.FILTERS,
+                policy_model.filters(
+                    prefix_lists=[
+                        policy_model.prefix_list(
+                            "ipv4",
+                            "PROXY_GROUPS",
+                            policy_model.prefix(5, "permit", "225.2.2.2/32"),
+                            policy_model.prefix(10, "permit", "225.3.3.3/32"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
-                "/frr-route-map:lib",
-                {
-                    "frr-route-map:lib": {
-                        "route-map": [
-                            {
-                                "name": "PROXY_FILTER",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "permit",
-                                        "match-condition": [
-                                            {
-                                                "condition": "frr-pim-route-map:ipv4-multicast-group-prefix-list",
-                                                "rmap-match-condition": {
-                                                    "frr-pim-route-map:list-name": "PROXY_GROUPS"
-                                                },
-                                            }
-                                        ],
-                                    }
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.ROUTE_MAPS,
+                policy_model.route_maps(
+                    policy_model.route_map(
+                        "PROXY_FILTER",
+                        policy_model.entry(
+                            10,
+                            "permit",
+                            matches=[
+                                policy_model.match(
+                                    "ipv4-multicast-group-prefix-list", "PROXY_GROUPS"
+                                )
+                            ],
+                        ),
+                    )
+                ),
             ),
         ],
     )
@@ -609,10 +589,10 @@ int r1-eth1
     edits_ok(
         r1,
         [
-            ("delete", "/frr-route-map:lib/route-map[name='PROXY_FILTER']", None),
+            ("delete", policy_model.at_route_map("PROXY_FILTER"), None),
             (
                 "delete",
-                "/frr-filter:lib/prefix-list[type='ipv4'][name='PROXY_GROUPS']",
+                policy_model.at_prefix_list("ipv4", "PROXY_GROUPS"),
                 None,
             ),
         ],
@@ -650,30 +630,19 @@ def test_pim_igmp_proxy_source_interface_filter():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "PROXY_SRC_IFC",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-pim-route-map:multicast-source-interface",
-                                        "rmap-match-condition": {
-                                            "frr-pim-route-map:multicast-source-interface": "r1-eth2"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "PROXY_SRC_IFC",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=[
+                        policy_model.match("multicast-source-interface", "r1-eth2")
+                    ],
+                ),
+            )
+        ),
     )
     r1.vtysh_cmd(
         """
@@ -742,7 +711,7 @@ int r1-eth1
     assert result is None, assertmsg
 
     # cleanup
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='PROXY_SRC_IFC']")
+    edit_ok(r1, "delete", policy_model.at_route_map("PROXY_SRC_IFC"))
 
 
 def test_pim_igmp_proxy_multi_downstream_leave():
@@ -845,30 +814,19 @@ def test_pim_igmp_proxy_filtered_downstream_leave():
     edit_ok(
         r1,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "PROXY_LEAVE_FILTER",
-                        "entry": [
-                            {
-                                "sequence": 10,
-                                "action": "permit",
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-pim-route-map:multicast-source-interface",
-                                        "rmap-match-condition": {
-                                            "frr-pim-route-map:multicast-source-interface": "r1-eth0"
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "PROXY_LEAVE_FILTER",
+                policy_model.entry(
+                    10,
+                    "permit",
+                    matches=[
+                        policy_model.match("multicast-source-interface", "r1-eth0")
+                    ],
+                ),
+            )
+        ),
     )
     r1.vtysh_cmd(
         "conf\ninterface r1-eth0\nip igmp join 239.0.0.2\ninterface r1-eth2\nip igmp join 239.0.0.2\ninterface r1-eth1\nip igmp proxy route-map PROXY_LEAVE_FILTER\nno ip igmp proxy\nip igmp proxy"
@@ -893,7 +851,7 @@ conf
     )
 
     # cleanup
-    edit_ok(r1, "delete", "/frr-route-map:lib/route-map[name='PROXY_LEAVE_FILTER']")
+    edit_ok(r1, "delete", policy_model.at_route_map("PROXY_LEAVE_FILTER"))
     r1.vtysh_cmd(
         "conf\ninterface r1-eth2\nno ip igmp join 239.0.0.2\ninterface r1-eth1\nno ip igmp proxy route-map"
     )

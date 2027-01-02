@@ -30,6 +30,7 @@ sys.path.append(os.path.join(CWD, "../"))
 from lib import topotest
 
 # Required to instantiate the topology builder class.
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 
@@ -150,23 +151,13 @@ def test_bgp_convergence():
 
 def prefix_list(family, name, prefix):
     "The data of a prefix-list with one permit entry."
-    return {
-        "frr-filter:lib": {
-            "prefix-list": [
-                {
-                    "type": family,
-                    "name": name,
-                    "entry": [
-                        {
-                            "sequence": 5,
-                            "action": "permit",
-                            family + "-prefix": prefix,
-                        }
-                    ],
-                }
-            ]
-        }
-    }
+    return policy_model.filters(
+        prefix_lists=[
+            policy_model.prefix_list(
+                family, name, policy_model.prefix(5, "permit", prefix)
+            )
+        ]
+    )
 
 
 def test_pim_convergence():
@@ -203,7 +194,7 @@ def test_pim_convergence():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-filter:lib",
+        policy_model.FILTERS,
         prefix_list("ipv4", "pim-eth0-neighbors", "192.168.2.0/24"),
     )
     expect_pim_peer("r1", "ip", "r1-eth1", "192.168.2.2", missing=False)
@@ -228,7 +219,7 @@ def test_pim_convergence():
     edit_ok(
         tgen.gears["r1"],
         "merge",
-        "/frr-filter:lib",
+        policy_model.FILTERS,
         prefix_list("ipv6", "pimv6-eth0-neighbors", str(r3_link_network)),
     )
 

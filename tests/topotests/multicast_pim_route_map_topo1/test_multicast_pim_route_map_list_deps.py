@@ -35,6 +35,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, get_topogen
 from lib.mgmt_edit import edit_ok
 
@@ -153,24 +154,14 @@ def check_list_edit(daemon, join, plist, rmap, command, group):
     edit_ok(
         r2,
         "merge",
-        "/frr-filter:lib",
-        {
-            "frr-filter:lib": {
-                "prefix-list": [
-                    {
-                        "type": family,
-                        "name": name,
-                        "entry": [
-                            {
-                                "sequence": sequence,
-                                "action": "permit",
-                                family + "-prefix": prefix,
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.FILTERS,
+        policy_model.filters(
+            prefix_lists=[
+                policy_model.prefix_list(
+                    family, name, policy_model.prefix(sequence, "permit", prefix)
+                )
+            ]
+        ),
     )
 
     wait_for(

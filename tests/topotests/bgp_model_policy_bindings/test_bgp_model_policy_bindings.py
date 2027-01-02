@@ -25,6 +25,7 @@ frontend (lib.mgmt_edit.native_edit_ok), as an edit of the root.
 import json
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, edits_ok, native_edit_ok, native_edit_refused
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -44,9 +45,9 @@ DEFAULT = "0.0.0.0/0"
 AGGREGATE = "203.0.112.0/22"
 ALL = {A, B, D}
 
-RMAP = "/frr-route-map:lib"
-FILTER = "/frr-filter:lib"
-POLICY = "/frr-bgp-policy:bgp-policy"
+RMAP = policy_model.ROUTE_MAPS
+FILTER = policy_model.FILTERS
+POLICY = policy_model.BGP_LISTS
 BGP = "/frr-vrf:vrf[name='default']/frr-bgp:bgp"
 ROOTS = [RMAP, FILTER, POLICY, BGP]
 
@@ -83,47 +84,31 @@ def tgen(request):
 
 def route_map(name, plist_name):
     "Route-map name: entry 10 permits what the IPv4 prefix-list plist_name matches."
-    condition = {
-        "condition": "frr-route-map:ipv4-prefix-list",
-        "rmap-match-condition": {"list-name": plist_name},
-    }
-    entry = {"sequence": 10, "action": "permit", "match-condition": [condition]}
-    return {"frr-route-map:lib": {"route-map": [{"name": name, "entry": [entry]}]}}
+    condition = policy_model.match("ipv4-prefix-list", plist_name)
+    entry = policy_model.entry(10, "permit", matches=[condition])
+    return policy_model.route_maps(policy_model.route_map(name, entry))
 
 
 def prefix_list(name, prefix):
     "The IPv4 prefix-list name, permitting prefix."
-    entry = {"sequence": 5, "action": "permit", "ipv4-prefix": prefix}
-    return {
-        "frr-filter:lib": {
-            "prefix-list": [{"type": "ipv4", "name": name, "entry": [entry]}]
-        }
-    }
+    entry = policy_model.prefix(5, "permit", prefix)
+    return policy_model.filters(
+        prefix_lists=[policy_model.prefix_list("ipv4", name, entry)]
+    )
 
 
 def access_list(name, prefix):
     "The IPv4 access-list name, permitting prefix exactly."
-    entry = {
-        "sequence": 5,
-        "action": "permit",
-        "ipv4-prefix": prefix,
-        "ipv4-exact-match": True,
-    }
-    return {
-        "frr-filter:lib": {
-            "access-list": [{"type": "ipv4", "name": name, "entry": [entry]}]
-        }
-    }
+    entry = policy_model.entry(5, "permit", ipv4_prefix=prefix, ipv4_exact_match=True)
+    return policy_model.filters(
+        access_lists=[policy_model.access_list("ipv4", name, entry)]
+    )
 
 
 def as_path_list(name, regex):
     "The AS path list name, permitting regex."
-    entry = {"sequence": 5, "action": "permit", "regex": regex}
-    return {
-        "frr-bgp-policy:bgp-policy": {
-            "as-path-list": [{"name": name, "entry": [entry]}]
-        }
-    }
+    entry = policy_model.entry(5, "permit", regex=regex)
+    return policy_model.bgp_lists(as_path=[policy_model.as_path_list(name, entry)])
 
 
 def bgp(data):

@@ -24,6 +24,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen
 from lib.topolog import logger
 from lib.mgmt_edit import (
@@ -92,20 +93,16 @@ def test_bgp_aspath_list_policy_change():
     edit_ok(
         r2,
         "merge",
-        "/frr-bgp-policy:bgp-policy",
-        {
-            "frr-bgp-policy:bgp-policy": {
-                "as-path-list": [
-                    {
-                        "name": "BLOCK_AS65002",
-                        "entry": [
-                            {"sequence": 10, "action": "deny", "regex": "_65002_"},
-                            {"sequence": 20, "action": "permit", "regex": ".*"},
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.BGP_LISTS,
+        policy_model.bgp_lists(
+            as_path=[
+                policy_model.as_path_list(
+                    "BLOCK_AS65002",
+                    policy_model.entry(10, "deny", regex="_65002_"),
+                    policy_model.entry(20, "permit", regex=".*"),
+                )
+            ]
+        ),
     )
 
     logger.info("Step 2: Apply AS-path list as inbound filter on r2 for neighbor r3")
@@ -158,17 +155,14 @@ def test_bgp_aspath_list_policy_change():
     edit_ok(
         r2,
         "merge",
-        "/frr-bgp-policy:bgp-policy",
-        {
-            "frr-bgp-policy:bgp-policy": {
-                "as-path-list": [
-                    {
-                        "name": "BLOCK_AS65002",
-                        "entry": [{"sequence": 10, "action": "permit"}],
-                    }
-                ]
-            }
-        },
+        policy_model.BGP_LISTS,
+        policy_model.bgp_lists(
+            as_path=[
+                policy_model.as_path_list(
+                    "BLOCK_AS65002", policy_model.entry(10, "permit")
+                )
+            ]
+        ),
     )
 
     logger.info("Step 5: Verify route automatically appears without manual clear")
@@ -230,24 +224,16 @@ def test_bgp_aspath_list_policy_change_peer_group():
         [
             (
                 "merge",
-                "/frr-bgp-policy:bgp-policy",
-                {
-                    "frr-bgp-policy:bgp-policy": {
-                        "as-path-list": [
-                            {
-                                "name": "PG_FILTER",
-                                "entry": [
-                                    {
-                                        "sequence": 10,
-                                        "action": "deny",
-                                        "regex": "_65002_",
-                                    },
-                                    {"sequence": 20, "action": "permit", "regex": ".*"},
-                                ],
-                            }
-                        ]
-                    }
-                },
+                policy_model.BGP_LISTS,
+                policy_model.bgp_lists(
+                    as_path=[
+                        policy_model.as_path_list(
+                            "PG_FILTER",
+                            policy_model.entry(10, "deny", regex="_65002_"),
+                            policy_model.entry(20, "permit", regex=".*"),
+                        )
+                    ]
+                ),
             ),
             (
                 "merge",
@@ -308,17 +294,12 @@ def test_bgp_aspath_list_policy_change_peer_group():
     edit_ok(
         r2,
         "merge",
-        "/frr-bgp-policy:bgp-policy",
-        {
-            "frr-bgp-policy:bgp-policy": {
-                "as-path-list": [
-                    {
-                        "name": "PG_FILTER",
-                        "entry": [{"sequence": 10, "action": "permit"}],
-                    }
-                ]
-            }
-        },
+        policy_model.BGP_LISTS,
+        policy_model.bgp_lists(
+            as_path=[
+                policy_model.as_path_list("PG_FILTER", policy_model.entry(10, "permit"))
+            ]
+        ),
     )
 
     logger.info("Step 4: Verify route automatically appears for peer-group member")

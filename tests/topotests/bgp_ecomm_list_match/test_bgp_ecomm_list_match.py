@@ -31,6 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 
 # pylint: disable=C0413
 from lib import topotest
+from lib import policy_model
 from lib.topogen import Topogen, TopoRouter, get_topogen, logger
 from lib.common_config import step
 from lib.mgmt_edit import edit_ok
@@ -139,29 +140,15 @@ def test_bgp_extcomm_list_limit_match():
     edit_ok(
         router,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r1",
-                        "entry": [
-                            {
-                                "sequence": 20,
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-bgp-route-map:match-extcommunity-limit",
-                                        "rmap-match-condition": {
-                                            "frr-bgp-route-map:extcommunity-limit": 3
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r1",
+                policy_model.entry(
+                    20, matches=[policy_model.match("match-extcommunity-limit", 3)]
+                ),
+            )
+        ),
     )
 
     def _bgp_count():
@@ -196,29 +183,15 @@ def test_bgp_extcomm_list_limit_match_no_community():
     edit_ok(
         router,
         "merge",
-        "/frr-route-map:lib",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {
-                        "name": "r1",
-                        "entry": [
-                            {
-                                "sequence": 20,
-                                "match-condition": [
-                                    {
-                                        "condition": "frr-bgp-route-map:match-extcommunity-limit",
-                                        "rmap-match-condition": {
-                                            "frr-bgp-route-map:extcommunity-limit": 0
-                                        },
-                                    }
-                                ],
-                            }
-                        ],
-                    }
-                ]
-            }
-        },
+        policy_model.ROUTE_MAPS,
+        policy_model.route_maps(
+            policy_model.route_map(
+                "r1",
+                policy_model.entry(
+                    20, matches=[policy_model.match("match-extcommunity-limit", 0)]
+                ),
+            )
+        ),
     )
 
     def _bgp_count():
@@ -252,7 +225,7 @@ def test_bgp_extcomm_list_reset_limit_match():
     edit_ok(
         router,
         "delete",
-        "/frr-route-map:lib/route-map[name='r1']/entry[sequence='20']/match-condition[condition='frr-bgp-route-map:match-extcommunity-limit']",
+        policy_model.at_match("r1", 20, "match-extcommunity-limit"),
     )
 
     def _bgp_count_two():

@@ -31,6 +31,7 @@ sys.path.append(os.path.join(CWD, "../"))
 sys.path.append(CWD)
 
 # pylint: disable=C0413
+from lib import policy_model
 from lib.mgmt_edit import edit_ok, vrf_xpath
 from sources_lib import (
     BEST,
@@ -269,15 +270,13 @@ def test_suppress_map(tgen, family):
     for prefix in (first, second):
         announce(tgen.gears["c1"], prefix)
         exported(tgen, prefix)
-    prefix_list = {"type": family.name, "name": "SUPPRESS", "entry": []}
-    prefix_list["entry"].append(
-        {"sequence": 5, "action": "permit", "%s-prefix" % family.name: first}
-    )
+    prefix_list = policy_model.prefix_list(family.name, "SUPPRESS")
+    prefix_list["entry"].append(policy_model.prefix(5, "permit", first))
     edit_ok(
         r1,
         "merge",
-        "/frr-filter:lib",
-        {"frr-filter:lib": {"prefix-list": [prefix_list]}},
+        policy_model.FILTERS,
+        policy_model.filters(prefix_lists=[prefix_list]),
     )
     try:
         aggregate(tgen, summary, suppress_route_map="SUPPRESS-" + family.name)

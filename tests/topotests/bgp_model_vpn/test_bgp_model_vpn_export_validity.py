@@ -41,6 +41,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import bgp_copies
+from lib import policy_model
 from lib.mgmt_edit import (
     config_loads_ok,
     edits_ok,
@@ -131,27 +132,14 @@ RED = {
 }
 
 # the export route-map of RED: the MED of a copy is its source's IGP metric
-IGP_MAP = {
-    "frr-route-map:lib": {
-        "route-map": [
-            {
-                "name": "IGP",
-                "entry": [
-                    {
-                        "sequence": 10,
-                        "action": "permit",
-                        "set-action": [
-                            {
-                                "action": "frr-route-map:set-metric",
-                                "rmap-set-action": {"use-igp": True},
-                            }
-                        ],
-                    }
-                ],
-            }
-        ]
-    }
-}
+IGP_MAP = policy_model.route_maps(
+    policy_model.route_map(
+        "IGP",
+        policy_model.entry(
+            10, "permit", actions=[policy_model.action("set-metric", use_igp=True)]
+        ),
+    )
+)
 
 
 @pytest.fixture(scope="module")

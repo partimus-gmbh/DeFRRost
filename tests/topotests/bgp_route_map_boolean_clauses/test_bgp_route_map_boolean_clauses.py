@@ -17,6 +17,7 @@ import json
 import os
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, native_edit_ok, native_edit_refused
 from lib.policy_model import ROUTE_MAP, running
 from lib.topogen import Topogen, get_topogen
@@ -60,13 +61,13 @@ def tgen(request):
 def route_map(name, kind, identity, leaf, value):
     "The route-map name with one permit entry of the clause, leaf at value."
     if kind == "match":
-        clause = {"condition": identity, "rmap-match-condition": {leaf: value}}
+        clause = policy_model.condition(identity, {leaf: value})
         key = "match-condition"
     else:
-        clause = {"action": identity, "rmap-set-action": {leaf: value}}
+        clause = policy_model.change(identity, {leaf: value})
         key = "set-action"
     entry = {"sequence": 10, "action": "permit", key: [clause]}
-    return {ROUTE_MAP: {"route-map": [{"name": name, "entry": [entry]}]}}
+    return policy_model.route_maps(policy_model.route_map(name, entry))
 
 
 def bgpd_entry(router, name):
@@ -105,9 +106,8 @@ def leaf_value(router, name, leaf):
             for clause in entry.get("match-condition", []) + entry.get(
                 "set-action", []
             ):
-                for box in ("rmap-match-condition", "rmap-set-action"):
-                    if leaf in clause.get(box, {}):
-                        return clause[box][leaf]
+                if leaf in policy_model.value_of(clause):
+                    return policy_model.value_of(clause)[leaf]
     return None
 
 

@@ -27,6 +27,7 @@ import os
 import re
 
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_apply_order import apply_state
 from lib.static_sids import has_sid, staticd_sids
 
@@ -47,7 +48,7 @@ WHOLE = "whole"
 NOT_WHOLE = "not whole"
 
 # the roots of zebra and staticd the callbacks are looked for in
-ROOTS = ("frr-defaults:defaults", "frr-filter:lib", "frr-route-map:lib")
+ROOTS = ("frr-defaults:defaults", policy_model.FILTER, policy_model.ROUTE_MAP)
 
 
 def adapters_text(router):

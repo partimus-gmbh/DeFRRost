@@ -27,6 +27,7 @@ import sys
 
 import pytest
 from lib import topotest
+from lib import policy_model
 from lib.mgmt_edit import (
     edits_ok,
     edits_refused,
@@ -47,8 +48,8 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.mgmtd]
 
 ROOT = "/frr-services:services"
 MODULE = "frr-services:services"
-RMAP = "/frr-route-map:lib"
-FILTER = "/frr-filter:lib"
+RMAP = policy_model.ROUTE_MAPS
+FILTER = policy_model.FILTERS
 ROOTS = [ROOT, VRF, RMAP, FILTER]
 LO = {"r1": "10.0.0.1", "r2": "10.0.0.2"}
 RD = "10.0.0.1:4001"
@@ -100,60 +101,43 @@ def red(evpn):
 def deny_map(name, plist, kind="ipv4", sets=None):
     """The route-map name: entry 10 denies what the prefix-list plist of
     kind matches, entry 20 permits the rest with the set clauses sets."""
-    condition = {
-        "condition": "frr-route-map:%s-prefix-list" % kind,
-        "rmap-match-condition": {"list-name": plist},
-    }
+    condition = policy_model.condition(
+        "frr-route-map:%s-prefix-list" % kind, {"list-name": plist}
+    )
     permit = {"sequence": 20, "action": "permit"}
     if sets:
         permit["set-action"] = sets
-    return {
-        "name": name,
-        "entry": [
-            {"sequence": 10, "action": "deny", "match-condition": [condition]},
-            permit,
-        ],
-    }
+    return policy_model.route_map(
+        name, policy_model.entry(10, "deny", matches=[condition]), permit
+    )
 
 
 def prefix_list(name, prefix, kind="ipv4"):
-    entry = {"sequence": 5, "action": "permit", "%s-prefix" % kind: prefix}
-    return {"type": kind, "name": name, "entry": [entry]}
+    entry = policy_model.prefix(5, "permit", prefix)
+    return policy_model.prefix_list(kind, name, entry)
 
 
-LOCAL_PREF_200 = [
-    {
-        "action": "frr-bgp-route-map:set-local-preference",
-        "rmap-set-action": {"frr-bgp-route-map:local-pref": "200"},
-    }
-]
+LOCAL_PREF_200 = [policy_model.action("set-local-preference", "200")]
 
 COMMUNITY = "65000:7"
-SET_COMMUNITY = [
-    {
-        "action": "frr-bgp-route-map:set-community",
-        "rmap-set-action": {"frr-bgp-route-map:community-string": COMMUNITY},
-    }
-]
+SET_COMMUNITY = [policy_model.action("set-community", COMMUNITY)]
 
-POLICY = {
-    "frr-filter:lib": {
-        "prefix-list": [
+POLICY = policy_model.together(
+    policy_model.filters(
+        prefix_lists=[
             prefix_list("P1", "10.10.1.0/24"),
             prefix_list("P3", "10.10.3.0/24"),
             prefix_list("P6", "2001:db8:3::/64", "ipv6"),
         ]
-    },
-    "frr-route-map:lib": {
-        "route-map": [
-            deny_map("DENY3", "P3"),
-            deny_map("DENY1", "P1"),
-            deny_map("DENY6", "P6", "ipv6"),
-            deny_map("PREF", "P3", sets=LOCAL_PREF_200),
-            deny_map("COMM", "P3", sets=SET_COMMUNITY),
-        ]
-    },
-}
+    ),
+    policy_model.route_maps(
+        deny_map("DENY3", "P3"),
+        deny_map("DENY1", "P1"),
+        deny_map("DENY6", "P6", "ipv6"),
+        deny_map("PREF", "P3", sets=LOCAL_PREF_200),
+        deny_map("COMM", "P3", sets=SET_COMMUNITY),
+    ),
+)
 
 
 def map_xpath(name):
@@ -362,34 +346,28 @@ def test_map_edits(tgen):
         r1,
         "merge",
         "/",
-        {"frr-filter:lib": {"prefix-list": [prefix_list("P1", "10.10.3.0/24")]}},
+        policy_model.filters(prefix_lists=[prefix_list("P1", "10.10.3.0/24")]),
     )
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "P1 edited to 10.10.3.0/24")
     native_edit_ok(
         r1,
         "merge",
         "/",
-        {
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "DENY1", "entry": [{"sequence": 10, "action": "permit"}]}
-                ]
-            }
-        },
+        policy_model.route_maps(
+            policy_model.route_map("DENY1", policy_model.entry(10, "permit"))
+        ),
     )
     expect(nets_at_r2(tgen, ALL), "DENY1 entry 10 permits")
     native_edit_ok(
         r1,
         "merge",
         "/",
-        {
-            "frr-filter:lib": {"prefix-list": [prefix_list("P1", "10.10.1.0/24")]},
-            "frr-route-map:lib": {
-                "route-map": [
-                    {"name": "DENY1", "entry": [{"sequence": 10, "action": "deny"}]}
-                ]
-            },
-        },
+        policy_model.together(
+            policy_model.filters(prefix_lists=[prefix_list("P1", "10.10.1.0/24")]),
+            policy_model.route_maps(
+                policy_model.route_map("DENY1", policy_model.entry(10, "deny"))
+            ),
+        ),
     )
     expect(nets_at_r2(tgen, [NET3, NET6_1, NET6_3]), "DENY1 back")
 
@@ -419,8 +397,8 @@ def test_set_clause_kept_across_exports(tgen):
     put(r1, red(family(v4={"export-route-map": "COMM"}, v6={})))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "COMM")
     expect(community_at_r2(tgen, NET1, COMMUNITY), "set community")
-    entry = {"name": "COMM", "entry": [{"sequence": 30, "action": "permit"}]}
-    native_edit_ok(r1, "merge", "/", {"frr-route-map:lib": {"route-map": [entry]}})
+    entry = policy_model.route_map("COMM", policy_model.entry(30, "permit"))
+    native_edit_ok(r1, "merge", "/", policy_model.route_maps(entry))
     expect(nets_at_r2(tgen, [NET1, NET6_1, NET6_3]), "COMM with entry 30")
     expect(community_at_r2(tgen, NET1, COMMUNITY), "community with entry 30")
     native_edit_ok(r1, "remove", map_xpath("COMM") + "/entry[sequence='30']")

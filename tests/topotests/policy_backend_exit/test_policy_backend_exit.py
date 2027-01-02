@@ -20,6 +20,7 @@ import os
 import re
 
 import pytest
+from lib import policy_model
 from lib.mgmt_edit import config_loads_ok, config_subscribers, native_edit_ok
 from lib.topogen import Topogen
 from munet.testing.util import retry
@@ -46,7 +47,7 @@ DAEMON_ARGS = {"bgpd": "--model"}
 # The daemons that take the lists from mgmtd.
 LIST_HOLDERS = ["zebra"] + DAEMONS
 
-FILTER = "/frr-filter:lib"
+FILTER = policy_model.FILTERS
 EMPTIED_ENTRY = FILTER + "/access-list[type='ipv4'][name='EMPTIED']/entry[sequence='5']"
 
 # The line of a memory report at exit (lib/memory.c, log_memstats()).
