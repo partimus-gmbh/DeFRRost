@@ -436,10 +436,10 @@ def former_group_gone(r1, before, now):
 
 def host_route_through_group(tgen, use, es_active=True, before=None):
     """A check: h2's host route at r1 through the segment's next hop group
-    of bgpd (use), or through a next hop of its own (not use). The segment
-    is active in RED, or not (es_active; a route through the group needs
-    it active). bgpd's group before the edit (before) is gone unless it is
-    the group now (former_group_gone()).
+    of bgpd (use), or through a next hop of its own (not use). r2 is an
+    active VTEP of the segment, or not (es_active): the group is active in
+    RED only with one, and only in use. bgpd's group before the edit
+    (before) is gone unless it is the group now (former_group_gone()).
 
     bgpd: the selected path names r2 as next hop and marks the group in
     use and active, or neither. zebra: the route's next hop group is
@@ -454,7 +454,7 @@ def host_route_through_group(tgen, use, es_active=True, before=None):
         if es is None:
             return "bgpd did not answer with its segments"
         active, nhg = es
-        if active != es_active or not nhg:
+        if active != (es_active and use) or not nhg:
             return "the segment in RED at bgpd: active %s, group %s" % (active, nhg)
         path = bgp_host_path(r1)
         if not path:

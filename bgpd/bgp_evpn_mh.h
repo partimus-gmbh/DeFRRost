@@ -194,10 +194,12 @@ struct bgp_evpn_es_vrf {
 	struct bgp *bgp_vrf;
 
 	uint32_t flags;
-/* NHG can only be activated if there are active VTEPs in the ES and
- * there is a valid L3-VNI associated with the VRF
+/* The group for IPv4 hosts is in zebra: it has a member, a VTEP that is active
+ * in the ES and has a router MAC in the VRF (bgp_evpn_nhg_member.h)
  */
 #define BGP_EVPNES_VRF_NHG_ACTIVE (1 << 0)
+/* the one for IPv6 hosts, and for all hosts behind VTEPs with IPv6 addresses */
+#define BGP_EVPNES_VRF_V6_NHG_ACTIVE (1 << 1)
 
 	/* memory used for adding the es_vrf to
 	 * es_vrf->bgp_vrf->es_vrf_rb_tree
@@ -235,8 +237,6 @@ struct bgp_evpn_es_evi {
 /* created via a remote VTEP imported by BGP */
 #define BGP_EVPNES_EVI_REMOTE           (1 << 1)
 #define BGP_EVPNES_EVI_INCONS_VTEP_LIST (1 << 2)
-/* deferred route cleanup needed when VRF becomes available */
-#define BGP_EVPNES_EVI_SWEEP_LOCAL_ROUTES (1 << 3)
 /* local ES-EVI from an earlier zebra, not replayed by the new one yet */
 #define BGP_EVPNES_EVI_ZEBRA_STALE (1 << 4)
 
@@ -300,7 +300,10 @@ struct bgp_evpn_nh {
 	/* List of VRF paths using this nexthop */
 	struct list *pi_list;
 	uint8_t flags;
+/* rmac is chosen: zebra has it, and a new zebra gets it with the replay */
 #define BGP_EVPN_NH_READY_FOR_ZEBRA (1 << 0)
+/* on bgp_mh_info->pend_nh_list */
+#define BGP_EVPN_NH_PENDING (1 << 1)
 };
 
 /* multihoming information stored in bgp_master */
@@ -314,6 +317,13 @@ struct bgp_evpn_mh_info {
 	struct list *pend_es_list;
 	/* periodic timer for running background consistency checks */
 	struct event *t_cons_check;
+	/*
+	 * Next hops whose paths changed: the router MAC is chosen again once the
+	 * step on the path is over, see bgp_evpn_path_nh_settle()
+	 */
+	struct list *pend_nh_list;
+	struct event *t_nh_settle;
+	bool nh_settling;
 
 	/* config knobs for optimizing or interop */
 	/* Generate EAD-EVI routes even if the ES is oper-down. This can be
@@ -469,17 +479,15 @@ extern void bgp_evpn_es_vrf_show(struct vty *vty, bool uj,
 extern void bgp_evpn_es_vrf_show_esi(struct vty *vty, esi_t *esi, bool uj);
 extern void bgp_evpn_switch_ead_evi_rx(void);
 extern bool bgp_evpn_es_add_l3_attrs_ok(const esi_t *esi);
-extern void bgp_evpn_es_vrf_use_nhg(struct bgp *bgp_vrf, const esi_t *esi, bool *use_l3nhg,
+extern void bgp_evpn_es_vrf_use_nhg(struct bgp *bgp_vrf, const esi_t *esi, bool v6, bool *use_l3nhg,
 				    bool *is_l3nhg_active, struct bgp_evpn_es_vrf **es_vrf_p);
 extern void bgp_evpn_nh_init(struct bgp *bgp_vrf);
 extern void bgp_evpn_nh_finish(struct bgp *bgp_vrf);
 extern void bgp_evpn_nh_show(struct vty *vty, bool uj);
 extern void bgp_evpn_path_nh_add(struct bgp *bgp_vrf, struct bgp_path_info *pi);
 extern void bgp_evpn_path_nh_del(struct bgp *bgp_vrf, struct bgp_path_info *pi);
-extern void bgp_evpn_mh_config_ead_export_rt(struct bgp *bgp,
-					     struct ecommunity *ecom, bool del);
-extern void bgp_evpn_local_es_evi_uninstall_local_routes_in_vrfs(struct bgp_evpn_es *es,
-								 struct bgp_evpn_es_evi *es_evi);
+extern void bgp_evpn_path_nh_settle(void);
+extern void bgp_evpn_mh_config_ead_export_rt(struct bgp *bgp, struct ecommunity *ecom, bool del);
 
 void bgp_evpn_vtep_ip_to_attr_nh(const struct ipaddr *vtep_ip, struct attr *attr);
 extern void bgp_evpn_switch_ead_evi_rx(void);

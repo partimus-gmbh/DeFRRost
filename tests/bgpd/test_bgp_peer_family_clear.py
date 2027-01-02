@@ -53,6 +53,13 @@ VPN_CHECKS = [
     "the end of the unicast family leaves the imports",
     "the end of the VPN family leaves the imports of the copies",
 ]
-for rib in ["IPv4 unicast", "IPv6 unicast", "IPv4 VPN", "IPv6 VPN"]:
+for rib in [
+    "IPv4 unicast",
+    "IPv6 unicast",
+    "IPv4 VPN",
+    "IPv6 VPN",
+    "IPv4 hosts",
+    "IPv6 hosts",
+]:
     for check in CHECKS + (VPN_CHECKS if "VPN" in rib else []):
         TestBgpPeerFamilyClear.okfail("%s: %s" % (rib, check))
