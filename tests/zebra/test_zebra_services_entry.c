@@ -56,6 +56,7 @@ static FILE *kernel_file(const char *path, const char *mode)
 #include "zebra/zebra_backend.h"
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_l2_bridge_if.h"
+#include "zebra/zebra_vxlan_if.h"
 
 /* what zebra/main.c has for the rest of zebra */
 struct zebra_privs_t zserv_privs;
@@ -320,6 +321,7 @@ static struct interface *svi_new(const char *name, vlanid_t vid)
 	struct interface *ifp = dev_new(name, ZEBRA_IF_VLAN, bridge);
 
 	((struct zebra_if *)ifp->info)->l2info.vl.vid = vid;
+	zebra_l2_upper_set(ifp->info);
 	return ifp;
 }
 
@@ -333,6 +335,7 @@ static struct zsvc_vpls *vpls_new(const char *name, const char *vxlan, vni_t vni
 	zif->l2info.vxl.vni_info.iftype = ZEBRA_VXLAN_IF_VNI;
 	zif->l2info.vxl.vni_info.vni.vni = vni;
 	zif->l2info.vxl.vni_info.vni.access_vlan = vid;
+	zebra_vxlan_if_vni_written(zif, &zif->l2info.vxl.vni_info.vni);
 	zif->zif_slave_type = ZEBRA_IF_SLAVE_BRIDGE;
 	zif->brslave_info.bridge_ifindex = bridge->ifindex;
 	zif->brslave_info.br_if = bridge;
@@ -2167,6 +2170,7 @@ static void vni_changes(void)
 	pass();
 	say("nothing changes, no instance is told", !instances_told);
 	*vni = VNI + 5;
+	zebra_vxlan_if_vni_written(vxlan, &vxlan->l2info.vxl.vni_info.vni);
 	bd->domains[0].vni = VNI + 5;
 	zsvc_vni_ref(VNI + 5, bd);
 	pass();

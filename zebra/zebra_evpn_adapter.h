@@ -264,6 +264,26 @@ extern struct zevpn_target zevpn_l2_target(vni_t vni);
 extern struct zevpn_facts zevpn_dev_target(ifindex_t ifindex, vni_t vni);
 
 /*
+ * The devices that an L2 instance of the VNI gets by a look now, also of a VNI that
+ * has none: for who serves with EVPN off too, and may ask in front of the look behind
+ * an event. The choice is that of zevpn_place_decide(), so nobody has another SVI than
+ * the instance.
+ */
+struct zevpn_l2_devices {
+	/* how many VXLAN devices have the VNI. Only one gives the rest, NULL and 0 for none */
+	unsigned int carriers;
+	struct interface *bridge;
+	/* of the bridge's rows, 0 while it does not filter */
+	vlanid_t vlan;
+	/* up or down, in any VRF */
+	struct interface *svi;
+	/* in the tenant's VRF: the SVI, or one that can become it while none is up */
+	struct interface *link;
+};
+/* tenant_vrf: the name of the bridge domain's VRF, NULL: it has no tenant now */
+extern struct zevpn_l2_devices zevpn_l2_devices_now(vni_t vni, const char *tenant_vrf);
+
+/*
  * The last call of zebra's EVPN end: every binding still live ends, the
  * requester classes end with no callback, later requests are refused and
  * later results dropped.

@@ -1465,6 +1465,20 @@ tests_zebra_test_zebra_services_many_SOURCES = tests/zebra/test_zebra_services_m
 EXTRA_DIST += tests/zebra/test_zebra_services_many.py
 
 
+# the devices of a bridge domain against those of an EVPN instance, all of zebra but its main()
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_services_place
+endif
+tests_zebra_test_zebra_services_place_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_services_place_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_services_place_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zevpn_l2_entry_applied
+tests_zebra_test_zebra_services_place_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_services_place_SOURCES = tests/zebra/test_zebra_services_place.c
+EXTRA_DIST += tests/zebra/test_zebra_services_place.py
+
+
 # how long the kernel has had a request, without I/O, and what tells of it
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_req_clock
