@@ -151,6 +151,9 @@ extern void bgp_model_evpn_vrf_changed(const struct vrf *vrf);
  */
 extern uint16_t bgp_model_evpn_vrf_rd_index(const struct bgp *bgp_vrf);
 
+/* The number configured for vni in the election of a segment's forwarder, 0: none. */
+extern uint32_t bgp_model_evpn_vni_evi(vni_t vni);
+
 /*
  * Whether the object of vni has its RD, an auto RD derived from its number
  * (which the VNI takes behind the pass that gives it). A VNI without an object
@@ -321,9 +324,17 @@ extern void bgp_model_evpn_router_id_changed(struct bgp *bgp);
 /*
  * The router-id of the EVPN instance bgp changed, behind the derivation of the
  * RDs: a published VNI or L3VNI whose VXLAN device has no local address takes
- * it as its endpoint. The caller originates the routes again.
+ * it as its endpoint, and so do the local segments of a node without one. The
+ * caller originates the routes again, but for those of the segments.
  */
 extern void bgp_model_evpn_endpoints_follow(struct bgp *bgp);
+
+/*
+ * The endpoint of what is published from zebra's address told: zero, of a
+ * VXLAN device without a local address, is the router-id of the EVPN
+ * instance. follows says which, for bgp_model_evpn_endpoints_follow().
+ */
+extern struct ipaddr bgp_model_evpn_endpoint(const struct ipaddr *told, bool *follows);
 
 /*
  * A fragment of a local segment came or went: the pass of the RDs' numbers is
@@ -332,6 +343,8 @@ extern void bgp_model_evpn_endpoints_follow(struct bgp *bgp);
 extern void bgp_model_evpn_rd_pass_ask(void);
 /* The pass, now, if it is due: at the end of zebra's replay. */
 extern void bgp_model_evpn_rd_pass_due(void);
+/* The pass is asked for and has not run. */
+extern bool bgp_model_evpn_rd_pass_waits(void);
 
 /*
  * The vrf entry of the IP-VRF vpn is linked to, "" for none, and why it is

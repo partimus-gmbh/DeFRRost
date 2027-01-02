@@ -445,6 +445,101 @@ static void test_es_word(void)
 	result("word of a segment: a flag that is none is refused", !word_raw_read(9, 1, 0));
 }
 
+/* The EVI of a segment as zebra tells it: whole or none, and nothing it cannot be. */
+static void test_es_evi(void)
+{
+	static const struct zapi_evpn_es_evi good[] = {
+		{ .number = 1 },
+		{ .number = 0x0102030405060708, .vid = 4094, .held = true },
+		{ .number = UINT64_MAX, .vid = 1 },
+	};
+	struct zapi_evpn_es_evi back;
+	bool whole = true, refused = true;
+	struct stream *s;
+
+	for (size_t k = 0; k < array_size(good); k++) {
+		s = stream_new(64);
+		zapi_evpn_es_evi_encode(s, &good[k]);
+		for (size_t cut = 0; cut < 11; cut++) {
+			stream_set_getp(s, 0);
+			stream_set_endp(s, cut);
+			whole &= !zapi_evpn_es_evi_decode(s, &back);
+		}
+		stream_set_getp(s, 0);
+		stream_set_endp(s, 11);
+		whole &= zapi_evpn_es_evi_decode(s, &back) && !STREAM_READABLE(s) &&
+			 back.number == good[k].number && back.vid == good[k].vid &&
+			 back.held == good[k].held;
+		stream_free(s);
+	}
+	for (unsigned int k = 0; k < 3; k++) {
+		s = stream_new(64);
+		stream_putq(s, k == 0 ? 0 : 5);
+		stream_putw(s, k == 1 ? 4095 : 10);
+		stream_putc(s, k == 2 ? 2 : 1);
+		refused &= !zapi_evpn_es_evi_decode(s, &back);
+		stream_free(s);
+	}
+	result("EVI of a segment: it is whole or none", whole);
+	result("EVI of a segment: no number, no such VLAN, neither held nor not", refused);
+}
+
+/* bgpd's word for an EVI of a segment */
+static void test_es_role(void)
+{
+	struct zapi_evpn_es_role role = { .number = 0x0102030405060708 }, back;
+	bool whole = true, refused = true, room;
+	struct stream *s;
+	size_t end;
+
+	zapi_evpn_name_l2(&role.name, "evpn1", "bd100", "RED", 100);
+	for (unsigned int word = 0; word <= UINT8_MAX; word++) {
+		s = stream_new(ZAPI_EVPN_ES_ROLE_MAX);
+		role.word = word;
+		zapi_evpn_es_role_encode(s, &role);
+		if (word > EVPN_DF_WORD_FORWARDER) {
+			refused &= !zapi_evpn_es_role_decode(s, &back);
+			stream_free(s);
+			continue;
+		}
+		end = stream_get_endp(s);
+		whole &= zapi_evpn_es_role_decode(s, &back) && !STREAM_READABLE(s) &&
+			 back.number == role.number && back.word == role.word &&
+			 zapi_evpn_name_same(&back.name, &role.name);
+		for (size_t cut = 0; cut < end; cut++) {
+			stream_set_getp(s, 0);
+			stream_set_endp(s, cut);
+			whole &= !zapi_evpn_es_role_decode(s, &back);
+		}
+		stream_free(s);
+	}
+	role.word = EVPN_DF_WORD_NOT;
+	for (unsigned int k = 0; k < 2; k++) {
+		s = stream_new(ZAPI_EVPN_ES_ROLE_MAX);
+		if (k)
+			zapi_evpn_name_l3(&role.name, "evpn1", "RED", 100);
+		else
+			role.number = 0;
+		zapi_evpn_es_role_encode(s, &role);
+		refused &= !zapi_evpn_es_role_decode(s, &back);
+		stream_free(s);
+		role.number = 1;
+	}
+
+	role.name = (struct zapi_evpn_name){ .kind = ZAPI_EVPN_L2, .wire = evpn_wire_id_vni(100) };
+	memset(role.name.domain, 'd', ZAPI_EVPN_NAMSIZ - 1);
+	memset(role.name.entry, 'e', ZAPI_EVPN_NAMSIZ - 1);
+	memset(role.name.tenant, 't', ZAPI_EVPN_NAMSIZ - 1);
+	s = stream_new(2 * ZAPI_EVPN_ES_ROLE_MAX);
+	zapi_evpn_es_role_encode(s, &role);
+	room = stream_get_endp(s) <= ZAPI_EVPN_ES_ROLE_MAX;
+	stream_free(s);
+
+	result("word for an EVI: it is whole or none", whole);
+	result("word for an EVI: no number, no such word, the name of an L3VNI", refused);
+	result("word for an EVI: ZAPI_EVPN_ES_ROLE_MAX octets are enough", room);
+}
+
 int main(int argc, char **argv)
 {
 	test_pairs();
@@ -456,5 +551,7 @@ int main(int argc, char **argv)
 	test_hop();
 	test_hop_flags();
 	test_es_word();
+	test_es_evi();
+	test_es_role();
 	return all_ok ? 0 : 1;
 }

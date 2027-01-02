@@ -219,20 +219,21 @@ static void not_built(const char *name, const char *json, const char *xpath)
  * block of the tenant t1 with tenant, the bridge domain's evpn with bd, each
  * after the communities.
  */
-#define BUILT_TREE_WITH(node, under, dom, tenant, bd)                                                                              \
-	TREE_RM1(VRF_DFLT_ENTRY                                                                                                    \
-		 ",{\"name\":\"underlay\",\"type\":\"underlay\"},"                                                                 \
-		 "{\"name\":\"t1\",\"type\":\"tenant\",\"frr-services:l3vpn\":{" tenant "}}",                                      \
-		 "\"evpn\":{" COMMUNITIES node "},"                                                                                \
-		 "\"domain\":[{\"name\":\"dc\"," under                                                                             \
-		 "\"transport\":{\"vxlan\":{\"admin-state\":\"enable\",\"endpoint\":[{\"name\":\"a\","                             \
-		 "\"source-address\":\"192.0.2.1\",\"udp-port\":8472}]}},\"evpn\":{" COMMUNITIES dom                               \
-		 "}}],"                                                                                                            \
-		 "\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\",\"domain\":[{"                                                      \
-		 "\"name\":\"dc\",\"endpoint\":\"a\",\"evpn\":{\"vni\":100,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
-		 "}}]}],"                                                                                                          \
-		 "\"ethernet-segment\":[" SEG("s1", "01",                                                                          \
-					      SEG_AT("bond1") ",\"df-election\":{\"preference\":5}") "]")
+#define BUILT_TREE_WITH(node, under, dom, tenant, bd)                                                                                        \
+	TREE_RM1(VRF_DFLT_ENTRY                                                                                                              \
+		 ",{\"name\":\"underlay\",\"type\":\"underlay\"},"                                                                           \
+		 "{\"name\":\"t1\",\"type\":\"tenant\",\"frr-services:l3vpn\":{" tenant "}}",                                                \
+		 "\"evpn\":{" COMMUNITIES node "},"                                                                                          \
+		 "\"domain\":[{\"name\":\"dc\"," under                                                                                       \
+		 "\"transport\":{\"vxlan\":{\"admin-state\":\"enable\",\"endpoint\":[{\"name\":\"a\","                                       \
+		 "\"source-address\":\"192.0.2.1\",\"udp-port\":8472}]}},\"evpn\":{" COMMUNITIES dom                                         \
+		 "}}],"                                                                                                                      \
+		 "\"vpls\":[{\"name\":\"bd100\",\"vrf\":\"t1\",\"domain\":[{"                                                                \
+		 "\"name\":\"dc\",\"endpoint\":\"a\",\"evpn\":{\"vni\":100,\"evi\":7,\"mac-ip\":{\"advertise\":\"disable\"}," COMMUNITIES bd \
+		 "}}]}],"                                                                                                                    \
+		 "\"ethernet-segment\":[" SEG(                                                                                               \
+			 "s1", "01",                                                                                                         \
+			 SEG_AT("bond1") ",\"df-election\":{\"preference\":5,\"algorithm\":\"preference\",\"evi-range\":[{\"start\":1,\"end\":2}]}") "]")
 /* Every row that is built, written with a value. */
 #define BUILT_TREE                                                                                \
 	BUILT_TREE_WITH(",\"rt2-irb-model\":{\"send\":\"asymmetric-only\","                       \

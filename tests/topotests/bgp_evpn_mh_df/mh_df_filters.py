@@ -38,6 +38,8 @@ START = 60
 
 # the leaf that is DF and has no peer: only what the next peer or role needs
 OF_LONE_DF = sorted((MARKER,) + CLEARS)
+# the leaf without a word of bgpd and without a peer
+OF_LONE_CLOSED = sorted((MARKER, JUMP, NON_DF_DROP) + CLEARS)
 # what a new device costs: its clsact, its filters, for a bridge the markers
 NEW = 5
 # a pass is due 30 s after the last one

@@ -4660,11 +4660,12 @@ static uint64_t zevpn_selection(void)
 
 /*
  * What zebra reads is told as the configured state: no full read begins, and
- * no request is answered, before zebra has read its configuration.
+ * no request is answered, before zebra has read its configuration and has applied
+ * what an earlier bgpd said of the EVIs of the segments.
  */
 static bool zevpn_ready(void)
 {
-	return zrouter.mgmt_config_ready;
+	return zrouter.mgmt_config_ready && !zebra_evpn_df_words_ahead();
 }
 
 /* The pass that runs is that of a request for everything, and no full read runs */
@@ -5199,7 +5200,7 @@ void zebra_vxlan_evpn_replay(ZAPI_HANDLER_ARGS)
 			   zevpn_replay2str(&req.request), req.request.name.wire.vni,
 			   req.request.name.entry, req.request.id,
 			   zebra_route_string(client->proto),
-			   zevpn_ready() ? "" : ", kept until the configuration is read");
+			   zevpn_ready() ? "" : ", kept until zebra can answer");
 	/*
 	 * An answer about everything is one about the declaration and the VRFs of
 	 * now: a renamed VRF is told by no event. The stamp was taken before, so

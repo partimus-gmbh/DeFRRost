@@ -268,8 +268,6 @@ struct told_member {
 	esi_t esi;
 	struct ipaddr vtep;
 	uint32_t flags;
-	uint8_t df_alg;
-	uint16_t df_pref;
 };
 
 /* A host of this node as the neighbor hears of it: its extended communities. */
@@ -469,8 +467,6 @@ static void member_told(struct stream *s, bool add)
 	m->esi = esi;
 	m->vtep = vtep;
 	m->flags = stream_getl(s);
-	m->df_alg = stream_getc(s);
-	m->df_pref = stream_getw(s);
 }
 
 enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
@@ -1239,7 +1235,8 @@ static void segment_evi_message(bool there)
 	if (!now.local || !now.evi || now.no_domain || now.doubt_over)
 		return;
 	if (there)
-		bgp_evpn_local_es_evi_add(base, &segment, L2VNI);
+		bgp_evpn_local_es_evi_add(base, &segment, L2VNI,
+					  &(struct zapi_evpn_es_evi){ .number = 1 });
 	else
 		bgp_evpn_local_es_evi_del(base, &segment, L2VNI);
 }
@@ -1440,7 +1437,8 @@ static void domain_said(void)
 	domain_message();
 	if (now.doubt_over)
 		return;
-	bgp_evpn_local_es_evi_add(base, &local_segment, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &local_segment, L2VNI,
+				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	segment_evi_message(true);
 	own_hosts_message(true);
 }

@@ -33,6 +33,7 @@ sys.path.append(CWD)
 
 # pylint: disable=C0413
 from lib import topotest
+from lib.evpn import evpn_df_preference, evpn_df_preferences
 from lib.evpn_segment import segment_path
 from lib.mgmt_edit import edit_ok
 from lib.topogen import get_topogen
@@ -98,20 +99,20 @@ def _logged(leaf, text):
     return int(leaf.cmd("grep -c -- '%s' %s/zebra.log" % (text, leaf.gearlogdir)))
 
 
-def test_another_preference_is_one_message():
+def test_another_preference_is_no_message_to_zebra():
     """leaf1 is the DF with its old preference and with the new one. leaf2 replaces
-    the ES route it has of it: zebra is told leaf1's preference once, and leaf2 is
-    not the DF for a moment."""
+    the ES route it has of it: its zebra is told nothing of leaf1, and leaf2 is not
+    the DF for a moment."""
     tgen = _whole()
     leaf1, leaf2 = (tgen.gears[n] for n in ES_LEAVES)
     told = "remote es %s vtep .* flags" % ESI
     elected = "df-change es %s" % ESI
 
     def _preference_of_leaf1():
-        return [v.get("dfPreference") for v in evpn_zebra_es(leaf2, ESI)["vteps"]]
+        return list(evpn_df_preferences(leaf2, ESI).values())
 
     try:
-        higher = evpn_zebra_es(leaf1, ESI)["dfPreference"] + 1
+        higher = evpn_df_preference(leaf1, ESI) + 1
         before = _logged(leaf2, told), _logged(leaf2, elected)
         set_pref(tgen, "leaf1", higher)
         topotest.expect_within(
@@ -120,11 +121,10 @@ def test_another_preference_is_one_message():
         after = _logged(leaf2, told), _logged(leaf2, elected)
     finally:
         restore_prefs(tgen, ES_LEAVES)
-    assert after == (before[0] + 1, before[1])
+    assert after == before
 
 
-# the address of the leaf is that of its VXLAN device
-NO_VXLAN = ("none", "no VXLAN device in bridge; no originator address")
+NO_VXLAN = ("none", "no VXLAN device in bridge")
 
 
 def test_roles_swap_under_traffic():

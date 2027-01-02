@@ -80,7 +80,6 @@ extern uint32_t bgp_attr_mac_mobility_seqnum(struct attr *attr);
 extern void bgp_attr_default_gw(struct attr *attr);
 
 extern void bgp_attr_evpn_na_flag(struct attr *attr, bool *proxy);
-extern uint16_t bgp_attr_df_pref_from_ec(struct attr *attr, uint8_t *alg);
 
 
 extern bool bgp_route_evpn_same(const struct bgp_route_evpn *e1,

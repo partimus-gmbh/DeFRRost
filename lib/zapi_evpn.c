@@ -8,6 +8,7 @@
 #include <zebra.h>
 
 #include "stream.h"
+#include "vlan.h"
 #include "zapi_evpn.h"
 #include "zclient.h"
 
@@ -225,6 +226,46 @@ bool zapi_evpn_replay_done_decode(struct stream *s, struct zapi_evpn_replay_done
 	done->complete = complete;
 	done->ready = ready;
 	return zapi_evpn_replay_decode(s, &done->request);
+}
+
+void zapi_evpn_es_evi_encode(struct stream *s, const struct zapi_evpn_es_evi *evi)
+{
+	stream_putq(s, evi->number);
+	stream_putw(s, evi->vid);
+	stream_putc(s, evi->held);
+}
+
+bool zapi_evpn_es_evi_decode(struct stream *s, struct zapi_evpn_es_evi *evi)
+{
+	uint8_t held;
+
+	memset(evi, 0, sizeof(*evi));
+	if (!stream_getq2(s, &evi->number) || !stream_getw2(s, &evi->vid) ||
+	    !stream_getc2(s, &held))
+		return false;
+	evi->held = held;
+	return evi->number && evi->vid < VLANID_MAX && held <= 1;
+}
+
+void zapi_evpn_es_role_encode(struct stream *s, const struct zapi_evpn_es_role *role)
+{
+	zapi_evpn_name_encode(s, &role->name);
+	stream_putq(s, role->number);
+	stream_putc(s, role->word);
+}
+
+bool zapi_evpn_es_role_decode(struct stream *s, struct zapi_evpn_es_role *role)
+{
+	uint8_t word;
+
+	memset(role, 0, sizeof(*role));
+	if (!zapi_evpn_name_decode(s, &role->name) || role->name.kind != ZAPI_EVPN_L2 ||
+	    !stream_getq2(s, &role->number) || !stream_getc2(s, &word))
+		return false;
+	if (!role->number || word > EVPN_DF_WORD_FORWARDER)
+		return false;
+	role->word = word;
+	return true;
 }
 
 const char *zapi_evpn_name_str(const struct zapi_evpn_name *name, char *buf, size_t size)

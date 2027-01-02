@@ -15,8 +15,6 @@ static void es_route_ends(struct zevpn_es_vtep_facts *facts)
 {
 	facts->es_route = false;
 	facts->es_route_session = 0;
-	facts->df_alg = 0;
-	facts->df_pref = 0;
 }
 
 static void next_hop_ends(struct zevpn_es_vtep_facts *facts)
@@ -38,8 +36,6 @@ void zevpn_es_vtep_hear(struct zevpn_es_vtep_facts *facts, const struct zevpn_es
 	if (word->es_route && gives) {
 		facts->es_route = true;
 		facts->es_route_session = word->session;
-		facts->df_alg = word->df_alg;
-		facts->df_pref = word->df_pref;
 	} else if (!word->es_route && facts->es_route_session == word->session) {
 		es_route_ends(facts);
 	}

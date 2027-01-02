@@ -132,21 +132,24 @@ static const char *bgp_of(char *text, size_t size, bool there, unsigned int as, 
 
 static void commit(struct config to)
 {
-	char text[1024], services[256] = "", of_default[100], fabric[100], other[100];
+	char text[1536], domain[256] = "", of_default[100], fabric[100], other[100];
 
 	/* every line of a text but the last ends with an opening brace */
 	if (to.underlay)
-		snprintfrr(services, sizeof(services),
-			   "\"frr-services:services\":{\"domain\":[{"
+		snprintfrr(domain, sizeof(domain),
+			   ",\"domain\":[{"
 			   "\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{"
-			   "\"vxlan\":{\"admin-state\":\"%s\"}}}]},",
+			   "\"vxlan\":{\"admin-state\":\"%s\"}}}]",
 			   to.underlay, to.disabled ? "disable" : "enable");
 	snprintfrr(text, sizeof(text),
-		   "{%s\"frr-vrf:vrf\":[{"
+		   "{\"frr-services:services\":{\"ethernet-segment\":[{"
+		   "\"name\":\"s1\",\"esi\":\"03:00:00:5e:00:53:00:00:00:01\"},{"
+		   "\"name\":\"s2\",\"esi\":\"03:00:00:5e:00:53:00:00:00:02\"},{"
+		   "\"name\":\"s3\",\"esi\":\"03:00:00:5e:00:53:00:00:00:03\"}]%s},\"frr-vrf:vrf\":[{"
 		   "\"name\":\"default\",\"type\":\"underlay\"%s},{"
 		   "\"name\":\"fabric\",\"linux-vrf\":\"ul\",\"type\":\"underlay\"%s},{"
 		   "\"name\":\"other\",\"linux-vrf\":\"ul2\",\"type\":\"underlay\"%s}]}",
-		   services,
+		   domain,
 		   bgp_of(of_default, sizeof(of_default), to.vrf_default, 65001, "192.0.2",
 			  to.default_id),
 		   bgp_of(fabric, sizeof(fabric), to.fabric, 65002, "10.0.0", to.fabric_id),
@@ -197,8 +200,8 @@ static void zebra_says_in(vrf_id_t vrf_id, const struct segment *seg)
 		str2ipaddr(seg->other_address ? "10.0.0.2" : "10.0.0.1", &address);
 		stream_put_ipaddr(s, &address);
 		stream_putc(s, seg->up);
-		stream_putw(s, seg->other_preference ? 100 : 32767);
 		stream_putc(s, seg->bypass);
+		stream_putq(s, 1);
 	}
 	bgp_zclient->handlers[cmd](cmd, bgp_zclient, stream_get_endp(s), vrf_id);
 	bgp_model_evpn_rd_pass_due();

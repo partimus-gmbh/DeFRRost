@@ -28,10 +28,8 @@ extern "C" {
 
 /* What bgpd knows of the VTEP. */
 struct evpn_es_vtep_known {
-	/* its ES route (Type 4) is imported, and what that says for the DF election */
+	/* its ES route (Type 4) is imported */
 	bool es_route;
-	uint8_t df_alg;
-	uint16_t df_pref;
 	/* its Ethernet A-D routes make it a next hop of a bridge domain here */
 	bool active;
 	/* the mode of the segment, whichever VTEP says so (evpn_es_mode()) */
@@ -42,8 +40,6 @@ struct evpn_es_vtep_known {
 struct evpn_es_vtep_told {
 	bool there;
 	uint32_t flags; /* ZAPI_ES_VTEP_FLAG_* */
-	uint8_t df_alg;
-	uint16_t df_pref;
 };
 
 enum evpn_es_vtep_word {

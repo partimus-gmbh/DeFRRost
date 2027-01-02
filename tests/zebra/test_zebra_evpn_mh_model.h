@@ -186,7 +186,7 @@ struct mdl_es {
 };
 
 struct mdl_node {
-	bool originator;
+	bool overlay;
 	struct mdl_es es[MDL_ES];
 };
 

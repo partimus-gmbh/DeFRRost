@@ -20,6 +20,7 @@
 #include "evpn_es_forward.h"
 /* esi_t */
 #include "prefix.h"
+#include "evpn_df_word.h"
 /* vni_t */
 #include "vxlan.h"
 
@@ -177,6 +178,37 @@ extern bool zapi_evpn_replay_decode(struct stream *s, struct zapi_evpn_replay *r
 extern void zapi_evpn_replay_done_encode(struct stream *s,
 					 const struct zapi_evpn_replay_done *done);
 extern bool zapi_evpn_replay_done_decode(struct stream *s, struct zapi_evpn_replay_done *done);
+
+/*
+ * What ZEBRA_LOCAL_ES_EVI_ADD has behind the ESI and the name: the number of the
+ * EVI at the segment (lib/evpn_df_word.h), its VLAN ID, 0 on a bridge without
+ * VLANs, and whether zebra holds a word of an earlier session for it.
+ */
+struct zapi_evpn_es_evi {
+	uint64_t number;
+	uint16_t vid;
+	bool held;
+};
+
+extern void zapi_evpn_es_evi_encode(struct stream *s, const struct zapi_evpn_es_evi *evi);
+extern bool zapi_evpn_es_evi_decode(struct stream *s, struct zapi_evpn_es_evi *evi);
+
+/*
+ * A record of ZEBRA_EVPN_ES_ROLE, bgpd's word for an EVI of a local segment. The
+ * message has the ESI, the number of its records in two octets, and the records.
+ */
+struct zapi_evpn_es_role {
+	struct zapi_evpn_name name;
+	/* evpn_df_life() of the two numbers that the word was made with */
+	uint64_t number;
+	enum evpn_df_word word;
+};
+
+/* The most octets a record has. */
+#define ZAPI_EVPN_ES_ROLE_MAX (ZAPI_EVPN_NAME_MAX + 8 + 1)
+
+extern void zapi_evpn_es_role_encode(struct stream *s, const struct zapi_evpn_es_role *role);
+extern bool zapi_evpn_es_role_decode(struct stream *s, struct zapi_evpn_es_role *role);
 
 /* The longest text of zapi_evpn_name_str(), with its end. */
 #define ZAPI_EVPN_NAME_STRLEN (3 * ZAPI_EVPN_NAMSIZ + 64)

@@ -10,7 +10,8 @@
  * on the segment.
  *
  * The events come the way they come in the daemon: what zebra says of the
- * segment, of its EVIs and of the VNIs, a commit (route targets of a bridge
+ * segment, of its EVIs and of the VNIs, with an address of this node or with none,
+ * for which the router ID stands, a commit (route targets of a bridge
  * domain, the settings of the domain's multihoming, the router ID), and the
  * neighbor's ES route that has this node's own originator address, as UPDATE
  * octets through the parsers.
@@ -53,6 +54,7 @@
 #include "tests/bgpd/test_bgp_model_process.h"
 
 #define NEIGHBOR "192.0.2.2"
+#define ESI	 "03:00:00:5e:00:53:00:00:00:01"
 
 static struct bgp *base;
 static struct peer *from;
@@ -64,6 +66,8 @@ static const vni_t vnis[EVIS] = { 100, 200 };
 
 #define ADDRESSES 2
 static const char *const addresses[ADDRESSES] = { "192.0.2.1", "192.0.2.3" };
+/* the VXLAN device has none: that of the router ID is taken, for the segment as for a VNI */
+#define WITHOUT_ADDRESS ADDRESSES
 
 /* What the events have written: the facts. */
 static struct {
@@ -76,13 +80,23 @@ static struct {
 	uint16_t limit, targets_for_all;
 	bool no_evi_send;
 	uint8_t router;
+	/* the entry of the segment, which has its preference */
+	bool entry;
 	/* the neighbor's routes with this node's addresses */
 	bool foreign[ADDRESSES];
 } now = {
+	.df_pref = 100,
+	.entry = true,
 	.live = { true, true },
 	.targets = { 1, 1 },
 	.limit = 128,
 };
+
+/* The address the routes of the segment have to be under. */
+static const char *address_of_now(void)
+{
+	return addresses[now.address == WITHOUT_ADDRESS ? now.router : now.address];
+}
 
 /* The stand-ins. */
 
@@ -136,10 +150,20 @@ static void committed(const char *json)
 	exit(2);
 }
 
+/* The VRF of the domain's underlay. Another one than the default takes the EVPN role along. */
+static const char *underlay = "default";
+
+#define OTHER_VRF                                                                                 \
+	",{\"name\":\"OTHER\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001}}"
+
+/* only in the instance that has the role */
+#define EVPN_OF_NEIGHBOR ",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}"
+
 /* The configuration of the settings of now. */
 static void configured(void)
 {
-	char bd[EVIS][512], mh[256] = "", all[160] = "", json[2560];
+	char bd[EVIS][512], mh[256] = "", all[160] = "", entry[192] = "", json[2816];
+	const bool moved = strcmp(underlay, "default");
 
 	for (int i = 0; i < EVIS; i++)
 		snprintfrr(bd[i], sizeof(bd[i]),
@@ -152,9 +176,15 @@ static void configured(void)
 	snprintfrr(mh, sizeof(mh),
 		   ",\"evpn\":{\"multihoming\":{\"ead-es-route-evi-limit\":%u,\"ead-evi-send\":\"%s\"%s}}",
 		   now.limit, now.no_evi_send ? "disable" : "enable", all);
+	if (now.entry)
+		snprintfrr(entry, sizeof(entry),
+			   ",\"ethernet-segment\":[{\"name\":\"one\",\"esi\":\"" ESI
+			   "\",\"df-election\":{\"preference\":%u}}]",
+			   now.df_pref);
 	snprintfrr(json, sizeof(json),
-		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}%s}],\"vpls\":[%s,%s]},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"%s\",\"neighbor\":[{\"address\":\"%s\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
-		   mh, bd[0], bd[1], addresses[now.router], NEIGHBOR);
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"%s\",\"transport\":{\"vxlan\":{}}%s}],\"vpls\":[%s,%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"%s\",\"neighbor\":[{\"address\":\"%s\",\"remote-as\":65001%s}]}},{\"name\":\"RED\",\"type\":\"tenant\"}%s]}",
+		   underlay, mh, bd[0], bd[1], entry, addresses[now.router], NEIGHBOR,
+		   moved ? "" : EVPN_OF_NEIGHBOR, moved ? OTHER_VRF : "");
 	committed(json);
 }
 
@@ -208,7 +238,8 @@ static void put_attributes(struct stream *s)
 	memcpy(&mac, &segment.val[1], ETH_ALEN);
 	encode_es_rt_extcomm(&val, &mac);
 	stream_put(s, &val, sizeof(val));
-	encode_df_elect_extcomm(&val, 7);
+	evpn_df_say_encode(&(struct evpn_df_say){ .alg = EVPN_DF_ALG_HIGHEST, .pref = 7 },
+			   (uint8_t *)val.val);
 	stream_put(s, &val, sizeof(val));
 }
 
@@ -274,6 +305,7 @@ enum kind {
 	EVI_SEND,
 	TARGETS_FOR_ALL,
 	ROUTER,
+	ENTRY,
 	FOREIGN_COMES,
 	FOREIGN_GOES
 };
@@ -309,6 +341,10 @@ static const struct event_of {
 	{ TARGETS_FOR_ALL, 77 },
 	{ ROUTER, 0 },
 	{ ROUTER, 1 },
+	{ ENTRY, 0 },
+	{ ENTRY, 1 },
+	{ SEGMENT, 100, WITHOUT_ADDRESS, true, false },
+	{ SEGMENT, 100, WITHOUT_ADDRESS, false, false },
 	{ FOREIGN_COMES, 0 },
 	{ FOREIGN_COMES, 1 },
 	{ FOREIGN_GOES, 0 },
@@ -336,14 +372,20 @@ static void happens(const struct event_of *event)
 
 	switch (event->kind) {
 	case SEGMENT:
-		str2ipaddr(addresses[event->address], &itself);
+		/* the preference is the entry's, and its commit comes first */
+		if (now.df_pref != event->value) {
+			now.df_pref = event->value;
+			configured();
+		}
+		str2ipaddr(event->address == WITHOUT_ADDRESS ? "0.0.0.0"
+							     : addresses[event->address],
+			   &itself);
 		bgp_evpn_local_es_add(base, &segment, itself, event->up, event->value,
 				      event->bypass);
 		now.local = true;
 		now.up = event->up;
 		now.bypass = event->bypass;
 		now.address = event->address;
-		now.df_pref = event->value;
 		break;
 	case SEGMENT_ENDS:
 		if (now.local)
@@ -355,7 +397,8 @@ static void happens(const struct event_of *event)
 		/* zebra says it of a VNI and a segment it has said before */
 		if (!now.local || !now.live[event->value])
 			break;
-		bgp_evpn_local_es_evi_add(base, &segment, vnis[event->value]);
+		bgp_evpn_local_es_evi_add(base, &segment, vnis[event->value],
+					  &(struct zapi_evpn_es_evi){ .number = 1 });
 		now.evi[event->value] = true;
 		break;
 	case EVI_LEAVES:
@@ -402,6 +445,12 @@ static void happens(const struct event_of *event)
 		from->connection->status = Idle;
 		configured();
 		from->connection->status = Established;
+		break;
+	case ENTRY:
+		if (now.entry == event->value)
+			break;
+		now.entry = event->value;
+		configured();
 		break;
 	case FOREIGN_COMES:
 		foreign_comes(event->value);
@@ -475,7 +524,8 @@ static bool has_preference(const struct attr *attr, uint16_t preference)
 	const struct ecommunity *ecom = bgp_attr_get_ecommunity(attr);
 	struct ecommunity_val due;
 
-	encode_df_elect_extcomm(&due, preference);
+	evpn_df_say_encode(&(struct evpn_df_say){ .alg = EVPN_DF_ALG_HIGHEST, .pref = preference },
+			   (uint8_t *)due.val);
 	for (uint32_t i = 0; ecom && i < ecom->size; i++)
 		if (!memcmp(ecom->val + i * ecom->unit_size, &due, sizeof(due)))
 			return true;
@@ -513,7 +563,7 @@ static bool route_right(struct bgp_table *table, const struct prefix_evpn *p,
 		return false;
 	if (!due)
 		return true;
-	inet_pton(AF_INET, addresses[now.address], &itself);
+	inet_pton(AF_INET, address_of_now(), &itself);
 	*attr = pi->attr;
 	return IPV4_ADDR_SAME(&pi->attr->mp_nexthop_global_in, &itself) &&
 	       (!global || attrhash_cmp(global->attr, pi->attr));
@@ -523,7 +573,7 @@ static bool route_right(struct bgp_table *table, const struct prefix_evpn *p,
 static bool routes_right(bool behind_the_pass)
 {
 	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
-	bool reach = now.local && now.up && !now.bypass, there;
+	bool reach = now.local && now.entry && now.up && !now.bypass, there;
 	unsigned int in_segment = 0, in_global = 0, evis = 0;
 	struct prefix_rd *rd;
 	const struct attr *attr;
@@ -534,7 +584,7 @@ static bool routes_right(bool behind_the_pass)
 	struct ipaddr itself;
 	struct evpn_bd *bd;
 
-	str2ipaddr(addresses[now.address], &itself);
+	str2ipaddr(address_of_now(), &itself);
 	if (now.local && (!es || !es->es_base_frag))
 		return say("no segment");
 	if (now.local) {
@@ -582,7 +632,7 @@ static bool routes_right(bool behind_the_pass)
 		bd = evpn_bd_lookup(base, vnis[i]);
 		if (!bd)
 			return say("no bridge domain");
-		there = now.evi[i] && !now.no_evi_send;
+		there = now.evi[i] && now.entry && !now.no_evi_send;
 		build_evpn_type1_prefix(&p, BGP_EVPN_AD_EVI_ETH_TAG, &segment, itself);
 		if (!route_right(bd->ip_table, &p, evpn_bd_held_rd(bd), there, &attr))
 			return say("an EAD per EVI route");
@@ -610,7 +660,7 @@ static bool own_selected(void)
 
 	if (!es)
 		return true;
-	str2ipaddr(addresses[now.address], &itself);
+	str2ipaddr(address_of_now(), &itself);
 	build_evpn_type4_prefix(&p, &segment, itself);
 	dest = bgp_node_lookup(es->route_table, (struct prefix *)&p);
 	pi = own_path(dest);
@@ -687,7 +737,7 @@ static void check(const char *name, bool ok)
 /* No segment, both VNIs, the settings unset. */
 static void start_over(void)
 {
-	static const size_t order[] = { 8, 14, 18, 20, 21, 23, 27, 28 };
+	static const size_t order[] = { 8, 14, 18, 20, 21, 23, 26, 31, 32 };
 
 	for (size_t i = 0; i < array_size(order); i++)
 		happens(&events[order[i]]);
@@ -724,6 +774,20 @@ static bool events_go_on(size_t count, unsigned int steps)
 	return true;
 }
 
+/* A commit takes the domain and its settings away. Its VNIs are still the kernel's. */
+static void domain_goes(void)
+{
+	char json[512];
+
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{\"address\":\"%s\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
+		   NEIGHBOR);
+	committed(json);
+	drain();
+	bgp_model_evpn_rd_pass_due();
+	drain();
+}
+
 /*
  * The domain goes in one commit and comes in another, and with it the EVPN role
  * and the settings, which were not the defaults. zebra has said nothing of the
@@ -732,19 +796,12 @@ static bool events_go_on(size_t count, unsigned int steps)
 static bool domain_comes_back(void)
 {
 	static const size_t before[] = { 0, 19, 22, 9 }, behind[] = { 14, 9, 10 };
-	char json[512];
 
 	if (!runs(before, array_size(before)))
 		return false;
 	for (int i = 0; i < EVIS; i++)
 		happens(&(struct event_of){ .kind = VNI_GOES, .value = i });
-	snprintfrr(json, sizeof(json),
-		   "{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"192.0.2.1\",\"neighbor\":[{\"address\":\"%s\",\"remote-as\":65001,\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
-		   NEIGHBOR);
-	committed(json);
-	drain();
-	bgp_model_evpn_rd_pass_due();
-	drain();
+	domain_goes();
 	if (own_paths(base->rib[AFI_L2VPN][SAFI_EVPN])) {
 		printf("a route is out without the domain\n");
 		return false;
@@ -756,11 +813,47 @@ static bool domain_comes_back(void)
 	return runs(behind, array_size(behind));
 }
 
+/*
+ * The EVPN role goes to another instance in the commit that takes the limit
+ * back, while the segment has a fragment for each of its EVIs: under the limit
+ * of now one fragment has them all.
+ */
+static bool limit_goes_with_the_role(void)
+{
+	static const size_t before[] = { 0, 9, 10, 17 };
+	unsigned int fragments, evis;
+	struct bgp_evpn_es *es;
+
+	if (!runs(before, array_size(before)))
+		return false;
+	es = bgp_evpn_es_find(&segment);
+	given("a fragment for each EVI", es && listcount(es->es_frag_list) == EVIS);
+
+	/* the neighbor has no EVPN in an instance without the role */
+	from->connection->status = Idle;
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
+	now.limit = 128;
+	underlay = "OTHER";
+	configured();
+	given("another instance has the role", bgp_get_evpn() && bgp_get_evpn() != base);
+	es = bgp_evpn_es_find(&segment);
+	given("the segment of the one before", !!es);
+	fragments = listcount(es->es_frag_list);
+	evis = listcount(es->es_evi_list);
+	printf("%u EVIs of the segment in %u fragments\n", evis, fragments);
+
+	underlay = "default";
+	configured();
+	given("the role is back", bgp_get_evpn() == base);
+	drain();
+	return evis == EVIS && fragments == 1;
+}
+
 static void process_start(void)
 {
 	union sockunion su;
 
-	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &segment);
+	str_to_esi(ESI, &segment);
 	configured();
 	base = bgp_get_default();
 	given("the instance has the EVPN role", base && base == bgp_get_evpn());
@@ -818,12 +911,17 @@ int main(int argc, char **argv)
 		{ "route targets for all EAD per ES routes", { 0, 9, 10, 22, 21 }, 5 },
 		{ "another router ID", { 0, 9, 10, 24 }, 4 },
 		{ "the segment ends with its port down", { 17, 0, 9, 10, 2, 8 }, 6 },
+		{ "the entry goes and comes", { 0, 9, 10, 25, 26 }, 5 },
+		{ "the entry comes after the segment", { 25, 0, 9, 10, 26 }, 5 },
+		{ "the entry comes while the port is down", { 25, 2, 9, 26, 0 }, 5 },
 	}, foreign[] = {
-		{ "a route with our address is there first", { 25, 0, 9 }, 3 },
-		{ "it comes behind ours", { 0, 9, 25 }, 3 },
-		{ "it goes", { 25, 0, 9, 27 }, 4 },
-		{ "ours goes and comes beside it", { 25, 0, 9, 2, 0 }, 5 },
-		{ "our address becomes that of another route", { 26, 0, 9, 5, 0 }, 5 },
+		{ "the VXLAN device loses its address", { 0, 9, 27 }, 3 },
+		{ "without an address the router ID moves", { 27, 9, 24 }, 3 },
+		{ "a route with our address is there first", { 29, 0, 9 }, 3 },
+		{ "it comes behind ours", { 0, 9, 29 }, 3 },
+		{ "it goes", { 29, 0, 9, 31 }, 4 },
+		{ "ours goes and comes beside it", { 29, 0, 9, 2, 0 }, 5 },
+		{ "our address becomes that of another route", { 30, 0, 9, 5, 0 }, 5 },
 	};
 
 	model_process_startup();
@@ -834,12 +932,15 @@ int main(int argc, char **argv)
 	}
 	start_over();
 	check("the domain goes and comes back", domain_comes_back());
+	start_over();
 	check("every event behind every other one", events_go_on(EVENTS_OF_OURS, 2000));
 	for (size_t i = 0; i < array_size(foreign); i++) {
 		start_over();
 		check(foreign[i].name, runs(foreign[i].order, foreign[i].n));
 	}
 	check("the same with the routes of the neighbor", events_go_on(EVENTS, 2000));
+	start_over();
+	check("the limit of a fragment goes with the role", limit_goes_with_the_role());
 	printf("paths in one row at most: %u\n", multipath_most);
 	check("no multipath in the table of the segment", !multipath_left && multipath_most == 1);
 	process_stop();

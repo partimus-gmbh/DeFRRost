@@ -54,6 +54,7 @@ CASES = [
     "fault: an instance without a source becomes the base",
     "fault: one that loses its source next becomes the base",
     "fault: a segment is deleted before its VNIs",
+    "fault: a segment without an address is not announced",
 ]
 
 for case in CASES:

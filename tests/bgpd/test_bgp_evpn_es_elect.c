@@ -1,0 +1,1423 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The election of the forwarder of a local Ethernet segment in a model bgpd
+ * (test_bgp_model_process.h): vrf default 65001 with the neighbor 192.0.2.2,
+ * through which the ES routes of other nodes come, and two bridge domains whose
+ * VNIs are on the segment.
+ *
+ * What the entry of the segment has set is what this node's ES route says, and
+ * without an entry there is no route. What the other nodes say is read in the
+ * route as it is selected. A difference between them is in the shows for as long
+ * as it lasts, and in the log once when it comes, changes and ends.
+ *
+ * The outcome for each EVI goes to zebra in one message for each segment and turn,
+ * with the number zebra gave the EVI, and again when it is another one. The
+ * messages are read as zebra reads them.
+ *
+ * The events come as in the daemon: a commit, what zebra says of the segment,
+ * and UPDATE octets through the parsers.
+ */
+
+#include <zebra.h>
+
+#include <fcntl.h>
+
+#include "buffer.h"
+#include "frrevent.h"
+#include "json.h"
+#include "printfrr.h"
+#include "stream.h"
+#include "vrf.h"
+#include "vty.h"
+#include "workqueue.h"
+#include "zlog_targets.h"
+#include "lib/zclient.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_aspath.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_ecommunity.h"
+#include "bgpd/bgp_evpn.h"
+#include "bgpd/bgp_evpn_mh.h"
+#include "bgpd/bgp_evpn_private.h"
+#include "bgpd/bgp_model_evpn.h"
+#include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_packet.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_zebra.h"
+
+#include "tests/bgpd/test_bgp_evpn_rt2_receive.h"
+#include "tests/bgpd/test_bgp_model_evpn_zebra.h"
+#include "tests/bgpd/test_bgp_model_process.h"
+
+#define NEIGHBOR "192.0.2.2"
+#define US	 "192.0.2.1"
+#define ESI	 "03:00:00:5e:00:53:00:00:00:01"
+
+/* other nodes of the segment, by the originator addresses of their ES routes */
+#define ABOVE "192.0.2.9"
+#define OTHER "192.0.2.7"
+
+static struct bgp *base;
+static struct peer *from;
+static esi_t segment;
+static int failed;
+
+#define EVIS 2
+static const vni_t vnis[EVIS] = { 100, 200 };
+
+/* The octets of the DF Election communities, bitmap and preference in host order. */
+struct says {
+	uint8_t alg;
+	uint16_t caps, pref;
+};
+
+#define DP    0x8000
+#define AC_DF 0x4000
+
+/* ------------------------------------------------------------------ */
+/* the stand-ins                                                      */
+/* ------------------------------------------------------------------ */
+
+static bool zebra_there = true;
+
+bool __wrap_bgp_zebra_evpn_connected(void)
+{
+	return zebra_there;
+}
+
+void __wrap_bgp_zebra_evpn_replay_request(enum zapi_evpn_replay_scope scope,
+					  const struct zapi_evpn_name *name, uint32_t id)
+{
+}
+
+int __wrap_bgp_find_or_add_nexthop(struct bgp *bgp_route, struct bgp *bgp_nexthop, afi_t a,
+				   safi_t safi, struct bgp_path_info *p, struct peer *peer,
+				   int connected, const struct prefix *orig_prefix,
+				   struct bgp_path_info *source_bpi)
+{
+	return 1;
+}
+
+/* What a case stands on, not under test: without it the case says nothing. */
+static void given(const char *what, bool holds)
+{
+	if (holds)
+		return;
+	printf("setup failed: %s\n", what);
+	exit(2);
+}
+
+/*
+ * What zebra was told of the segment: "peer" for each VTEP and "100 not 7" for each
+ * word, the last being its number. " | " is between two messages.
+ */
+static char told_zebra[1024];
+/* so many messages go out before the connection breaks, below 0: it holds */
+static int messages_left = -1;
+static enum zclient_send_status sent_as = ZCLIENT_SEND_SUCCESS;
+
+static void words_read(struct stream *s)
+{
+	static const char *const words[] = { "none", "not", "forwarder" };
+	struct zapi_evpn_es_role role;
+	uint16_t count;
+	esi_t esi;
+
+	stream_get(&esi, s, sizeof(esi));
+	given("the words are of the segment", !memcmp(&esi, &segment, sizeof(esi)));
+	for (count = stream_getw(s); count; count--) {
+		given("a word can be read", zapi_evpn_es_role_decode(s, &role));
+		snprintfrr(told_zebra + strlen(told_zebra), sizeof(told_zebra) - strlen(told_zebra),
+			   "%u %s %" PRIu64 "%s", role.name.wire.vni, words[role.word],
+			   role.number, count > 1 ? ", " : "");
+	}
+	given("nothing is behind the last word", STREAM_READABLE(s) == 0);
+}
+
+enum zclient_send_status __wrap_zclient_send_message(struct zclient *zclient)
+{
+	struct zmsghdr hdr;
+	struct stream *s;
+
+	if (!messages_left)
+		return ZCLIENT_SEND_FAILURE;
+	messages_left--;
+	s = stream_dup(zclient->obuf);
+	given("the message has a header", zapi_parse_header(s, &hdr));
+	if (hdr.command == ZEBRA_EVPN_ES_ROLE || hdr.command == ZEBRA_REMOTE_ES_VTEP_ADD) {
+		if (told_zebra[0])
+			strlcat(told_zebra, " | ", sizeof(told_zebra));
+		if (hdr.command == ZEBRA_EVPN_ES_ROLE)
+			words_read(s);
+		else
+			strlcat(told_zebra, "peer", sizeof(told_zebra));
+	}
+	stream_free(s);
+	return sent_as;
+}
+
+/* the lines of the log that name the segment */
+static struct zlog_target capture;
+static unsigned int mismatch_lines, other_lines;
+static char last_line[1024];
+
+static void capture_log(struct zlog_target *zt, struct zlog_msg *msgs[], size_t nmsgs)
+{
+	const char *text;
+	size_t len;
+
+	for (size_t i = 0; i < nmsgs; i++) {
+		text = zlog_msg_text(msgs[i], &len);
+		if (!memmem(text, len, ESI, strlen(ESI)) || zlog_msg_prio(msgs[i]) == LOG_DEBUG)
+			continue;
+		if (memmem(text, len, "mismatch", 8))
+			mismatch_lines++;
+		else
+			other_lines++;
+		snprintfrr(last_line, sizeof(last_line), "%.*s", (int)len, text);
+	}
+}
+
+/* Everything bgpd has put off to another turn of its loop. The neighbor is shut down: no session. */
+static void turn_ends(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+static void settled(void)
+{
+	struct event ev = { .arg = base->process_queue, .master = bm->master };
+	struct event event;
+	bool over = false;
+
+	while (base->process_queue && !work_queue_empty(base->process_queue)) {
+		event_cancel(&base->process_queue->event);
+		work_queue_run(&ev);
+	}
+	bgp_model_evpn_rd_pass_due();
+	event_add_event(bm->master, turn_ends, &over, 0, NULL);
+	while (!over && event_fetch(bm->master, &event))
+		event_call(&event);
+}
+
+/* ------------------------------------------------------------------ */
+/* the configuration                                                  */
+/* ------------------------------------------------------------------ */
+
+/* df: what the entry has in df-election, NULL: there is no entry */
+static const char *df = "";
+static uint32_t evi[EVIS];
+/* the entries of other segments, behind the one of the segment */
+static char beside[512];
+/* the second bridge domain is not in the configuration */
+static bool one_domain;
+
+static bool configured(const char *is)
+{
+	char bd[EVIS][256], number[32], entry[1024] = "", json[3072];
+
+	df = is;
+	for (int i = 0; i < EVIS; i++) {
+		number[0] = '\0';
+		if (evi[i])
+			snprintfrr(number, sizeof(number), ",\"evi\":%u", evi[i]);
+		snprintfrr(bd[i], sizeof(bd[i]),
+			   "{\"name\":\"bd%u\",\"vrf\":\"RED\",\"domain\":[{\"name\":\"dc\",\"evpn\":{\"vni\":%u%s}}]}",
+			   vnis[i], vnis[i], number);
+	}
+	if (df)
+		snprintfrr(entry, sizeof(entry),
+			   ",\"ethernet-segment\":[{\"name\":\"z\",\"esi\":\"" ESI
+			   "\",\"df-election\":{%s}}%s]",
+			   df, beside);
+	snprintfrr(json, sizeof(json),
+		   "{\"frr-services:services\":{\"domain\":[{\"name\":\"dc\",\"underlay-vrf\":\"default\",\"transport\":{\"vxlan\":{}}}],\"vpls\":[%s%s%s]%s},\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"underlay\",\"frr-bgp:bgp\":{\"autonomous-system\":65001,\"router-id\":\"" US
+		   "\",\"neighbor\":[{\"address\":\"" NEIGHBOR
+		   "\",\"remote-as\":65001,\"admin-state\":\"disable\",\"address-family\":{\"l2vpn-evpn\":{\"admin-state\":\"enable\"}}}]}},{\"name\":\"RED\",\"type\":\"tenant\"}]}",
+		   bd[0], one_domain ? "" : ",", one_domain ? "" : bd[1], entry);
+	if (!model_committed(json)) {
+		printf("refused: %s\n", model_refusal());
+		return false;
+	}
+	if (base)
+		settled();
+	return true;
+}
+
+/* zebra says the preference 1, whatever is configured */
+static void port(bool up)
+{
+	struct ipaddr itself;
+
+	str2ipaddr(US, &itself);
+	bgp_evpn_local_es_add(base, &segment, itself, up, 1, false);
+	settled();
+}
+
+/* ------------------------------------------------------------------ */
+/* the ES routes of other nodes                                       */
+/* ------------------------------------------------------------------ */
+
+static void put_nlri(struct stream *s, const char *originator)
+{
+	struct in_addr addr;
+
+	inet_pton(AF_INET, originator, &addr);
+	stream_putc(s, BGP_EVPN_ES_ROUTE);
+	stream_putc(s, 8 + ESI_BYTES + 1 + IPV4_MAX_BYTELEN);
+	/* an RD of an address */
+	stream_putw(s, 1);
+	stream_put_in_addr(s, &addr);
+	stream_putw(s, 1);
+	stream_put(s, &segment, ESI_BYTES);
+	stream_putc(s, IPV4_MAX_BITLEN);
+	stream_put_in_addr(s, &addr);
+}
+
+static void put_attributes(struct stream *s, const struct says *says, size_t n)
+{
+	struct ecommunity_val val;
+	struct ethaddr mac;
+
+	stream_putc(s, BGP_ATTR_FLAG_TRANS);
+	stream_putc(s, BGP_ATTR_ORIGIN);
+	stream_putc(s, 1);
+	stream_putc(s, BGP_ORIGIN_IGP);
+
+	stream_putc(s, BGP_ATTR_FLAG_TRANS);
+	stream_putc(s, BGP_ATTR_AS_PATH);
+	stream_putc(s, 0);
+
+	stream_putc(s, BGP_ATTR_FLAG_TRANS);
+	stream_putc(s, BGP_ATTR_LOCAL_PREF);
+	stream_putc(s, 4);
+	stream_putl(s, 100);
+
+	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_TRANS);
+	stream_putc(s, BGP_ATTR_EXT_COMMUNITIES);
+	stream_putc(s, (1 + n) * sizeof(val));
+	memcpy(&mac, &segment.val[1], ETH_ALEN);
+	encode_es_rt_extcomm(&val, &mac);
+	stream_put(s, &val, sizeof(val));
+	for (size_t i = 0; i < n; i++) {
+		stream_putc(s, ECOMMUNITY_ENCODE_EVPN);
+		stream_putc(s, ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION);
+		stream_putc(s, says[i].alg);
+		stream_putw(s, says[i].caps);
+		stream_putc(s, 0);
+		stream_putw(s, says[i].pref);
+	}
+}
+
+/* policy: an inbound one leaves the route its ES import route target alone */
+static void node_says(const char *originator, const struct says *says, size_t n, bool policy)
+{
+	struct stream *s = from->connection->curr;
+	struct bgp_nlri update = {}, withdraw = {};
+	struct ecommunity_val val;
+	struct ecommunity *left;
+	struct in_addr nexthop;
+	struct attr attr = {};
+	struct ethaddr mac;
+	size_t at;
+
+	stream_reset(s);
+	put_attributes(s, says, n);
+	stream_putc(s, BGP_ATTR_FLAG_OPTIONAL | BGP_ATTR_FLAG_EXTLEN);
+	stream_putc(s, BGP_ATTR_MP_REACH_NLRI);
+	at = stream_get_endp(s);
+	stream_putw(s, 0);
+	stream_putw(s, IANA_AFI_L2VPN);
+	stream_putc(s, IANA_SAFI_EVPN);
+	inet_pton(AF_INET, originator, &nexthop);
+	stream_putc(s, 4);
+	stream_put_in_addr(s, &nexthop);
+	stream_putc(s, 0);
+	put_nlri(s, originator);
+	stream_putw_at(s, at, stream_get_endp(s) - at - 2);
+
+	given("the attributes of an UPDATE parse",
+	      bgp_attr_parse(from->connection, &attr, stream_get_endp(s), &update, &withdraw,
+			     false) == BGP_ATTR_PARSE_PROCEED);
+	if (policy) {
+		memcpy(&mac, &segment.val[1], ETH_ALEN);
+		encode_es_rt_extcomm(&val, &mac);
+		left = ecommunity_new();
+		ecommunity_add_val(left, &val, false, false);
+		left = ecommunity_intern(left);
+		bgp_attr_set_ecommunity(&attr, left);
+	}
+	given("the EVPN NLRI of an UPDATE parses",
+	      update.length && bgp_nlri_parse(from, &attr, &update, false) == BGP_NLRI_PARSE_OK);
+	bgp_attr_unintern_sub(&attr);
+	settled();
+}
+
+static void node_goes(const char *originator)
+{
+	struct bgp_nlri nlri = { .afi = AFI_L2VPN, .safi = SAFI_EVPN };
+	struct stream *s = from->connection->curr;
+
+	stream_reset(s);
+	put_nlri(s, originator);
+	nlri.nlri = STREAM_DATA(s);
+	nlri.length = stream_get_endp(s);
+	given("the EVPN NLRI of a withdrawal parses",
+	      bgp_nlri_parse(from, NULL, &nlri, true) == BGP_NLRI_PARSE_OK);
+	settled();
+}
+
+/* ------------------------------------------------------------------ */
+/* what there is to see                                               */
+/* ------------------------------------------------------------------ */
+
+static struct json_object *member_of(struct json_object *json, const char *key)
+{
+	struct json_object *there;
+
+	return json && json_object_object_get_ex(json, key, &there) ? there : NULL;
+}
+
+/* The show of the segment, of the VNI on it, or without either of all segments. */
+static struct json_object *shown_of(bool of_segment, vni_t vni)
+{
+	struct vty *vty = vty_new();
+	struct json_object *json;
+	char *text;
+
+	vty->type = VTY_TERM;
+	if (vni)
+		bgp_evpn_es_evi_show_vni(vty, vni, true, true);
+	else if (of_segment)
+		bgp_evpn_es_show_esi(vty, &segment, true);
+	else
+		bgp_evpn_es_show(vty, true, false);
+	text = buffer_getstr(vty->obuf);
+	json = json_tokener_parse(text);
+	given("the show is JSON", json != NULL);
+	XFREE(MTYPE_TMP, text);
+	vty_close(vty);
+	return json;
+}
+
+/* Every text of texts is in what key of the segment's show has, "": no such key. */
+static bool shown(const char *key, const char *const *texts)
+{
+	struct json_object *json = shown_of(true, 0);
+	struct json_object *there = member_of(json, key);
+	const char *text = there ? json_object_to_json_string_ext(there, JSON_C_TO_STRING_PLAIN)
+				 : "";
+	bool all = true;
+
+	for (; *texts; texts++)
+		all = all && (**texts ? strstr(text, *texts) != NULL : !there);
+	if (!all)
+		printf("%s: %s\n", key, there ? text : "is not there");
+	json_object_free(json);
+	return all;
+}
+
+#define SHOWN(key, ...) shown(key, (const char *const[]){ __VA_ARGS__, NULL })
+
+/* The election of an EVI names these two. */
+static bool elected(int i, const char *primary, const char *backup)
+{
+	struct json_object *json, *there = NULL;
+	char want[2][64];
+	const char *text;
+	bool right;
+
+	json = shown_of(true, vnis[i]);
+	if (json_object_array_length(json) == 1)
+		there = member_of(json_object_array_get_idx(json, 0), "election");
+	text = there ? json_object_to_json_string_ext(there, JSON_C_TO_STRING_PLAIN) : "";
+	snprintfrr(want[0], sizeof(want[0]), "\"primary\":\"%s\"", primary);
+	snprintfrr(want[1], sizeof(want[1]), "\"backup\":\"%s\"", backup ? backup : "");
+	right = strstr(text, want[0]) &&
+		(backup ? !!strstr(text, want[1]) : !strstr(text, "\"backup\""));
+	if (!right)
+		printf("VNI %u: election %s\n", vnis[i], there ? text : "is not there");
+	json_object_free(json);
+	return right;
+}
+
+/* This node's ES route of the segment as the neighbors get it. */
+static bool segment_says(const esi_t *esi, const struct says *says)
+{
+	const uint8_t want[ECOMMUNITY_SIZE] = {
+		ECOMMUNITY_ENCODE_EVPN,	      ECOMMUNITY_EVPN_SUBTYPE_DF_ELECTION,
+		says ? says->alg : 0,	      says ? says->caps >> 8 : 0,
+		says ? says->caps & 0xff : 0, 0,
+		says ? says->pref >> 8 : 0,   says ? says->pref & 0xff : 0
+	};
+	const struct ecommunity *ecom = NULL;
+	const struct bgp_path_info *pi;
+	const struct prefix_evpn *p;
+	struct bgp_rib_iter it;
+	struct bgp_dest *dest;
+	unsigned int routes = 0, right = 0;
+
+	for (dest = bgp_rib_first(&it, base->rib[AFI_L2VPN][SAFI_EVPN]); dest;
+	     dest = bgp_rib_next(&it)) {
+		p = (const struct prefix_evpn *)bgp_dest_get_prefix(dest);
+		if (p->prefix.route_type != BGP_EVPN_ES_ROUTE ||
+		    memcmp(&p->prefix.es_addr.esi, esi, sizeof(*esi)))
+			continue;
+		for (pi = bgp_dest_get_bgp_path_info(dest); pi; pi = pi->next) {
+			if (pi->peer != base->peer_self || CHECK_FLAG(pi->flags, BGP_PATH_REMOVED))
+				continue;
+			routes++;
+			ecom = bgp_attr_get_ecommunity(pi->attr);
+			for (uint32_t i = 0; ecom && i < ecom->size; i++)
+				right += !memcmp(ecom->val + i * ecom->unit_size, want,
+						 sizeof(want));
+		}
+	}
+	bgp_rib_iter_done(&it);
+	if (routes == !!says && right == !!says)
+		return true;
+	printf("%u ES routes, %u with the community%s%s\n", routes, right, ecom ? ": " : "",
+	       ecom ? ecommunity_str((struct ecommunity *)ecom) : "");
+	return false;
+}
+
+static bool own_says(const struct says *says)
+{
+	return segment_says(&segment, says);
+}
+
+/* ------------------------------------------------------------------ */
+/* the cases                                                          */
+/* ------------------------------------------------------------------ */
+
+static void check(const char *name, bool ok)
+{
+	printf("%s: %s\n", name, ok ? "OK" : "failed");
+	failed += !ok;
+}
+
+/* The state each case starts from: the port is up, nobody else, all by default. */
+static void start_over(void)
+{
+	evi[0] = evi[1] = 0;
+	one_domain = false;
+	node_goes(ABOVE);
+	node_goes(OTHER);
+	given("the entry with the defaults", configured(""));
+	port(true);
+	/* zebra says it again, a segment that ended has lost them */
+	for (int i = 0; i < EVIS; i++)
+		bgp_evpn_local_es_evi_add(base, &segment, vnis[i],
+					  &(struct zapi_evpn_es_evi){ .number = 1 });
+	settled();
+	mismatch_lines = other_lines = 0;
+	last_line[0] = '\0';
+	told_zebra[0] = '\0';
+}
+
+/* the settings in the ES route */
+
+static bool route_by_default(void)
+{
+	return own_says(&(struct says){ .alg = 2, .pref = 32767 });
+}
+
+static bool route_by_the_entry(void)
+{
+	return configured("\"preference\":300") &&
+	       own_says(&(struct says){ .alg = 2, .pref = 300 }) &&
+	       configured("\"preference\":301") &&
+	       own_says(&(struct says){ .alg = 2, .pref = 301 });
+}
+
+static bool route_by_the_algorithm(void)
+{
+	return configured("\"algorithm\":\"lowest-preference\",\"preference\":300") &&
+	       own_says(&(struct says){ .alg = 3, .pref = 300 }) &&
+	       configured("\"algorithm\":\"modulo\",\"preference\":300") &&
+	       own_says(&(struct says){ .alg = 0 }) &&
+	       configured("\"algorithm\":\"hrw\",\"preference\":300") &&
+	       own_says(&(struct says){ .alg = 1 }) &&
+	       configured("\"algorithm\":\"preference\",\"preference\":300") &&
+	       own_says(&(struct says){ .alg = 2, .pref = 300 });
+}
+
+static bool route_without_an_entry(void)
+{
+	return configured(NULL) && own_says(NULL) && configured("\"preference\":300") &&
+	       own_says(&(struct says){ .alg = 2, .pref = 300 });
+}
+
+static bool entry_after_the_segment(void)
+{
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	if (!configured(NULL))
+		return false;
+	port(true);
+	return own_says(NULL) && configured("\"preference\":300") &&
+	       own_says(&(struct says){ .alg = 2, .pref = 300 });
+}
+
+static bool ranges_taken(void)
+{
+	return configured(
+		       "\"evi-range\":[{\"start\":100,\"end\":100},{\"start\":101,\"end\":16777215}]") &&
+	       own_says(&(struct says){ .alg = 2, .pref = 32767 });
+}
+
+static bool ranges_refused(void)
+{
+	static const char *const none[] = {
+		"\"algorithm\":\"modulo\",\"evi-range\":[{\"start\":1,\"end\":2}]",
+		"\"algorithm\":\"hrw\",\"evi-range\":[{\"start\":1,\"end\":2}]",
+		"\"algorithm\":\"lowest-preference\",\"evi-range\":[{\"start\":1,\"end\":2}]",
+		"\"evi-range\":[{\"start\":3,\"end\":2}]",
+		"\"evi-range\":[{\"start\":1,\"end\":5},{\"start\":5,\"end\":9}]",
+		"\"evi-range\":[{\"start\":1,\"end\":9},{\"start\":4,\"end\":5}]",
+		"\"evi-range\":[{\"start\":1}]",
+		"\"evi-range\":[{\"start\":0,\"end\":2}]",
+	};
+
+	for (size_t i = 0; i < array_size(none); i++)
+		if (configured(none[i])) {
+			printf("taken: %s\n", none[i]);
+			return false;
+		}
+	return true;
+}
+
+/*
+ * Three segments: every set of entries behind every other one, and every entry
+ * with the preference of before or another one.
+ */
+#define SEGMENTS 3
+
+static bool entries_of(const unsigned int prefs[SEGMENTS])
+{
+	size_t len = 0;
+
+	beside[0] = '\0';
+	/* by their names they are in the opposite order of their ESIs */
+	for (int i = SEGMENTS - 1; i >= 0; i--)
+		if (prefs[i])
+			len += snprintfrr(beside + len, sizeof(beside) - len,
+					  ",{\"name\":\"s%d\",\"esi\":\"03:00:00:5e:00:53:00:00:00:1%d\",\"df-election\":{\"preference\":%u}}",
+					  SEGMENTS - i, i, prefs[i]);
+	return configured("");
+}
+
+static bool entries_of_several(void)
+{
+	unsigned int prefs[SEGMENTS];
+	esi_t esis[SEGMENTS];
+	struct ipaddr itself;
+	bool right = true;
+	char text[64];
+
+	str2ipaddr(US, &itself);
+	for (int i = 0; i < SEGMENTS; i++) {
+		snprintfrr(text, sizeof(text), "03:00:00:5e:00:53:00:00:00:1%d", i);
+		str_to_esi(text, &esis[i]);
+		bgp_evpn_local_es_add(base, &esis[i], itself, true, 1, false);
+	}
+	/* two digits to the base of 3: no entry, preference 1, preference 2 */
+	for (unsigned int step = 0; right && step < 27 * 27; step++) {
+		for (int half = 0; right && half < 2; half++) {
+			unsigned int set = half ? step % 27 : step / 27;
+
+			for (int i = 0; i < SEGMENTS; i++, set /= 3)
+				prefs[i] = set % 3;
+			right = entries_of(prefs);
+			for (int i = 0; right && i < SEGMENTS; i++)
+				right = segment_says(&esis[i],
+						     prefs[i] ? &(struct says){ .alg = 2,
+										.pref = prefs[i] }
+							      : NULL);
+		}
+	}
+	for (int i = 0; i < SEGMENTS; i++)
+		bgp_evpn_local_es_del(base, &esis[i]);
+	beside[0] = '\0';
+	return right;
+}
+
+/* what the others say */
+
+static bool say_after_a_policy(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 100 }, 1, true);
+	return SHOWN("vteps", "\"dfPreference\":0", "\"dfAlgorithm\":\"modulo\"");
+}
+
+static bool say_of_two(void)
+{
+	static const struct says two[] = { { .alg = 2, .pref = 100 }, { .alg = 2, .pref = 100 } };
+
+	node_says(ABOVE, two, 2, false);
+	return SHOWN("vteps", "\"dfPreference\":0", "\"dfAlgorithm\":\"modulo\"") &&
+	       SHOWN("mismatch", ABOVE, "modulo");
+}
+
+static bool members_shown(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = DP, .pref = 7 }, 1, false);
+	return SHOWN("election", "\"algorithm\":\"preference\"", "\"inUse\":\"preference\"", ABOVE,
+		     US, "\"preference\":7", "\"capabilities\":[\"DP\"]", "\"thisNode\":true");
+}
+
+static bool own_route_missing(void)
+{
+	port(false);
+	if (!SHOWN("election", "\"ownRoute\":\"down\""))
+		return false;
+	port(true);
+	if (!SHOWN("election", "\"ownRoute\":\"out\"") || !configured(NULL))
+		return false;
+	return SHOWN("election", "\"ownRoute\":\"no entry\"");
+}
+
+/* a difference: in the show while it lasts, in the log once */
+
+static bool told(unsigned int lines, const char *one, const char *two)
+{
+	if (mismatch_lines == lines && (!one || strstr(last_line, one)) &&
+	    (!two || strstr(last_line, two)))
+		return true;
+	printf("%u lines and not %u, the last one: %s\n", mismatch_lines, lines, last_line);
+	return false;
+}
+
+static bool nothing_differs(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
+	node_says(OTHER, &(struct says){ .alg = 2, .pref = 9 }, 1, false);
+	return SHOWN("mismatch", "") && SHOWN("originator_ip", US) && told(0, NULL, NULL);
+}
+
+static bool a_bit_differs(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF, .pref = 7 }, 1, false);
+	return SHOWN("mismatch", ABOVE, "AC-DF") && told(1, ABOVE, "AC-DF");
+}
+
+static bool an_unknown_bit_differs(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = 0x0101, .pref = 7 }, 1, false);
+	return SHOWN("mismatch", "bit 7", "bit 15") && told(1, "bit 7", "bit 15");
+}
+
+static bool the_algorithm_differs(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 0 }, 1, false);
+	node_says(OTHER, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
+	return SHOWN("mismatch", ABOVE, "modulo", US, "preference") && told(1, ABOVE, "modulo");
+}
+
+static bool an_unknown_algorithm(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 31 }, 1, false);
+	return SHOWN("mismatch", ABOVE, "algorithm 31", "\"inUse\":\"modulo\"") &&
+	       told(1, ABOVE, "algorithm 31");
+}
+
+static bool said_once(void)
+{
+	const struct says bit = { .alg = 2, .caps = AC_DF, .pref = 7 };
+
+	node_says(ABOVE, &bit, 1, false);
+	node_says(ABOVE, &bit, 1, false);
+	/* another node that says nothing new, and it goes */
+	node_says(OTHER, &(struct says){ .alg = 2, .pref = 9 }, 1, false);
+	node_goes(OTHER);
+	/* while our port is down we are no member and judge nobody */
+	port(false);
+	port(true);
+	return told(1, ABOVE, "AC-DF") && SHOWN("mismatch", ABOVE);
+}
+
+static bool changes_and_ends(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF, .pref = 7 }, 1, false);
+	if (!told(1, ABOVE, "AC-DF"))
+		return false;
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF | DP, .pref = 7 }, 1, false);
+	if (!told(2, "AC-DF", "DP"))
+		return false;
+	node_says(ABOVE, &(struct says){ .alg = 0 }, 1, false);
+	if (!told(3, ABOVE, "modulo"))
+		return false;
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
+	return told(4, NULL, NULL) && SHOWN("mismatch", "");
+}
+
+static bool ends_with_the_node(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 0 }, 1, false);
+	node_goes(ABOVE);
+	return told(2, NULL, NULL) && SHOWN("mismatch", "");
+}
+
+static bool ends_by_our_commit(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 0 }, 1, false);
+	return told(1, ABOVE, "modulo") && configured("\"algorithm\":\"modulo\"") &&
+	       told(2, NULL, NULL) && SHOWN("mismatch", "");
+}
+
+static bool in_the_list(void)
+{
+	struct json_object *json, *es;
+	bool marked;
+
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = AC_DF, .pref = 7 }, 1, false);
+	json = shown_of(false, 0);
+	es = json_object_array_get_idx(json, 0);
+	marked = member_of(es, "mismatch") != NULL;
+	json_object_free(json);
+	return marked;
+}
+
+/* the election of the EVIs */
+
+static bool evis_by_preference(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
+	if (!elected(0, US, ABOVE) || !elected(1, US, ABOVE))
+		return false;
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 40000 }, 1, false);
+	return elected(0, ABOVE, US) && elected(1, ABOVE, US);
+}
+
+static bool evis_alone(void)
+{
+	return elected(0, US, NULL) && elected(1, US, NULL);
+}
+
+/* The show of the EVI i, as text or as JSON, has text or not. */
+static bool evi_shows(int i, bool json, bool has, const char *text)
+{
+	struct vty *vty = vty_new();
+	char *all;
+	bool right;
+
+	vty->type = VTY_TERM;
+	bgp_evpn_es_evi_show_vni(vty, vnis[i], json, true);
+	all = buffer_getstr(vty->obuf);
+	right = !!strstr(all, text) == has;
+	if (!right)
+		printf("%s is %s: %s\n", text, has ? "missing" : "there", all);
+	XFREE(MTYPE_TMP, all);
+	vty_close(vty);
+	return right;
+}
+
+/* Nothing is said of the number, but that there is none. */
+static bool has_no_number(int i)
+{
+	return evi_shows(i, true, false, "\"number\"") &&
+	       evi_shows(i, true, false, "lowestPreferenceRange") &&
+	       evi_shows(i, false, true, "without a number of its own");
+}
+
+static bool evis_without_a_number(void)
+{
+	static const char *const algorithms[] = { "preference", "modulo", "hrw" };
+	char setting[64];
+
+	/* one member forwards for all */
+	for (size_t a = 0; a < array_size(algorithms); a++) {
+		snprintfrr(setting, sizeof(setting), "\"algorithm\":\"%s\"", algorithms[a]);
+		if (!configured(setting) || !elected(0, US, NULL) || !has_no_number(0) ||
+		    !evi_shows(0, false, true, "primary " US))
+			return false;
+	}
+	/* by 0 the first one, and 0 is in no range */
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
+	if (!configured("\"evi-range\":[{\"start\":11,\"end\":11}]") || !elected(0, US, ABOVE) ||
+	    !has_no_number(0))
+		return false;
+	node_says(ABOVE, &(struct says){ .alg = 0 }, 1, false);
+	return configured("\"algorithm\":\"modulo\"") && elected(0, US, ABOVE) && has_no_number(0);
+}
+
+/* zebra tells the EVI i again, in the VLAN vid. */
+static void in_vlan(int i, vlanid_t vid)
+{
+	const struct zapi_evpn_es_evi told = { .number = 1, .vid = vid };
+
+	bgp_evpn_local_es_evi_add(base, &segment, vnis[i], &told);
+}
+
+static bool evis_by_vlan(void)
+{
+	bool right;
+
+	node_says(ABOVE, &(struct says){ .alg = 0 }, 1, false);
+	given("modulo", configured("\"algorithm\":\"modulo\""));
+	in_vlan(0, 20);
+	in_vlan(1, 21);
+	right = elected(0, US, ABOVE) && elected(1, ABOVE, US) &&
+		evi_shows(1, true, true, "\"number\":21");
+	/* the EVI moves to another VLAN */
+	in_vlan(0, 23);
+	right = right && elected(0, ABOVE, US);
+	/* a number of its own goes before the VLAN */
+	evi[0] = 10;
+	right = right && configured("\"algorithm\":\"modulo\"") && elected(0, US, ABOVE);
+	in_vlan(0, 0);
+	in_vlan(1, 0);
+	return right;
+}
+
+static bool evis_do_not_preempt(void)
+{
+	node_says(ABOVE, &(struct says){ .alg = 2, .caps = DP, .pref = 32767 }, 1, false);
+	return elected(0, ABOVE, US);
+}
+
+static bool evis_by_modulo(void)
+{
+	evi[0] = 10;
+	evi[1] = 11;
+	node_says(ABOVE, &(struct says){ .alg = 0 }, 1, false);
+	return configured("\"algorithm\":\"modulo\"") && elected(0, US, ABOVE) &&
+	       elected(1, ABOVE, US);
+}
+
+static bool evis_in_a_range(void)
+{
+	evi[0] = 10;
+	evi[1] = 11;
+	node_says(ABOVE, &(struct says){ .alg = 2, .pref = 7 }, 1, false);
+	if (!configured("\"evi-range\":[{\"start\":11,\"end\":11}]") || !elected(0, US, ABOVE) ||
+	    !elected(1, ABOVE, US))
+		return false;
+	/* the numbers change places */
+	evi[0] = 11;
+	evi[1] = 10;
+	return configured(df) && elected(0, ABOVE, US) && elected(1, US, ABOVE);
+}
+
+/* a preference that no other node reads is configured all the same */
+static bool preference_without_effect(void)
+{
+	static const struct {
+		const char *setting;
+		bool without;
+	} of[] = {
+		{ "\"algorithm\":\"modulo\",\"preference\":300", true },
+		{ "\"algorithm\":\"hrw\",\"preference\":300", true },
+		{ "\"algorithm\":\"preference\",\"preference\":300", false },
+		{ "\"algorithm\":\"lowest-preference\",\"preference\":300", false },
+	};
+	bool right = true;
+	struct vty *vty;
+	char *all;
+
+	for (size_t i = 0; i < array_size(of); i++) {
+		given("the preference 300", configured(of[i].setting));
+		vty = vty_new();
+		vty->type = VTY_TERM;
+		bgp_evpn_df_es_show(vty, bgp_evpn_es_find(&segment));
+		all = buffer_getstr(vty->obuf);
+		right &= strstr(all, "preference 300") &&
+			 !!strstr(all, "(without effect)") == of[i].without;
+		XFREE(MTYPE_TMP, all);
+		vty_close(vty);
+	}
+	return right;
+}
+
+/* what zebra is told of the EVIs */
+
+/* zebra was told this since the last call */
+static bool zebra_heard(const char *want)
+{
+	const bool right = strmatch(told_zebra, want);
+
+	if (!right)
+		printf("zebra heard \"%s\", not \"%s\"\n", told_zebra, want);
+	told_zebra[0] = '\0';
+	return right;
+}
+
+/* zebra has the segment, with the number of its life. It says so again when its port moves. */
+static void zebra_names_segment(uint64_t number, bool up)
+{
+	struct ipaddr itself;
+
+	str2ipaddr(US, &itself);
+	bgp_evpn_local_es_add(base, &segment, itself, up, number, false);
+}
+
+static void zebra_names_evi(int i, uint64_t number, bool held)
+{
+	const struct zapi_evpn_es_evi told = { .number = number, .held = held };
+
+	bgp_evpn_local_es_evi_add(base, &segment, vnis[i], &told);
+}
+
+/* The segment comes with both EVIs, as on a port that was given one. */
+static void segment_comes(bool held)
+{
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(5, true);
+	zebra_names_evi(0, 6, held);
+	zebra_names_evi(1, 7, held);
+	settled();
+}
+
+/* The segment waits for the routes of the others: they had their time. */
+static bool wait_ends(void)
+{
+	struct bgp_evpn_es *es = bgp_evpn_es_find(&segment);
+	struct event over = { .arg = es };
+	void (*func)(struct event *event);
+
+	if (!es->t_df_wait) {
+		printf("the segment does not wait\n");
+		return false;
+	}
+	func = es->t_df_wait->func;
+	event_cancel(&es->t_df_wait);
+	func(&over);
+	settled();
+	return true;
+}
+
+static bool waits(void)
+{
+	return bgp_evpn_es_find(&segment)->t_df_wait;
+}
+
+/* bgpd's connection to zebra ends, and one to a zebra that has just started comes */
+static void zebra_restarts(void)
+{
+	zebra_there = false;
+	bgp_evpn_df_mark_all();
+	settled();
+	given("nothing is said without a zebra", !told_zebra[0]);
+	messages_left = -1;
+	zebra_there = true;
+	bgp_evpn_mh_zebra_mark_stale();
+	bgp_evpn_df_mark_all();
+	settled();
+}
+
+/* Room for one word in a message, NULL: as much as there was */
+static struct stream *narrow_buffer(struct stream *was)
+{
+	struct stream *s = bgp_zclient->obuf;
+
+	if (was)
+		stream_free(s);
+	bgp_zclient->obuf =
+		was ? was
+		    : stream_new(ZEBRA_HEADER_SIZE + sizeof(esi_t) + 2 + ZAPI_EVPN_ES_ROLE_MAX);
+	return s;
+}
+
+static const struct says above_us = { .alg = 2, .pref = 40000 };
+static const struct says below_us = { .alg = 2, .pref = 7 };
+
+static bool said_behind_the_wait(void)
+{
+	struct bgp_path_info *mac;
+	struct attr attr = {};
+	bool right;
+
+	segment_comes(false);
+	if (!zebra_heard("") || !wait_ends() || !zebra_heard("100 forwarder 6, 200 forwarder 7"))
+		return false;
+	/* a node that comes takes over, one that goes gives back, without another wait */
+	node_says(ABOVE, &above_us, 1, false);
+	if (!zebra_heard("peer | 100 not 6, 200 not 7"))
+		return false;
+	node_goes(ABOVE);
+	if (!zebra_heard("100 forwarder 6, 200 forwarder 7") || waits())
+		return false;
+	/* a segment that goes and comes waits anew, also if another node has it meanwhile */
+	node_says(ABOVE, &below_us, 1, false);
+	segment_comes(false);
+	if (!waits() || !zebra_heard("peer") || !wait_ends())
+		return false;
+	/* the same, and a MAC route behind it keeps the segment in bgpd */
+	bgp_attr_default_set(&attr, base, BGP_ORIGIN_IGP);
+	mac = info_make(ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL, 0, peer_lock(from),
+			bgp_attr_intern(&attr), NULL);
+	aspath_unintern(&attr.aspath);
+	bgp_path_info_lock(mac);
+	bgp_evpn_path_info_extra_get(mac);
+	given("the MAC is behind the segment", bgp_evpn_path_es_link(mac, vnis[0], &segment));
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	given("the segment stays", !!bgp_evpn_es_find(&segment));
+	segment_comes(false);
+	right = waits();
+	bgp_path_info_unlock(mac);
+	return right;
+}
+
+static bool said_not_at_once(void)
+{
+	node_says(ABOVE, &above_us, 1, false);
+	segment_comes(false);
+	/* the peer with the segment, and again in front of the first word */
+	return zebra_heard("peer | peer | 100 not 6, 200 not 7") && wait_ends() && zebra_heard("");
+}
+
+static bool said_when_it_changes(void)
+{
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	bgp_evpn_df_mark_all();
+	settled();
+	if (!zebra_heard("") || !configured("\"preference\":300") || !zebra_heard(""))
+		return false;
+	/* one of two */
+	evi[0] = 10;
+	evi[1] = 11;
+	node_says(ABOVE, &below_us, 1, false);
+	told_zebra[0] = '\0';
+	return configured("\"evi-range\":[{\"start\":11,\"end\":11}]") && zebra_heard("200 not 7");
+}
+
+static bool said_for_the_life(void)
+{
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	/* the port goes down: another life of all, and this node's route goes */
+	zebra_names_segment(8, false);
+	settled();
+	if (!zebra_heard("100 not 8, 200 not 8"))
+		return false;
+	zebra_names_segment(8, true);
+	settled();
+	if (!zebra_heard("100 forwarder 8, 200 forwarder 8"))
+		return false;
+	/* one EVI goes and comes, the other one is named again as it is and gets its word again */
+	bgp_evpn_local_es_evi_del(base, &segment, vnis[0]);
+	zebra_names_evi(0, 9, false);
+	zebra_names_evi(1, 7, false);
+	settled();
+	return zebra_heard("100 none 8 | 200 forwarder 8, 100 forwarder 9") && !waits();
+}
+
+static bool said_in_two_messages(void)
+{
+	struct stream *wide = narrow_buffer(NULL);
+	bool right;
+
+	segment_comes(false);
+	right = wait_ends() && zebra_heard("100 forwarder 6 | 200 forwarder 7");
+	bgp_evpn_df_mark_all();
+	settled();
+	right = right && zebra_heard("");
+	narrow_buffer(wide);
+	return right;
+}
+
+/* A word that waits in the buffer of the socket is said. */
+static bool said_into_the_buffer(void)
+{
+	bool right;
+
+	segment_comes(false);
+	sent_as = ZCLIENT_SEND_BUFFERED;
+	right = wait_ends() && zebra_heard("100 forwarder 6, 200 forwarder 7");
+	sent_as = ZCLIENT_SEND_SUCCESS;
+	bgp_evpn_df_mark_all();
+	settled();
+	return right && zebra_heard("");
+}
+
+static bool said_until_the_connection_breaks(void)
+{
+	struct stream *wide = narrow_buffer(NULL);
+	bool right;
+
+	segment_comes(false);
+	messages_left = 1;
+	right = wait_ends() && zebra_heard("100 forwarder 6");
+	/* what did not go out is not said */
+	messages_left = -1;
+	bgp_evpn_df_mark_all();
+	settled();
+	right = right && zebra_heard("200 forwarder 7");
+	zebra_restarts();
+	/* it has not named the segment, and then one EVI of it */
+	right = right && zebra_heard("");
+	zebra_names_segment(1, true);
+	zebra_names_evi(1, 2, false);
+	settled();
+	right = right && zebra_heard("200 forwarder 2");
+	zebra_names_evi(0, 3, false);
+	settled();
+	right = right && zebra_heard("100 forwarder 3") && !waits();
+	narrow_buffer(wide);
+	return right;
+}
+
+static bool said_to_a_new_zebra(void)
+{
+	node_says(ABOVE, &below_us, 1, false);
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	zebra_restarts();
+	if (!zebra_heard(""))
+		return false;
+	/* the same numbers as before: the count began anew */
+	zebra_names_segment(5, true);
+	zebra_names_evi(0, 6, false);
+	settled();
+	if (!zebra_heard("peer | 100 forwarder 6"))
+		return false;
+	/* what it does not name went with the one before */
+	bgp_evpn_mh_zebra_sweep_stale(base);
+	settled();
+	return zebra_heard("200 none 7") && !waits();
+}
+
+static bool said_no_more(void)
+{
+	segment_comes(false);
+	/* one EVI goes before a word for it went out */
+	bgp_evpn_local_es_evi_del(base, &segment, vnis[0]);
+	settled();
+	return zebra_heard("100 none 6") && wait_ends() && zebra_heard("200 forwarder 7");
+}
+
+static bool said_nothing_at_the_end(void)
+{
+	bool right;
+
+	segment_comes(false);
+	given("the wait", wait_ends());
+	told_zebra[0] = '\0';
+	bm->terminating = true;
+	bgp_evpn_local_es_evi_del(base, &segment, vnis[0]);
+	settled();
+	right = zebra_heard("");
+	bm->terminating = false;
+	return right;
+}
+
+/* zebra has the words of the bgpd before: nothing is waited for with them, and all are said. */
+static bool said_behind_a_restart(void)
+{
+	bgp_evpn_local_es_del(base, &segment);
+	settled();
+	told_zebra[0] = '\0';
+	zebra_names_segment(5, true);
+	zebra_names_evi(0, 6, true);
+	zebra_names_evi(1, 7, false);
+	if (!bgp_evpn_df_words_unsaid())
+		return false;
+	settled();
+	return zebra_heard("100 forwarder 6") && !bgp_evpn_df_words_unsaid() && wait_ends() &&
+	       zebra_heard("200 forwarder 7");
+}
+
+static bool said_when_updates_leave(void)
+{
+	bool right;
+
+	base->main_peers_update_hold = true;
+	segment_comes(false);
+	right = !waits() && zebra_heard("");
+	base->main_peers_update_hold = false;
+	bgp_evpn_df_ask();
+	settled();
+	return right && wait_ends() && zebra_heard("100 forwarder 6, 200 forwarder 7");
+}
+
+/*
+ * The bridge domain of an EVI is not in the configuration that bgpd has, and zebra
+ * names the EVI. A word needs the domain's name: none is said, and none counts as
+ * said. The next commit brings the domain, and the word goes out.
+ */
+static bool said_when_the_domain_is_there(void)
+{
+	bool right;
+
+	segment_comes(false);
+	one_domain = true;
+	given("one bridge domain", configured(""));
+	zebra_names_evi(1, 8, false);
+	told_zebra[0] = '\0';
+	right = wait_ends() && zebra_heard("100 forwarder 6") &&
+		evi_shows(1, true, true, "\"told\":\"nothing yet\"") &&
+		evi_shows(1, true, true, "\"waitsFor\":\"its bridge domain in the configuration\"");
+	one_domain = false;
+	given("both bridge domains", configured(""));
+	return right && zebra_heard("200 forwarder 8") && !waits();
+}
+
+static void no_time_is_up(struct event *event)
+{
+}
+
+/* The show says what zebra was told, and what is waited for */
+static bool said_is_shown(void)
+{
+	struct event **table = &base->gr_info[AFI_L2VPN][SAFI_EVPN].t_select_deferral;
+	bool right;
+
+	segment_comes(false);
+	if (!SHOWN("election", "\"wait\":\"runs\"",
+		   "\"waitRemainingSec\":", "\"tableWaits\":false") ||
+	    !evi_shows(0, true, true, "\"told\":\"nothing yet\"") ||
+	    !evi_shows(0, true, true,
+		       "\"waitsFor\":\"the routes of the other nodes of the segment\"") ||
+	    !evi_shows(0, false, true, " Told zebra: nothing yet, number 6, waits for the routes") ||
+	    !wait_ends())
+		return false;
+	if (!SHOWN("election", "\"wait\":\"over\"") ||
+	    !evi_shows(1, true, true, "\"told\":\"forwarder\"") ||
+	    !evi_shows(1, true, true, "\"toldNumber\":7") ||
+	    !evi_shows(1, true, false, "waitsFor") ||
+	    !evi_shows(1, false, true, " Told zebra: forwarder, number 7\r\n"))
+		return false;
+	/* zebra is away, and another word is due */
+	zebra_there = false;
+	node_says(ABOVE, &above_us, 1, false);
+	right = evi_shows(1, true, true, "\"told\":\"forwarder\"") &&
+		evi_shows(1, true, true, "\"waitsFor\":\"the connection to zebra\"");
+	zebra_there = true;
+	bgp_evpn_df_ask();
+	settled();
+	if (!right || !evi_shows(1, true, true, "\"told\":\"not forwarder\""))
+		return false;
+
+	/* behind a restart, while the routes of the neighbors are not all here */
+	event_add_timer(bm->master, no_time_is_up, NULL, 100, table);
+	segment_comes(true);
+	right = SHOWN("election", "\"tableWaits\":true", "\"tableRemainingSec\":") &&
+		evi_shows(0, true, true, "it keeps what it was told before the restart") &&
+		evi_shows(0, true, true,
+			  "\"waitsFor\":\"the routes of the neighbors after a restart\"");
+	event_cancel(table);
+	bgp_evpn_df_mark_all();
+	settled();
+	return right && evi_shows(0, true, true, "\"told\":\"not forwarder\"");
+}
+
+static void process_start(void)
+{
+	struct in_addr no_group = {};
+	struct ipaddr itself;
+	union sockunion su;
+
+	str_to_esi(ESI, &segment);
+	given("the first commit", configured(""));
+	base = bgp_get_default();
+	given("the instance has the EVPN role", base && base == bgp_get_evpn());
+	bgp_zclient->sock = open("/dev/null", O_WRONLY | O_CLOEXEC);
+	given("a zebra", bgp_zclient->sock >= 0);
+
+	str2sockunion(NEIGHBOR, &su);
+	from = peer_lookup(base, &su);
+	given("the neighbor", !!from);
+	/* the shutdown of the first commit runs, then what a session would have brought */
+	settled();
+	from->connection->status = Established;
+	from->connection->curr = stream_new(BGP_MAX_PACKET_SIZE);
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 1;
+	SET_FLAG(from->cap, PEER_CAP_AS4_RCV);
+	SET_FLAG(from->cap, PEER_CAP_AS4_ADV);
+
+	str2ipaddr(US, &itself);
+	for (int i = 0; i < EVIS; i++)
+		given("the VNI", bgp_evpn_local_vni_add(base, vnis[i], &itself, VRF_DEFAULT,
+							no_group, 0) == 0);
+}
+
+static void process_stop(void)
+{
+	start_over();
+	bgp_evpn_local_es_del(base, &segment);
+	from->connection->status = Idle;
+	from->afc_nego[AFI_L2VPN][SAFI_EVPN] = 0;
+	given("the empty configuration", model_committed(NULL));
+	close(bgp_zclient->sock);
+	bgp_zclient->sock = -1;
+}
+
+int main(int argc, char **argv)
+{
+	static const struct {
+		const char *name;
+		bool (*holds)(void);
+	} cases[] = {
+		{ "the route by default", route_by_default },
+		{ "the route by the entry and not by zebra", route_by_the_entry },
+		{ "the route by the algorithm", route_by_the_algorithm },
+		{ "no route without an entry", route_without_an_entry },
+		{ "the entry comes after the segment", entry_after_the_segment },
+		{ "the entries of several segments", entries_of_several },
+		{ "ranges are taken and not said", ranges_taken },
+		{ "ranges are refused", ranges_refused },
+		{ "a policy takes the community out", say_after_a_policy },
+		{ "two communities say what none does", say_of_two },
+		{ "the members are shown", members_shown },
+		{ "what keeps our route in", own_route_missing },
+		{ "nothing differs", nothing_differs },
+		{ "a bit differs", a_bit_differs },
+		{ "a bit without a name differs", an_unknown_bit_differs },
+		{ "the algorithm differs", the_algorithm_differs },
+		{ "an algorithm nobody knows", an_unknown_algorithm },
+		{ "a difference is told once", said_once },
+		{ "a difference changes and ends", changes_and_ends },
+		{ "a difference ends with the node", ends_with_the_node },
+		{ "a difference ends by our commit", ends_by_our_commit },
+		{ "a difference is in the list", in_the_list },
+		{ "the EVIs of a segment alone", evis_alone },
+		{ "the EVIs by preference", evis_by_preference },
+		{ "the EVIs by do not preempt", evis_do_not_preempt },
+		{ "the EVIs by modulo", evis_by_modulo },
+		{ "the EVIs in a range", evis_in_a_range },
+		{ "the EVIs without a number", evis_without_a_number },
+		{ "the EVIs by their VLAN", evis_by_vlan },
+		{ "a preference without effect is shown as one", preference_without_effect },
+		{ "zebra is told behind the wait", said_behind_the_wait },
+		{ "zebra is told at once that another node forwards", said_not_at_once },
+		{ "zebra is told when a word is another one", said_when_it_changes },
+		{ "zebra is told for the life it named", said_for_the_life },
+		{ "zebra is told in two messages", said_in_two_messages },
+		{ "zebra is told into the socket's buffer", said_into_the_buffer },
+		{ "the connection breaks between two EVIs", said_until_the_connection_breaks },
+		{ "a new zebra is told what it names", said_to_a_new_zebra },
+		{ "an EVI goes before its word", said_no_more },
+		{ "the end of bgpd takes nothing back", said_nothing_at_the_end },
+		{ "a new bgpd says the words of the one before", said_behind_a_restart },
+		{ "the wait begins when updates may leave", said_when_updates_leave },
+		{ "an EVI without its bridge domain is not told", said_when_the_domain_is_there },
+		{ "what zebra was told and what is waited for are shown", said_is_shown },
+	};
+
+	model_process_startup();
+	capture.prio_min = LOG_DEBUG;
+	capture.logfn = capture_log;
+	zlog_target_replace(NULL, &capture);
+	process_start();
+	for (size_t i = 0; i < array_size(cases); i++) {
+		start_over();
+		check(cases[i].name, cases[i].holds());
+	}
+	process_stop();
+	zlog_target_replace(&capture, NULL);
+	printf("end.\n");
+	model_process_shutdown();
+	return failed;
+}

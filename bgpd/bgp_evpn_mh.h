@@ -9,9 +9,11 @@
 #ifndef _FRR_BGP_EVPN_MH_H
 #define _FRR_BGP_EVPN_MH_H
 
+#include "vlan.h"
 #include "vxlan.h"
 #include "lib/evpn_es_forward.h"
 #include "zapi_evpn.h"
+#include "bgpd/bgp_evpn_df.h"
 #include "bgpd/bgp_evpn_es_answer.h"
 #include "bgpd/bgp_evpn_es_told.h"
 #include "bgpd/bgp_evpn_es_word.h"
@@ -134,6 +136,8 @@ struct bgp_evpn_es {
 
 	/* [EVPNES_LOCAL] originator ip address  */
 	struct ipaddr originator_ip;
+	/* zebra said none: it is the router-id (bgp_model_evpn_endpoint()) */
+	bool endpoint_follows;
 
 	/* [EVPNES_LOCAL] Route table for EVPN routes for this ESI-
 	 * - Type-4 local and remote routes
@@ -189,8 +193,18 @@ struct bgp_evpn_es {
 	 */
 	uint32_t incons_evi_vtep_cnt;
 
-	/* preference config for BUM-DF election. advertised via the ESR. */
-	uint16_t df_pref;
+	/*
+	 * [EVPNES_LOCAL] The election of the forwarder (bgp_evpn_df.h): the pass
+	 * has to look at the ES, and what the log knows.
+	 */
+	bool df_marked;
+	struct bgp_evpn_df_told df_told;
+	/* of zebra's last add (evpn_df_life()) */
+	uint64_t df_number;
+	/* zebra gets the other nodes in front of its first word */
+	bool df_peers_due;
+	enum evpn_df_wait df_wait;
+	struct event *t_df_wait;
 
 	QOBJ_FIELDS;
 };
@@ -213,10 +227,6 @@ struct bgp_evpn_es_vtep {
 	const bool active;
 
 	uint32_t evi_cnt; /* es_evis referencing this vtep as an active path */
-
-	/* Algorithm and preference for DF election. Rxed via the ESR */
-	uint8_t df_alg;
-	uint16_t df_pref;
 
 	/* the last word to zebra, or what the replay to a new zebra brings */
 	struct evpn_es_vtep_told told;
@@ -328,6 +338,11 @@ struct bgp_evpn_es_evi {
 	struct list *es_evi_vtep_list;
 
 	struct bgp_evpn_es_vrf *es_vrf;
+
+	/* [EVI_LOCAL] what zebra said of the EVI, and was told of the election */
+	struct evpn_df_teller df;
+	/* and its VLAN ID, the number of the EVI unless one is set. 0: none */
+	vlanid_t df_vid;
 };
 
 /* PE attached to an ES for a VNI. This entry is created when an EAD-per-ES
@@ -492,6 +507,8 @@ static inline bool bgp_evpn_local_es_is_active(struct bgp_evpn_es *es)
 /****************************************************************************/
 /* The instance a local ES is in. */
 extern struct bgp *bgp_evpn_local_es_bgp(const struct bgp_evpn_es *es);
+/* Tell zebra all other nodes of es, whether it was told of them or not. */
+extern void bgp_evpn_es_peers_say(struct bgp_evpn_es *es);
 extern bool evpn_attr_has_route_target(const struct attr *attr);
 /* The copy of a received ES route in the table of the ES, for bgp_evpn_import_pass.c alone. */
 extern void bgp_evpn_es_copy_write(struct bgp_evpn_es *es, const struct prefix_evpn *p,
@@ -512,9 +529,10 @@ int bgp_evpn_type4_route_process(struct peer *peer, afi_t afi, safi_t safi, stru
 				 uint8_t *pfx, int psize, uint32_t addpath_id,
 				 enum evpn_nlri_pass pass, struct evpn_nlri_error *err);
 extern int bgp_evpn_local_es_add(struct bgp *bgp, esi_t *esi, struct ipaddr originator_ip,
-				 bool oper_up, uint16_t df_pref, bool bypass);
+				 bool oper_up, uint64_t number, bool bypass);
 extern int bgp_evpn_local_es_del(struct bgp *bgp, esi_t *esi);
-extern int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni);
+extern int bgp_evpn_local_es_evi_add(struct bgp *bgp, esi_t *esi, vni_t vni,
+				     const struct zapi_evpn_es_evi *told);
 extern int bgp_evpn_local_es_evi_del(struct bgp *bgp, esi_t *esi, vni_t vni);
 extern enum zclient_send_status bgp_evpn_remote_es_evi_add(struct bgp *bgp, struct evpn_bd *vpn,
 							   const struct prefix_evpn *p,
@@ -535,6 +553,12 @@ extern void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf);
  * the pass behind the change (bgp_model_evpn_router_id_changed()).
  */
 extern void bgp_evpn_es_router_id_withdraw(struct bgp *bgp);
+
+/*
+ * endpoint is the router ID now: the routes of the segments that follow it go
+ * under the one before and come under this one.
+ */
+extern void bgp_evpn_es_endpoint_follow(struct bgp *bgp, const struct ipaddr *endpoint);
 
 /*
  * The fragments' part in the pass of the RDs' numbers (bgp_rd_index.h). The
@@ -564,6 +588,8 @@ struct bgp_evpn_es *bgp_evpn_es_find(const esi_t *esi);
 extern struct bgp_evpn_es_evi *bgp_evpn_es_evi_find(struct bgp_evpn_es *es, struct evpn_bd *vpn);
 extern struct bgp_evpn_es_evi_vtep *bgp_evpn_es_evi_vtep_find(struct bgp_evpn_es_evi *es_evi,
 							      struct ipaddr vtep_ip);
+/* The routes of a local ES are made those that its state of now wants. */
+extern void bgp_evpn_es_settle(struct bgp_evpn_es *es);
 extern void bgp_evpn_vrf_es_init(struct bgp *bgp_vrf);
 /*
  * Whether esi is a segment that is local to this node and not in LACP bypass.

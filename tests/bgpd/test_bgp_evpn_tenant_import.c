@@ -1587,7 +1587,7 @@ static void own_site_cases(void)
 	check("the site of origin becomes the node's own",
 	      answer_is(&r, EVPN_VRF_IMPORT_OWN_SITE, false));
 	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, false);
-	bgp_evpn_local_es_evi_add(base, &esi, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &esi, L2VNI, &(struct zapi_evpn_es_evi){ .number = 1 });
 	red_asks_again();
 	check("its segment becomes local meanwhile",
 	      answer_is(&r, EVPN_VRF_IMPORT_OWN_SITE, false));
@@ -1738,7 +1738,7 @@ static void segment_group_cases(esi_t *esi, bool v6)
 	snprintfrr(name, sizeof(name), "a segment's group, %s: the segment leaves the tenant",
 		   family);
 	check(name, !copy_uses_group(&r));
-	bgp_evpn_local_es_evi_add(base, esi, L2VNI);
+	bgp_evpn_local_es_evi_add(base, esi, L2VNI, &(struct zapi_evpn_es_evi){ .number = 1 });
 	drain_all();
 	snprintfrr(name, sizeof(name), "a segment's group, %s: the segment joins the tenant",
 		   family);
@@ -2309,7 +2309,7 @@ static void segment_rmac_cases(void)
 	str2ipaddr("192.0.2.1", &vtep);
 	str_to_esi("03:00:00:5e:00:53:00:00:00:07", &esi);
 	bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
-	bgp_evpn_local_es_evi_add(base, &esi, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &esi, L2VNI, &(struct zapi_evpn_es_evi){ .number = 1 });
 
 	for (int v6 = 0; v6 < FAMILIES; v6++) {
 		const char *family = v6 ? "IPv6" : "IPv4";

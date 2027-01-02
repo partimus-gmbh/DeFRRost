@@ -1459,7 +1459,8 @@ static void local_segment_cases(void)
 	str2ipaddr("192.0.2.1", &vtep);
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &local_esi);
 	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
-	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
+				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	es = bgp_evpn_es_find(&local_esi);
 	given("a local segment linked to the tenant", es && listcount(es->es_vrf_list) == 1);
 
@@ -1515,7 +1516,8 @@ static void group_number_cases(void)
 	str2ipaddr("192.0.2.1", &vtep);
 	str_to_esi("03:00:00:5e:00:53:00:00:00:01", &local_esi);
 	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
-	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
+				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	es = bgp_evpn_es_find(&local_esi);
 	given("a segment in the tenant", es && listcount(es->es_vrf_list) == 1);
 	es_vrf = listgetdata(listhead(es->es_vrf_list));
@@ -1536,7 +1538,8 @@ static void group_number_cases(void)
 	      es_vrf->nhg_id == 1001 && es_vrf->v6_nhg_id == 1002);
 
 	bgp_evpn_local_es_evi_del(base, &local_esi, L2VNI);
-	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
+				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	es_vrf = listgetdata(listhead(es->es_vrf_list));
 	check("the next segment gets others, not those just given back",
 	      es_vrf->nhg_id == 1003 && es_vrf->v6_nhg_id == 1004);
@@ -1546,7 +1549,8 @@ static void group_number_cases(void)
 		given("a number is left", bgp_nhg_id_alloc());
 	bgp_evpn_local_es_evi_del(base, &local_esi, L2VNI);
 	given("a number is left", bgp_nhg_id_alloc() == 1008);
-	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
+				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	es_vrf = listgetdata(listhead(es->es_vrf_list));
 	check("a segment has two numbers or none", !es_vrf->nhg_id == !es_vrf->v6_nhg_id);
 	bgp_evpn_local_es_evi_del(base, &local_esi, L2VNI);
@@ -1583,7 +1587,8 @@ static void segment_reference_cases(void)
 	restart(false);
 	str2ipaddr("192.0.2.1", &vtep);
 	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
-	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
+				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	es = bgp_evpn_es_find(&local_esi);
 	given("a segment linked to the tenant", es && listcount(es->es_vrf_list) == 1);
 	hosts_receive(&local_esi);
@@ -1595,7 +1600,8 @@ static void segment_reference_cases(void)
 	check("the bridge domain of a local segment gone: no copy of its hosts",
 	      host_copies("the delete", 0));
 	l2vni_set(true);
-	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
+				  &(struct zapi_evpn_es_evi){ .number = 1 });
 	check("the bridge domain and its segment back: one reference of the tenant",
 	      evpn_bd_is_live(bd100) && listcount(es->es_vrf_list) == 1 &&
 		      ((struct bgp_evpn_es_vrf *)listgetdata(listhead(es->es_vrf_list)))->ref_cnt ==
@@ -1725,7 +1731,8 @@ static void segment_copies_cases(void)
 		withdrawn = 0;
 		bgp_evpn_local_es_add(base, &esi, vtep, true, 32767, true);
 		if (evi)
-			bgp_evpn_local_es_evi_add(base, &esi, L2VNI);
+			bgp_evpn_local_es_evi_add(base, &esi, L2VNI,
+						  &(struct zapi_evpn_es_evi){ .number = 1 });
 		snprintfrr(name, sizeof(name), "a segment %s in LACP bypass", with);
 		check(name, host_copies("the bypass", 1));
 		snprintfrr(name, sizeof(name),
@@ -1942,7 +1949,8 @@ static void segment_set(enum segment_state to)
 		bgp_evpn_local_es_add(base, &changing_esi, vtep, to == PORT_UP || to == BYPASS_UP,
 				      32767, to == BYPASS_UP || to == BYPASS_DOWN);
 		if (at == REMOTE)
-			bgp_evpn_local_es_evi_add(base, &changing_esi, L2VNI);
+			bgp_evpn_local_es_evi_add(base, &changing_esi, L2VNI,
+						  &(struct zapi_evpn_es_evi){ .number = 1 });
 	}
 	at = to;
 	none_owed();
@@ -3059,7 +3067,8 @@ static void one_update_cases(void)
 	given("the segments", str_to_esi("03:00:00:5e:00:53:00:00:00:01", &local_esi) &&
 				      str_to_esi("03:00:00:5e:00:53:00:00:00:07", &peer_esi));
 	bgp_evpn_local_es_add(base, &local_esi, vtep, true, 32767, false);
-	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI);
+	bgp_evpn_local_es_evi_add(base, &local_esi, L2VNI,
+				  &(struct zapi_evpn_es_evi){ .number = 1 });
 
 	for (size_t i = 0; i < array_size(together) * 2; i++) {
 		const struct route *first = &together[i / 2];

@@ -241,13 +241,12 @@ def test_other_node_after_restart(name, late):
 
 
 def test_no_vtep_address():
-    """leaf2 loses its only VXLAN device's link: it has no VTEP address for the
-    segment, takes no part in the election and is not held back by it. With the
-    link again it is not the designated forwarder. The other node goes from the
-    segment with the address, and that is what runs the election."""
+    """leaf2 loses its only VXLAN device's link: no EVI of the segment serves, so
+    bgpd has none to elect for and the port lets no broadcast of the overlay
+    out. With the link again it is not the designated forwarder."""
     leaf = get_topogen().gears["leaf2"]
     expect(check_es, leaf, True, True, False)
-    # a start keeps the filters nobody wants yet, and the address is one it waits for
+    # a start keeps the filters nobody wants yet, and an EVI is one thing it waits for
     expect(start_over, leaf, count=90)
     leaf.cmd_raises("ip link set vxlan0 down")
     try:
@@ -259,15 +258,15 @@ def test_no_vtep_address():
 
         expect(no_address, count=30)
 
-        def not_held():
+        def closed():
             es = evpn_zebra_es(leaf, ESI)
-            flags = es.get("flags", [])
-            logger.info("without an address: %s", es)
-            return "leaf2 is held back: %s" % flags if "nonDF" in flags else None
+            logger.info("without an EVI: %s", es)
+            reason = es.get("bumFilter", {}).get("dfReason")
+            if "nonDF" in es.get("flags", []) and reason == "no EVI":
+                return None
+            return "leaf2: %s, %s" % (es.get("flags"), reason)
 
-        expect(not_held, count=20)
-        why = ("not enforced", "no originator address")
-        expect(filters_shown, leaf, "not ready", [], why, count=20)
+        expect(closed, count=20)
     finally:
         leaf.cmd_raises("ip link set vxlan0 up")
         expect(check_es, leaf, True, True, False, count=60)

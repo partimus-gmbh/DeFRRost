@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * The election of the forwarder of a local Ethernet segment, around the
+ * function of lib/evpn_df_election.h: what this node has set, what the ES routes
+ * in the segment's table say, and what is shown and logged of both.
+ *
+ * This node takes part by its own ES route in that table and by nothing else.
+ * No answer is kept, who wants one asks again. Kept is only what the log was
+ * told last, so that a difference between the nodes is told once.
+ */
+
+#ifndef _FRR_BGP_EVPN_DF_H
+#define _FRR_BGP_EVPN_DF_H
+
+#include "lib/evpn_df_election.h"
+#include "lib/json.h"
+
+struct attr;
+struct bgp_evpn_es;
+struct bgp_evpn_es_evi;
+struct vty;
+struct zapi_evpn_es_evi;
+
+/* EVIs for which the lowest preference forwards, both ends among them */
+struct bgp_evpn_df_range {
+	uint32_t start;
+	uint32_t end;
+};
+
+/* An entry ethernet-segment of the services, as far as the election reads it. */
+struct bgp_evpn_df_conf {
+	esi_t esi;
+	enum evpn_df_alg alg;
+	uint16_t pref;
+	/* darr, in the order of their starts, no two overlap */
+	struct bgp_evpn_df_range *ranges;
+};
+
+/*
+ * The entries of the commit that is applied, a darr in any order that is taken
+ * over. The routes of each local segment whose entry came, went or changed follow.
+ */
+extern void bgp_evpn_df_confs_set(struct bgp_evpn_df_conf *confs);
+/* NULL: the segment has no entry, so it is not announced */
+extern const struct bgp_evpn_df_conf *bgp_evpn_df_conf_find(const esi_t *esi);
+
+/* The name of an algorithm as the model has it, or its number, for which buf is. */
+#define BGP_EVPN_DF_NAME_LEN 16
+extern const char *bgp_evpn_df_alg_name(uint8_t alg, char buf[BGP_EVPN_DF_NAME_LEN]);
+
+/* What this node's ES route says under conf. */
+extern struct evpn_df_say bgp_evpn_df_conf_say(const struct bgp_evpn_df_conf *conf);
+/* What an ES route with attr says. One without the community, or with several, says nothing. */
+extern struct evpn_df_say bgp_evpn_df_attr_say(const struct attr *attr);
+
+/* What the log knows of a segment. */
+struct bgp_evpn_df_told {
+	/* darr, NULL: no difference */
+	char *mismatch;
+	/* alg is the one in use when this node was last a member */
+	bool elected;
+	uint8_t alg;
+};
+
+enum bgp_evpn_df_news {
+	BGP_EVPN_DF_NEWS_NONE,
+	/* a difference comes, or is another one now */
+	BGP_EVPN_DF_NEWS_MISMATCH,
+	BGP_EVPN_DF_NEWS_MISMATCH_OVER,
+	/* all say the same as before and after, and it is another algorithm */
+	BGP_EVPN_DF_NEWS_ALGORITHM,
+};
+
+/*
+ * What is new for the log, and told follows it. member: this node's route is in
+ * the table. Without it this node compares nobody with itself, and what it told
+ * stands: a port that flaps is no news. mismatch: the differences of now, NULL
+ * without one.
+ */
+extern enum bgp_evpn_df_news bgp_evpn_df_tell(struct bgp_evpn_df_told *told, bool member,
+					      const char *mismatch, uint8_t alg);
+extern void bgp_evpn_df_told_fini(struct bgp_evpn_df_told *told);
+
+/*
+ * zebra told of a local segment, and of an EVI at one, with the numbers of
+ * lib/evpn_df_word.h. known: bgpd has it from this zebra already.
+ */
+extern void bgp_evpn_df_es_add(struct bgp_evpn_es *es, uint64_t number, bool known);
+extern void bgp_evpn_df_evi_add(struct bgp_evpn_es_evi *es_evi,
+				const struct zapi_evpn_es_evi *told, bool known);
+/* The local half of the segment ends, behind those of its EVIs. */
+extern void bgp_evpn_df_es_end(struct bgp_evpn_es *es);
+
+/* The local half of the EVI ends: so does what zebra was told of it. */
+extern void bgp_evpn_df_evi_end(struct bgp_evpn_es_evi *es_evi);
+
+/*
+ * The election runs again behind this turn for the marked segments, and zebra is
+ * told where its outcome is another one. What an answer is made of marks its
+ * segment: an ES route in its table, a setting, zebra's add.
+ */
+extern void bgp_evpn_df_mark(struct bgp_evpn_es *es);
+extern void bgp_evpn_df_mark_all(void);
+/* What held a word back is over. The segment kept its mark. */
+extern void bgp_evpn_df_ask(void);
+/* waits: the table of L2VPN EVPN still does, after a restart (bgp_gr_table_waits()) */
+extern void bgp_evpn_df_table_look(bool waits);
+/* zebra holds a word of an earlier session which this one has not said anew. */
+extern bool bgp_evpn_df_words_unsaid(void);
+extern void bgp_evpn_df_finish(void);
+
+/* The shows. All write nothing for a segment that is not local. */
+extern bool bgp_evpn_df_mismatched(struct bgp_evpn_es *es);
+extern void bgp_evpn_df_mismatch_json(struct bgp_evpn_es *es, json_object *json);
+extern void bgp_evpn_df_es_json(struct bgp_evpn_es *es, json_object *json);
+extern void bgp_evpn_df_es_show(struct vty *vty, struct bgp_evpn_es *es);
+/* json NULL: as text */
+extern void bgp_evpn_df_evi_show(struct vty *vty, struct bgp_evpn_es_evi *es_evi,
+				 json_object *json);
+
+#endif /* _FRR_BGP_EVPN_DF_H */

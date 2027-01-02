@@ -189,6 +189,7 @@ enum wq_evpn_type {
 	WQ_EVPN_WRAPPER_TYPE_LOOK,
 	WQ_EVPN_WRAPPER_TYPE_REMOTE_END,
 	WQ_EVPN_WRAPPER_TYPE_ES_WORD,
+	WQ_EVPN_WRAPPER_TYPE_ES_ROLE,
 };
 
 /* Wrapper structs for evpn/vxlan workqueue items. */
@@ -196,8 +197,6 @@ struct wq_evpn_wrapper {
 	enum wq_evpn_type type;
 	bool add_p;
 	vrf_id_t vrf_id;
-	uint8_t df_alg;
-	uint16_t df_pref;
 	uint32_t flags; /* of a remote MAC/IP route or a VTEP of a segment */
 	uint8_t arp_nd; /* ZEBRA_MACIP_ARP_ND_* of a remote MAC/IP route */
 	uint32_t seq;
@@ -226,10 +225,62 @@ struct wq_evpn_wrapper {
 	uint32_t session;
 	/* of ES_WORD, it ends with the entry */
 	struct evpn_es_word word;
+	/* of ES_ROLE (lib/evpn_df_word.h) */
+	uint64_t df_number;
+	enum evpn_df_word df_word;
 };
 
+/* The words ES_ROLE that wait, a darr by session. */
+struct evpn_df_waiting {
+	uint32_t session;
+	unsigned int count;
+};
+
+static struct evpn_df_waiting *evpn_df_waiting;
+
+static unsigned int evpn_df_waiting_at(uint32_t session)
+{
+	unsigned int at = 0;
+
+	while (at < darr_len(evpn_df_waiting) && evpn_df_waiting[at].session != session)
+		at++;
+	return at;
+}
+
+bool rib_evpn_df_words_wait(uint32_t session)
+{
+	/* a session without a word has no row */
+	return darr_len(evpn_df_waiting) >
+	       (evpn_df_waiting_at(session) < darr_len(evpn_df_waiting));
+}
+
+static struct event *t_evpn_df_words_over;
+
+/* The replays that wait for the words of an earlier session (zebra_evpn_df_words_ahead()) */
+static void evpn_df_words_over(struct event *event)
+{
+	zebra_vxlan_evpn_replay_sync_flush();
+}
+
+/*
+ * The one end of an entry: it was applied, its session or its VRF went. With the last
+ * word of a session the replays are looked at again, from the event loop: who takes
+ * the entries out may be in the middle of the queue, or of the session's close.
+ */
 static void wq_evpn_free(struct wq_evpn_wrapper *w)
 {
+	unsigned int at;
+
+	if (w->type == WQ_EVPN_WRAPPER_TYPE_ES_ROLE) {
+		at = evpn_df_waiting_at(w->session);
+		if (!--evpn_df_waiting[at].count) {
+			darr_remove(evpn_df_waiting, at);
+			event_add_event(zrouter.master, evpn_df_words_over, NULL, 0,
+					&t_evpn_df_words_over);
+		}
+		if (!darr_len(evpn_df_waiting))
+			darr_free(evpn_df_waiting);
+	}
 	evpn_es_word_clear(&w->word);
 	XFREE(MTYPE_WQ_WRAPPER, w);
 }
@@ -2644,6 +2695,7 @@ static bool wq_evpn_is_current(const struct wq_evpn_wrapper *w)
 	case WQ_EVPN_WRAPPER_TYPE_REM_VTEP:
 	case WQ_EVPN_WRAPPER_TYPE_REMOTE_END:
 	case WQ_EVPN_WRAPPER_TYPE_ES_WORD:
+	case WQ_EVPN_WRAPPER_TYPE_ES_ROLE:
 		zevpn = zebra_evpn_lookup(w->vni);
 		if (!zevpn || zevpn->incarnation != w->incarnation)
 			return false;
@@ -2794,8 +2846,7 @@ static void process_subq_evpn(struct listnode *lnode)
 			zebra_vxlan_evpn_l3vni_nh_del(w->vni, w->tenancy, &w->ip, &holder);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_ES) {
 		if (w->add_p)
-			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->flags, w->df_alg, w->df_pref,
-						 w->session);
+			zebra_evpn_remote_es_add(&w->esi, &w->ip, w->flags, w->session);
 		else
 			zebra_evpn_remote_es_del(&w->esi, &w->ip, w->session);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_REM_MACIP) {
@@ -2823,6 +2874,8 @@ static void process_subq_evpn(struct listnode *lnode)
 		zebra_evpn_remote_end_vni(w->vni, w->session);
 	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_ES_WORD) {
 		zebra_evpn_es_word_said(w->vni, &w->esi, w->add_p ? &w->word : NULL, w->session);
+	} else if (w->type == WQ_EVPN_WRAPPER_TYPE_ES_ROLE) {
+		zebra_evpn_es_role_said(w->vni, &w->esi, w->df_number, w->df_word, w->session);
 	}
 
 	wq_evpn_free(w);
@@ -4211,7 +4264,7 @@ void rib_evpn_next_hops_moved(const struct route_node *rn, const struct route_en
 
 /* Enqueue EVPN remote ES for processing */
 int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_ip, uint32_t flags,
-				    uint8_t df_alg, uint16_t df_pref, const struct zserv *client)
+				    const struct zserv *client)
 {
 	struct wq_evpn_wrapper *w;
 	char buf[ESI_STR_LEN];
@@ -4223,13 +4276,11 @@ int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_
 	w->esi = *esi;
 	w->ip = *vtep_ip;
 	w->flags = flags;
-	w->df_alg = df_alg;
-	w->df_pref = df_pref;
 	w->session = zserv_client_number(client);
 
 	if (IS_ZEBRA_DEBUG_RIB_DETAILED)
-		zlog_debug("%s: vtep %pIA, esi %s df_alg %u df_pref %u enqueued", __func__, vtep_ip,
-			   esi_to_str(esi, buf, sizeof(buf)), df_alg, df_pref);
+		zlog_debug("%s: vtep %pIA, esi %s enqueued", __func__, vtep_ip,
+			   esi_to_str(esi, buf, sizeof(buf)));
 
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
@@ -4422,6 +4473,30 @@ int zebra_rib_queue_evpn_es_word(vni_t vni, uint64_t incarnation, const esi_t *e
 	return mq_add_handler(w, rib_meta_queue_evpn_add);
 }
 
+int zebra_rib_queue_evpn_es_role(vni_t vni, uint64_t incarnation, const esi_t *esi, uint64_t number,
+				 enum evpn_df_word word, const struct zserv *client)
+{
+	struct wq_evpn_wrapper *w = XCALLOC(MTYPE_WQ_WRAPPER, sizeof(*w));
+	unsigned int at;
+
+	w->type = WQ_EVPN_WRAPPER_TYPE_ES_ROLE;
+	w->add_p = word != EVPN_DF_WORD_NONE;
+	w->vni = vni;
+	w->incarnation = incarnation;
+	if (w->add_p)
+		w->publication = zebra_evpn_publication(vni, incarnation);
+	w->esi = *esi;
+	w->df_number = number;
+	w->df_word = word;
+	w->session = zserv_client_number(client);
+	at = evpn_df_waiting_at(w->session);
+	if (at == darr_len(evpn_df_waiting))
+		darr_push(evpn_df_waiting, ((struct evpn_df_waiting){ .session = w->session }));
+	evpn_df_waiting[at].count++;
+
+	return mq_add_handler(w, rib_meta_queue_evpn_add);
+}
+
 void zebra_rib_queue_evpn_client_gone(const struct zserv *client)
 {
 	struct list *l = zrouter.mq ? zrouter.mq->subq[META_QUEUE_EVPN] : NULL;
@@ -4503,8 +4578,10 @@ static void evpn_meta_queue_free(struct meta_queue *mq, struct list *l,
 		list_delete_node(l, node);
 		meta_queue_item_gone(mq);
 	}
-	if (all)
+	if (all) {
 		evpn_looks_free(&evpn_looks_wait);
+		event_cancel(&t_evpn_df_words_over);
+	}
 }
 
 /* Clean up the nhg meta-queue list */

@@ -338,6 +338,11 @@ struct bgp_gr_due {
 	bool work_open;
 	/* zebra only: the instance holds its routes back from zebra */
 	bool held_back;
+	/*
+	 * zebra only: it keeps a word on who forwards at a segment, and COMPLETE
+	 * would take it away before this process has said its own
+	 */
+	bool words_unsaid;
 	/* zebra only: it was told of the wait, or can be told of it now */
 	bool told;
 	bool pending_can_go;

@@ -590,7 +590,7 @@ extern void rib_evpn_next_hops_moved(const struct route_node *rn, const struct r
 bool zebra_rib_queue_evpn_empty(void);
 /* Enqueue EVPN remote ES for processing */
 int zebra_rib_queue_evpn_rem_es_add(const esi_t *esi, const struct ipaddr *vtep_ip, uint32_t flags,
-				    uint8_t df_alg, uint16_t df_pref, const struct zserv *client);
+				    const struct zserv *client);
 int zebra_rib_queue_evpn_rem_es_del(const esi_t *esi, const struct ipaddr *vtep_ip,
 				    const struct zserv *client);
 /* Enqueue EVPN remote macip update for processing */
@@ -617,6 +617,12 @@ extern int zebra_rib_queue_evpn_es_word(vni_t vni, uint64_t incarnation, const e
 /* bgpd's end of what it told of a VNI, behind what waits (zebra_evpn_remote_end_vni()) */
 extern int zebra_rib_queue_evpn_remote_end(vni_t vni, uint64_t incarnation,
 					   const struct zserv *client);
+/* bgpd's word whether this node forwards for the EVI vni of a segment (zebra_evpn_es_role_said()) */
+extern int zebra_rib_queue_evpn_es_role(vni_t vni, uint64_t incarnation, const esi_t *esi,
+					uint64_t number, enum evpn_df_word word,
+					const struct zserv *client);
+/* Whether such words of another session than this one wait in the queue. */
+extern bool rib_evpn_df_words_wait(uint32_t session);
 /*
  * The session client ended and no graceful restart keeps its EVPN state: the
  * remote EVPN adds it queued are not applied.

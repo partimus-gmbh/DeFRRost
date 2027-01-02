@@ -188,9 +188,6 @@ static void dp_reason_text(struct fbuf *fb, const struct zevpn_dp_verdict *verdi
 	case ZEVPN_DP_REASON_BYPASS:
 		bprintfrr(fb, "bypass");
 		break;
-	case ZEVPN_DP_REASON_NO_ORIGINATOR:
-		bprintfrr(fb, "no originator address");
-		break;
 	case ZEVPN_DP_REASON_NO_BOND:
 		bprintfrr(fb, "%s is no bond", dev);
 		break;

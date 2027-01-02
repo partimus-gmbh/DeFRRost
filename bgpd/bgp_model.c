@@ -2511,8 +2511,8 @@ const struct frr_yang_module_info frr_vrf_bgpd_info = {
 
 /*
  * frr-services is zebra's module: in bgpd the domain, the node's EVPN
- * settings and the bridge domains (vpls) are objects, so a commit that
- * changes only one of them applies the tree too. A bridge domain names its
+ * settings, the Ethernet segments and the bridge domains (vpls) are objects,
+ * so a commit that changes only one of them applies the tree too. A bridge domain names its
  * tenant by its vrf leaf: a change of it alone is a commit of the vpls.
  * The l3vpn block of a vrf entry is below the entry's object. The rest of
  * the module has no callbacks in bgpd (ignore_cfg_cbs).
@@ -2528,6 +2528,11 @@ const struct frr_yang_module_info frr_services_bgpd_info = {
 		},
 		{
 			.xpath = BGP_MODEL_SERVICES "/evpn",
+			.cbs.apply_finish = bgp_model_object_finish,
+			.cbs.flags = F_NB_CB_FINISH_OBJECT,
+		},
+		{
+			.xpath = BGP_MODEL_SERVICES "/ethernet-segment",
 			.cbs.apply_finish = bgp_model_object_finish,
 			.cbs.flags = F_NB_CB_FINISH_OBJECT,
 		},
@@ -2563,6 +2568,9 @@ static const char *const bgp_config_xpaths[] = {
 	BGP_MODEL_VRF "/frr-services:l3vpn",
 	BGP_MODEL_SERVICES "/evpn",
 	BGP_MODEL_SERVICES "/domain",
+	/* of an Ethernet segment what its ES route says, the port is zebra's */
+	BGP_MODEL_SERVICES "/ethernet-segment/esi",
+	BGP_MODEL_SERVICES "/ethernet-segment/df-election",
 	/* of a bridge domain its tenant and its domain entries */
 	BGP_MODEL_SERVICES "/vpls/vrf",
 	BGP_MODEL_SERVICES "/vpls/domain",

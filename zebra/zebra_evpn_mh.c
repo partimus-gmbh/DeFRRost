@@ -60,10 +60,12 @@ DEFINE_MTYPE_STATIC(ZEBRA, L2_NH, "L2 nexthop");
 DEFINE_MTYPE_STATIC(ZEBRA, MH_VTEP, "EVPN MH peer VTEP");
 
 static void zebra_evpn_es_get_one_base_evpn(void);
-static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
-					    struct zebra_evpn *zevpn, bool add);
+static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_evi, bool add);
 static void zebra_evpn_local_es_del(struct zebra_evpn_es **esp);
 static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller);
+static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller);
+static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi);
+static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi *es_evi);
 static void zebra_evpn_mh_update_protodown_es(struct zebra_evpn_es *es,
 					      bool resync_dplane);
 static void zebra_evpn_mh_clear_protodown_es(struct zebra_evpn_es *es);
@@ -134,6 +136,7 @@ static struct zebra_evpn_es_evi *zebra_evpn_es_evi_new(struct zebra_evpn_es *es,
 static void zebra_evpn_es_evi_re_eval_send_to_client(
 		struct zebra_evpn_es_evi *es_evi)
 {
+	const vlanid_t vid = zebra_evpn_fdb_vid(es_evi->zevpn);
 	bool old_ready;
 	bool new_ready;
 
@@ -149,15 +152,124 @@ static void zebra_evpn_es_evi_re_eval_send_to_client(
 
 	new_ready = !!(es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP);
 
-	if (old_ready == new_ready)
+	/* with another VLAN ID it is elected anew, as one that comes */
+	if (es_evi->df_counted && old_ready == new_ready && es_evi->df_vid == vid)
 		return;
 
+	/* in front of the message: from here on bgpd's word is for what was */
+	evpn_df_forget(&es_evi->df_said);
 	if (new_ready)
-		zebra_evpn_es_evi_send_to_client(es_evi->es, es_evi->zevpn,
-				true /* add */);
-	else
-		zebra_evpn_es_evi_send_to_client(es_evi->es, es_evi->zevpn,
-				false /* add */);
+		es_evi->df_said.number = ++zmh_info->df_numbers;
+	/* the port asks by the VLAN, and it is another one */
+	if (es_evi->df_vid != vid)
+		es_evi->es->df_moved = true;
+	es_evi->df_vid = vid;
+	if (old_ready || new_ready)
+		zebra_evpn_es_evi_send_to_client(es_evi, new_ready);
+	/* one that comes has no word yet, one that is not announced needs none */
+	if (zebra_evpn_es_evi_count(es_evi) || es_evi->es->df_moved)
+		zebra_evpn_es_role_eval(es_evi->es, __func__);
+}
+
+/*
+ * The segment is attached, or its port goes down: what bgpd said of its EVIs is
+ * over, and what it says from now on has to know of it. The caller looks at the
+ * role.
+ */
+static void zebra_evpn_es_df_life_begins(struct zebra_evpn_es *es)
+{
+	struct zebra_evpn_es_evi *es_evi;
+	struct listnode *node;
+
+	es->df_number = ++zmh_info->df_numbers;
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
+		evpn_df_forget(&es_evi->df_said);
+		zebra_evpn_es_evi_count(es_evi);
+	}
+}
+
+void zebra_evpn_es_role_zapi(ZAPI_HANDLER_ARGS)
+{
+	struct zapi_evpn_es_role role;
+	uint64_t incarnation;
+	uint16_t count;
+	esi_t esi;
+
+	STREAM_GET(&esi, msg, sizeof(esi));
+	STREAM_GETW(msg, count);
+	if (!zevpn_client_owns(client)) {
+		zlog_warn("EVPN_ES_ROLE from %s instance %u ignored: not the client of zebra's EVPN messages",
+			  zebra_route_string(client->proto), client->instance);
+		return;
+	}
+	for (; count; count--) {
+		if (!zapi_evpn_es_role_decode(msg, &role)) {
+			zlog_warn("EVPN_ES_ROLE from %s: %u words cannot be read",
+				  zebra_route_string(client->proto), count);
+			return;
+		}
+		incarnation = zevpn_msg_applied(ZAPI_EVPN_L2, &role.name, "EVPN_ES_ROLE");
+		if (incarnation)
+			zebra_rib_queue_evpn_es_role(role.name.wire.vni, incarnation, &esi,
+						     role.number, role.word, client);
+	}
+
+stream_failure:
+	return;
+}
+
+void zebra_evpn_es_role_said(vni_t vni, const esi_t *esi, uint64_t number, enum evpn_df_word word,
+			     uint32_t session)
+{
+	struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
+	struct zebra_evpn *zevpn = zebra_evpn_lookup(vni);
+	struct zebra_evpn_es_evi *es_evi;
+	bool heard;
+
+	es_evi = es && zevpn ? zebra_evpn_es_evi_find(es, zevpn) : NULL;
+	/* it went, or is told anew: with the number of now a word comes for it */
+	if (!es_evi || !CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP))
+		return;
+	heard = evpn_df_hear(&es_evi->df_said, es->df_number, number, word, session);
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("es %s evi %u: word %u with number %" PRIu64 " %s", es->esi_str, vni,
+			   word, number, heard ? "is news" : "changes nothing");
+	if (heard && zebra_evpn_es_evi_count(es_evi))
+		zebra_evpn_es_role_eval(es, __func__);
+}
+
+bool zebra_evpn_df_words_ahead(void)
+{
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	return client && rib_evpn_df_words_wait(zserv_client_number(client));
+}
+
+/*
+ * The words of the local segments that no session behind the cut said. left: as
+ * for zebra_evpn_remote_es_cleanup().
+ */
+static void zebra_evpn_es_roles_sweep(int64_t cut, unsigned int *left)
+{
+	struct listnode *node, *evi_node;
+	struct zebra_evpn_es_evi *es_evi;
+	struct zebra_evpn_es *es;
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, evi_node, es_evi)) {
+			if (zebra_evpn_sweep_turn_over(left))
+				break;
+			if (!evpn_df_sweep(&es_evi->df_said,
+					   es_evi->df_said.word != EVPN_DF_WORD_NONE &&
+						   rib_session_is_stale(es_evi->df_said.session,
+									cut)))
+				continue;
+			zebra_evpn_sweep_row_ends(left);
+			zebra_evpn_es_evi_count(es_evi);
+		}
+		if (es->df_moved)
+			zebra_evpn_es_role_eval(es, __func__);
+	}
 }
 
 /* remove the ES-EVI from the per-L2-VNI and per-ES tables and free
@@ -210,15 +322,16 @@ static void zebra_evpn_local_es_evi_do_del(struct zebra_evpn_es_evi *es_evi)
 
 	if (es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP) {
 		/* send a del only if add was sent for it earlier */
-		zebra_evpn_es_evi_send_to_client(es_evi->es,
-				es_evi->zevpn, false /* add */);
+		zebra_evpn_es_evi_send_to_client(es_evi, false /* add */);
 	}
 
 	/* delete it from the EVPN's local list */
 	list_delete_node(es_evi->zevpn->local_es_evi_list,
 			&es_evi->l2vni_listnode);
 
-	es_evi->flags &= ~ZEBRA_EVPNES_EVI_LOCAL;
+	es_evi->flags &= ~(ZEBRA_EVPNES_EVI_LOCAL | ZEBRA_EVPNES_EVI_READY_FOR_BGP);
+	if (zebra_evpn_es_evi_count(es_evi))
+		zebra_evpn_es_role_eval(es, __func__);
 	zebra_evpn_es_evi_free(es_evi);
 	/* the segment's port has no rows of the VLAN any more */
 	for (ALL_LIST_ELEMENTS_RO(es->mac_list, node, mac))
@@ -291,6 +404,17 @@ static void zebra_evpn_local_es_evi_add(struct zebra_evpn_es *es,
 	}
 }
 
+/* Whether this node lets the overlay's broadcast out for the EVI, and why. */
+static void zebra_evpn_es_evi_role_json(const struct zebra_evpn_es_evi *es_evi, json_object *json)
+{
+	const struct evpn_df_role role = zebra_evpn_es_evi_role(es_evi);
+
+	json_object_boolean_add(json, "forwarder", role.forwards);
+	json_object_string_add(json, "forwarderReason", evpn_df_role_reason_text(role.reason));
+	if (es_evi->df_vid)
+		json_object_int_add(json, "vlan", es_evi->df_vid);
+}
+
 static void zebra_evpn_es_evi_show_entry(struct vty *vty,
 					 struct zebra_evpn_es_evi *es_evi,
 					 json_object *json_array)
@@ -312,6 +436,7 @@ static void zebra_evpn_es_evi_show_entry(struct vty *vty,
 				json_array_string_add(json_types, "local");
 			json_object_object_add(json, "type", json_types);
 		}
+		zebra_evpn_es_evi_role_json(es_evi, json);
 
 		/* Add es-evi entry to json array */
 		json_object_array_add(json_array, json);
@@ -331,6 +456,7 @@ zebra_evpn_es_evi_show_entry_detail(struct vty *vty,
 				    struct zebra_evpn_es_evi *es_evi,
 				    json_object *json_array)
 {
+	struct evpn_df_role role;
 	char type_str[4];
 
 	if (json_array) {
@@ -353,6 +479,7 @@ zebra_evpn_es_evi_show_entry_detail(struct vty *vty,
 						      "readyForBgp");
 			json_object_object_add(json, "flags", json_flags);
 		}
+		zebra_evpn_es_evi_role_json(es_evi, json);
 
 		/* Add es-evi entry to json array */
 		json_object_array_add(json_array, json);
@@ -368,6 +495,9 @@ zebra_evpn_es_evi_show_entry_detail(struct vty *vty,
 				(es_evi->flags &
 				 ZEBRA_EVPNES_EVI_READY_FOR_BGP) ?
 				"yes" : "no");
+		role = zebra_evpn_es_evi_role(es_evi);
+		vty_out(vty, " Forwarder: %s (%s)\n", role.forwards ? "yes" : "no",
+			evpn_df_role_reason_text(role.reason));
 		vty_out(vty, "\n");
 	}
 }
@@ -499,7 +629,7 @@ void zebra_evpn_es_evi_resend_ready(struct zebra_evpn *zevpn)
 
 	for (ALL_LIST_ELEMENTS_RO(zevpn->local_es_evi_list, node, es_evi))
 		if (es_evi->flags & ZEBRA_EVPNES_EVI_READY_FOR_BGP)
-			zebra_evpn_es_evi_send_to_client(es_evi->es, zevpn, true /* add */);
+			zebra_evpn_es_evi_send_to_client(es_evi, true /* add */);
 }
 
 /*****************************************************************************/
@@ -1803,7 +1933,6 @@ static void zebra_evpn_es_vtep_local_sync(struct zebra_evpn_es_vtep *es_vtep)
  */
 static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller)
 {
-	const struct zevpn_role_answer *role = zebra_evpn_es_role(es, NULL);
 	const struct zevpn_es_port *port = &es->port_told;
 	ifindex_t bridge = IFINDEX_INTERNAL;
 	uint32_t backup_nhg_id = 0;
@@ -1816,7 +1945,8 @@ static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller
 	    CHECK_FLAG(es->flags, ZEBRA_EVPNES_NHG_ACTIVE))
 		backup_nhg_id = es->nhg_id;
 
-	if (!zevpn_es_port_step(&es->port_told, role, es->zif->ifp->ifindex, bridge, backup_nhg_id))
+	if (!zevpn_es_port_step(&es->port_told, zebra_evpn_es_role(es, NULL),
+				es->zif->ifp->ifindex, bridge, backup_nhg_id))
 		return;
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 		zlog_debug("es %s br-port dplane update by %s: %s, %u peers, backup nhg %u",
@@ -1829,7 +1959,8 @@ static void zebra_evpn_es_port_sync(struct zebra_evpn_es *es, const char *caller
 static bool zebra_evpn_es_role_same(const struct zevpn_role_answer *a,
 				    const struct zevpn_role_answer *b)
 {
-	if (a->role != b->role || a->reason != b->reason || a->peer_count != b->peer_count)
+	if (a->role != b->role || a->reason != b->reason || a->some != b->some ||
+	    a->peer_count != b->peer_count)
 		return false;
 	if (zevpn_role_too_many_peers(a))
 		return true;
@@ -1839,18 +1970,88 @@ static bool zebra_evpn_es_role_same(const struct zevpn_role_answer *a,
 	return true;
 }
 
-/* The role behind a change of anything it stands on */
+/* What this node does for an EVI of the segment, and why. */
+static struct evpn_df_role zebra_evpn_es_evi_role(const struct zebra_evpn_es_evi *es_evi)
+{
+	const struct zebra_evpn_es *es = es_evi->es;
+	const struct evpn_df_role_facts facts = {
+		.local = CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL),
+		.bypass = CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS),
+		.port_up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP),
+		.announced = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP),
+		.word = es_evi->df_said.word,
+	};
+
+	return evpn_df_role(&facts);
+}
+
+/*
+ * The one place that counts the EVIs of a segment: behind each change of what
+ * bgpd was told of es_evi or said of it. Whether the role can be another one.
+ * One that is at the port and not announced counts: this node does not forward
+ * for it, and the frames of a multicast group come in all the same.
+ */
+static bool zebra_evpn_es_evi_count(struct zebra_evpn_es_evi *es_evi)
+{
+	const bool attached = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_LOCAL);
+	const bool announced = CHECK_FLAG(es_evi->flags, ZEBRA_EVPNES_EVI_READY_FOR_BGP);
+	const bool forwards = announced && es_evi->df_said.word == EVPN_DF_WORD_FORWARDER;
+	const bool said = announced && es_evi->df_said.word != EVPN_DF_WORD_NONE;
+	const bool moved = attached != es_evi->df_counted || forwards != es_evi->df_forwards;
+	const bool heard = said != es_evi->df_heard || announced != es_evi->df_announced;
+	struct zebra_evpn_es *es = es_evi->es;
+
+	es->df_evis += attached - es_evi->df_counted;
+	es->df_announced += announced - es_evi->df_announced;
+	es->df_heard += said - es_evi->df_heard;
+	es->df_forwarding += forwards - es_evi->df_forwards;
+	es_evi->df_counted = attached;
+	es_evi->df_announced = announced;
+	es_evi->df_heard = said;
+	es_evi->df_forwards = forwards;
+	es->df_moved |= moved;
+	return moved || heard;
+}
+
+void zebra_evpn_es_dp_answers(const struct zebra_evpn_es *es, struct zebra_tc_vlans *answers,
+			      struct zebra_tc_vlans *evis)
+{
+	const struct zebra_evpn_es_evi *es_evi;
+	const struct listnode *node;
+
+	memset(answers, 0, sizeof(*answers));
+	memset(evis, 0, sizeof(*evis));
+	for (ALL_LIST_ELEMENTS_RO(es->es_evi_list, node, es_evi)) {
+		if (!es_evi->df_counted || !es_evi->df_vid)
+			continue;
+		zebra_tc_vlans_set(evis, es_evi->df_vid);
+		if (zebra_evpn_es_evi_role(es_evi).forwards)
+			zebra_tc_vlans_set(answers, es_evi->df_vid);
+	}
+}
+
+bool zebra_evpn_es_dp_closed(const struct zebra_evpn_es *es)
+{
+	return false;
+}
+
+/*
+ * The role behind a change of anything it stands on. The segment as a whole
+ * forwards if it does for each EVI. Where it does for some, the filters ask for
+ * them (zebra_evpn_es_dp_answers()).
+ */
 static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *caller)
 {
+	const struct zevpn_role_answer was = es->role;
 	struct zevpn_role_facts facts = {
 		.local = CHECK_FLAG(es->flags, ZEBRA_EVPNES_LOCAL),
 		.bypass = CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS),
 		.up = CHECK_FLAG(es->flags, ZEBRA_EVPNES_OPER_UP),
-		.delay = event_is_scheduled(es->df_delay_timer),
-		.originator = zmh_info->es_originator_ip,
-		.df_pref = es->df_pref,
+		.evis = es->df_evis,
+		.evis_announced = es->df_announced,
+		.evis_said = es->df_heard,
+		.evis_forwarding = es->df_forwarding,
 	};
-	const struct zevpn_role_answer was = es->role;
 	struct zevpn_role_peer *peers;
 	struct zebra_evpn_es_vtep *es_vtep;
 	struct listnode *node;
@@ -1862,28 +2063,27 @@ static void zebra_evpn_es_role_update(struct zebra_evpn_es *es, const char *call
 		peer->vtep_ip = es_vtep->vtep_ip;
 		peer->leaving = CHECK_FLAG(es_vtep->flags, ZEBRA_EVPNES_VTEP_DEL_IN_PROG);
 		peer->es_route = es_vtep->facts.es_route;
-		peer->df_alg = es_vtep->facts.df_alg;
-		peer->df_pref = es_vtep->facts.df_pref;
 	}
 	facts.peers = peers;
 	zevpn_role_decide(&facts, &es->role);
 	XFREE(MTYPE_TMP, peers);
 
 	/* a peer can have got its ES route, and the role is what it was */
-	if (zebra_evpn_es_role_same(&es->role, &was))
+	if (zebra_evpn_es_role_same(&es->role, &was) && !es->df_moved)
 		zebra_evpn_mh_dp_start_bell();
 	else
 		zebra_evpn_mh_dp_es_changed(es);
+	es->df_moved = false;
 
 	if (zevpn_role_too_many_peers(&es->role) && !zevpn_role_too_many_peers(&was))
 		zlog_warn("es %s vtep count %u exceeds filter cnt %d", es->esi_str,
 			  es->role.peer_count, ES_VTEP_MAX_CNT);
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES &&
 	    (es->role.role != was.role || es->role.reason != was.reason))
-		zlog_debug("df-change es %s %s to %s; %s: %s", es->esi_str,
+		zlog_debug("df-change es %s %s to %s, for %u of %u EVIs; %s", es->esi_str,
 			   was.role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df",
-			   es->role.role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df", caller,
-			   zevpn_role_reason_text(es->role.reason));
+			   es->role.role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df", es->df_forwarding,
+			   es->df_evis, caller);
 }
 
 static void zebra_evpn_es_role_eval(struct zebra_evpn_es *es, const char *caller)
@@ -2104,19 +2304,17 @@ static int zebra_evpn_es_send_add_to_client(struct zebra_evpn_es *es)
 	stream_put_ipaddr(s, &zmh_info->es_originator_ip);
 	oper_up = !!(es->flags & ZEBRA_EVPNES_OPER_UP);
 	stream_putc(s, oper_up);
-	stream_putw(s, es->df_pref);
 	bypass = !!(es->flags & ZEBRA_EVPNES_BYPASS);
 	stream_putc(s, bypass);
+	stream_putq(s, es->df_number);
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug(
-			"send add local es %s %pIA active %u df_pref %u%s to %s",
-			es->esi_str, &zmh_info->es_originator_ip, oper_up,
-			es->df_pref, bypass ? " bypass" : "",
-			zebra_route_string(client->proto));
+		zlog_debug("send add local es %s %pIA active %u number %" PRIu64 "%s to %s",
+			   es->esi_str, &zmh_info->es_originator_ip, oper_up, es->df_number,
+			   bypass ? " bypass" : "", zebra_route_string(client->proto));
 
 	client->local_es_add_cnt++;
 	return zserv_send_message(client, s);
@@ -2160,7 +2358,7 @@ static void zebra_evpn_es_re_eval_send_to_client(struct zebra_evpn_es *es,
 
 	old_ready = !!(es->flags & ZEBRA_EVPNES_READY_FOR_BGP);
 
-	if ((es->flags & ZEBRA_EVPNES_LOCAL) && !ipaddr_is_zero(&zmh_info->es_originator_ip))
+	if ((es->flags & ZEBRA_EVPNES_LOCAL) && zmh_info->es_overlay)
 		es->flags |= ZEBRA_EVPNES_READY_FOR_BGP;
 	else
 		es->flags &= ~ZEBRA_EVPNES_READY_FOR_BGP;
@@ -2205,14 +2403,7 @@ void zebra_evpn_es_send_all_to_client(bool add)
 					ZEBRA_EVPNES_EVI_READY_FOR_BGP))
 					continue;
 
-				if (add)
-					zebra_evpn_es_evi_send_to_client(
-						es, es_evi->zevpn,
-						true /* add */);
-				else
-					zebra_evpn_es_evi_send_to_client(
-						es, es_evi->zevpn,
-						false /* add */);
+				zebra_evpn_es_evi_send_to_client(es_evi, add);
 			}
 			if (!add)
 				zebra_evpn_es_send_del_to_client(es);
@@ -2382,18 +2573,6 @@ static void zebra_evpn_mh_advertise_reach_neigh_only(void)
 		zlog_debug("evpn-mh: only REACHABLE neigh advertised");
 }
 
-static void zebra_evpn_es_df_delay_exp_cb(struct event *t)
-{
-	struct zebra_evpn_es *es;
-
-	es = EVENT_ARG(t);
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("es %s df-delay expired", es->esi_str);
-
-	zebra_evpn_es_role_eval(es, __func__);
-}
-
 /* currently there is no global config to turn on MH instead we use
  * the addition of the first local Ethernet Segment as the trigger to
  * init MH specific processing
@@ -2416,16 +2595,13 @@ static bool zebra_evpn_if_bypass(const struct zebra_if *zif)
  * its interface: both can be there long before the bond. A further setting has
  * its place here.
  */
-static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zebra_if *zif,
-				      uint16_t df_pref)
+static void zebra_evpn_es_take_config(struct zebra_evpn_es *es, const struct zebra_if *zif)
 {
-	es->df_pref = df_pref;
 	if (zebra_evpn_if_bypass(zif))
 		SET_FLAG(es->flags, ZEBRA_EVPNES_BYPASS);
 }
 
-static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_if *zif,
-					 uint16_t df_pref)
+static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_if *zif)
 {
 	struct zebra_evpn_es_vtep *zvtep;
 	struct listnode *node;
@@ -2445,7 +2621,8 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 
 	/* attach es to interface */
 	zif->es_info.es = es;
-	zebra_evpn_es_take_config(es, zif, df_pref);
+	zebra_evpn_es_take_config(es, zif);
+	zebra_evpn_es_df_life_begins(es);
 
 	/* attach interface to es */
 	es->zif = zif;
@@ -2458,11 +2635,6 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 	if (zif->brslave_info.bridge_ifindex != IFINDEX_INTERNAL)
 		es->flags |= ZEBRA_EVPNES_BR_PORT;
 
-	/* Start the DF delay timer on the local ES: what follows can elect */
-	if (!event_is_scheduled(es->df_delay_timer))
-		event_add_timer(zrouter.master, zebra_evpn_es_df_delay_exp_cb, es,
-				ZEBRA_EVPN_MH_DF_DELAY_TIME, &es->df_delay_timer);
-
 	/* setup base-vni if one doesn't already exist; the ES will get sent
 	 * to BGP as a part of that process
 	 */
@@ -2471,7 +2643,7 @@ static void zebra_evpn_es_local_info_set(struct zebra_evpn_es *es, struct zebra_
 	/* send notification to bgp, if that did not */
 	zebra_evpn_es_re_eval_send_to_client(es, false /* es_evi_re_reval */);
 
-	/* See if the local VTEP can function as DF on the ES */
+	/* no EVI has a word yet */
 	zebra_evpn_es_role_eval(es, __func__);
 
 	/* Setup ES-EVIs for all VxLAN stretched VLANs associated with
@@ -2514,8 +2686,6 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 
 	es->flags &= ~(ZEBRA_EVPNES_LOCAL | ZEBRA_EVPNES_READY_FOR_BGP);
 
-	event_cancel(&es->df_delay_timer);
-
 	/* clear EVPN protodown flags on the access port */
 	zebra_evpn_mh_clear_protodown_es(es);
 
@@ -2528,7 +2698,6 @@ static void zebra_evpn_es_local_info_clear(struct zebra_evpn_es **esp)
 	es->zif = NULL;
 	zevpn_port_segment(zif->ifp->ifindex);
 	es->attached_ifindex = IFINDEX_INTERNAL;
-	es->df_pref = 0;
 
 	/* clear all local flags associated with the ES */
 	es->flags &= ~(ZEBRA_EVPNES_OPER_UP | ZEBRA_EVPNES_BR_PORT
@@ -2599,14 +2768,14 @@ static void zebra_evpn_es_remote_info_re_eval(struct zebra_evpn_es **esp)
 }
 
 /* The entry of the segment names the bond of zif: the segment is local from now on */
-void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi, uint16_t df_pref)
+void zebra_evpn_es_attach(struct zebra_if *zif, const esi_t *esi)
 {
 	struct zebra_evpn_es *es = zebra_evpn_es_find(esi);
 
 	if (!es)
 		es = zebra_evpn_es_new(esi);
 	if (es)
-		zebra_evpn_es_local_info_set(es, zif, df_pref);
+		zebra_evpn_es_local_info_set(es, zif);
 }
 
 /* The segment leaves its bond. It is freed unless a peer has it. */
@@ -2673,21 +2842,19 @@ static int zebra_evpn_remote_es_hear(const esi_t *esi, struct ipaddr *vtep_ip,
 }
 
 int zebra_evpn_remote_es_add(const esi_t *esi, struct ipaddr *vtep_ip, uint32_t flags,
-			     uint8_t df_alg, uint16_t df_pref, uint32_t session)
+			     uint32_t session)
 {
 	const struct zevpn_es_vtep_word word = {
 		.session = session,
 		.es_route = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_ESR_RXED),
-		.df_alg = df_alg,
-		.df_pref = df_pref,
 		.next_hop = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_NEXT_HOP),
 		.single_active = CHECK_FLAG(flags, ZAPI_ES_VTEP_FLAG_SINGLE_ACTIVE),
 	};
 	char buf[ESI_STR_LEN];
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("remote es %s vtep %pIA add flags 0x%x df_alg %d df_pref %d",
-			   esi_to_str(esi, buf, sizeof(buf)), vtep_ip, flags, df_alg, df_pref);
+		zlog_debug("remote es %s vtep %pIA add flags 0x%x",
+			   esi_to_str(esi, buf, sizeof(buf)), vtep_ip, flags);
 	return zebra_evpn_remote_es_hear(esi, vtep_ip, &word);
 }
 
@@ -2724,14 +2891,9 @@ void zebra_evpn_proc_remote_es(ZAPI_HANDLER_ARGS)
 
 	if (hdr->command == ZEBRA_REMOTE_ES_VTEP_ADD) {
 		uint32_t zapi_flags;
-		uint8_t df_alg;
-		uint16_t df_pref;
 
 		STREAM_GETL(s, zapi_flags);
-		STREAM_GETC(s, df_alg);
-		STREAM_GETW(s, df_pref);
-		zebra_rib_queue_evpn_rem_es_add(&esi, &vtep_ip, zapi_flags, df_alg, df_pref,
-						client);
+		zebra_rib_queue_evpn_rem_es_add(&esi, &vtep_ip, zapi_flags, client);
 	} else {
 		zebra_rib_queue_evpn_rem_es_del(&esi, &vtep_ip, client);
 	}
@@ -2796,9 +2958,11 @@ bool zebra_evpn_es_mac_ref(struct zebra_mac *mac, const esi_t *esi)
 }
 
 /* Inform BGP about local ES-EVI add or del */
-static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
-					    struct zebra_evpn *zevpn, bool add)
+static int zebra_evpn_es_evi_send_to_client(const struct zebra_evpn_es_evi *es_evi, bool add)
 {
+	const struct zebra_evpn *zevpn = es_evi->zevpn;
+	const struct zebra_evpn_es *es = es_evi->es;
+	struct zapi_evpn_es_evi evi;
 	struct zserv *client;
 	struct stream *s;
 
@@ -2814,15 +2978,22 @@ static int zebra_evpn_es_evi_send_to_client(struct zebra_evpn_es *es,
 			zebra_vrf_get_evpn_id());
 	stream_put(s, &es->esi, sizeof(esi_t));
 	zebra_evpn_name_put(s, zevpn);
+	if (add) {
+		evi = (struct zapi_evpn_es_evi){
+			.number = es_evi->df_said.number,
+			.vid = es_evi->df_vid,
+			.held = evpn_df_held(&es_evi->df_said, zserv_client_number(client)),
+		};
+		zapi_evpn_es_evi_encode(s, &evi);
+	}
 
 	/* Write packet size. */
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("send %s local es %s evi %u to %s",
-				add ? "add" : "del",
-				es->esi_str, zevpn->vni,
-				zebra_route_string(client->proto));
+		zlog_debug("send %s local es %s evi %u number %" PRIu64 " vlan %u to %s",
+			   add ? "add" : "del", es->esi_str, zevpn->vni, es_evi->df_said.number,
+			   es_evi->df_vid, zebra_route_string(client->proto));
 
 	/* counted as ES-EVIs (show zebra client), not as ESs */
 	if (add)
@@ -2865,6 +3036,7 @@ void zebra_evpn_remote_es_cleanup(int64_t cut, unsigned int *left)
 	if (!zmh_info)
 		return;
 
+	zebra_evpn_es_roles_sweep(cut, left);
 	/*
 	 * The local ES stays. Delete each remote VTEP through the normal
 	 * path so DF election, the split-horizon filter, and the L2 nexthop
@@ -2903,19 +3075,6 @@ void zebra_evpn_remote_es_cleanup(int64_t cut, unsigned int *left)
 }
 
 /* The segment stays at its bond and has another preference */
-void zebra_evpn_es_df_pref_update(struct zebra_evpn_es *es, uint16_t df_pref)
-{
-	if (!es || es->df_pref == df_pref)
-		return;
-
-	es->df_pref = df_pref;
-	/* run df election */
-	zebra_evpn_es_role_eval(es, __func__);
-	/* notify bgp */
-	if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)
-		zebra_evpn_es_send_add_to_client(es);
-}
-
 /* If bypass mode on an es changed we set all local macs to
  * inactive and drop the sync info
  */
@@ -3048,10 +3207,12 @@ void zebra_evpn_es_if_oper_state_change(struct zebra_if *zif, bool up)
 		zlog_debug("es %s state changed to %s ",
 				es->esi_str,
 				up ? "up" : "down");
-	if (up)
+	if (up) {
 		es->flags |= ZEBRA_EVPNES_OPER_UP;
-	else
+	} else {
 		es->flags &= ~ZEBRA_EVPNES_OPER_UP;
+		zebra_evpn_es_df_life_begins(es);
+	}
 	/* the port takes rows again, or none: then they go to the network */
 	zfdb_dev_kick_es(es);
 
@@ -3098,18 +3259,11 @@ static void zebra_evpn_es_json_vtep_fill(struct zebra_evpn_es *es,
 	struct zebra_evpn_es_vtep *es_vtep;
 	struct listnode *node;
 	json_object *json_vtep_entry;
-	char alg_buf[EVPN_DF_ALG_STR_LEN];
 
 	for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
 		json_vtep_entry = json_object_new_object();
 		json_object_string_addf(json_vtep_entry, "vtep", "%pIA", &es_vtep->vtep_ip);
-		if (es_vtep->facts.es_route) {
-			json_object_string_add(json_vtep_entry, "dfAlgorithm",
-					       evpn_es_df_alg2str(es_vtep->facts.df_alg, alg_buf,
-								  sizeof(alg_buf)));
-			json_object_int_add(json_vtep_entry, "dfPreference",
-					    es_vtep->facts.df_pref);
-		}
+		json_object_boolean_add(json_vtep_entry, "esRoute", es_vtep->facts.es_route);
 		if (es_vtep->nh)
 			json_object_int_add(json_vtep_entry, "nexthopId",
 					    es_vtep->nh->nh_id);
@@ -3308,10 +3462,8 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 	const struct zevpn_role_answer *role = zebra_evpn_es_role(es, NULL);
 	const struct zebra_es_conf *entry = zebra_evpn_es_conf_find(&es->esi);
 	char type_str[80];
-	char alg_buf[EVPN_DF_ALG_STR_LEN];
 	struct zebra_evpn_es_vtep *es_vtep;
-	struct listnode	*node;
-	char thread_buf[EVENT_TIMER_STRLEN];
+	struct listnode *node;
 
 	if (json) {
 		json_object *json_vteps;
@@ -3352,15 +3504,15 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		json_object_int_add(json, "vniCount",
 				    listcount(es->es_evi_list));
 		json_object_int_add(json, "macCount", listcount(es->mac_list));
-		json_object_int_add(json, "dfPreference", es->df_pref);
+		if (es->flags & ZEBRA_EVPNES_LOCAL) {
+			json_object_int_add(json, "eviCount", es->df_announced);
+			json_object_int_add(json, "forwarderEviCount",
+					    CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS)
+						    ? es->df_announced
+						    : es->df_forwarding);
+		}
 		if (es->flags & ZEBRA_EVPNES_LOCAL)
 			zebra_evpn_mh_dp_es_show(vty, es, json);
-		if (event_is_scheduled(es->df_delay_timer))
-			json_object_string_add(
-				json, "dfDelayTimer",
-				event_timer_to_hhmmss(thread_buf,
-						      sizeof(thread_buf),
-						      es->df_delay_timer));
 		json_object_int_add(json, "nexthopGroup", es->nhg_id);
 		json_object_string_add(json, "redundancyMode",
 				       zebra_evpn_es_is_single_active(es) ? "single-active"
@@ -3405,16 +3557,13 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		vty_out(vty, " VNI Count: %d\n", listcount(es->es_evi_list));
 		vty_out(vty, " MAC Count: %d\n", listcount(es->mac_list));
 		if (es->flags & ZEBRA_EVPNES_LOCAL) {
-			vty_out(vty, " DF status: %s \n",
-				role->role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df");
+			vty_out(vty, " DF status: %s, forwarder for %u of %u EVIs\n",
+				role->role == ZEVPN_ROLE_NOT_DF ? "non-df" : "df",
+				CHECK_FLAG(es->flags, ZEBRA_EVPNES_BYPASS) ? es->df_announced
+									   : es->df_forwarding,
+				es->df_announced);
 			zebra_evpn_mh_dp_es_show(vty, es, NULL);
 		}
-		if (event_is_scheduled(es->df_delay_timer))
-			vty_out(vty, " DF delay: %s\n",
-				event_timer_to_hhmmss(thread_buf,
-						      sizeof(thread_buf),
-						      es->df_delay_timer));
-		vty_out(vty, " DF preference: %u\n", es->df_pref);
 		vty_out(vty, " Nexthop group: %u\n", es->nhg_id);
 		vty_out(vty, " Redundancy mode of the peers: %s\n",
 			zebra_evpn_es_is_single_active(es) ? "single-active" : "all-active");
@@ -3423,10 +3572,7 @@ static void zebra_evpn_es_show_entry_detail(struct vty *vty,
 		for (ALL_LIST_ELEMENTS_RO(es->es_vtep_list, node, es_vtep)) {
 			vty_out(vty, "     %pIA", &es_vtep->vtep_ip);
 			if (es_vtep->facts.es_route)
-				vty_out(vty, " df_alg: %s df_pref: %d",
-					evpn_es_df_alg2str(es_vtep->facts.df_alg, alg_buf,
-							   sizeof(alg_buf)),
-					es_vtep->facts.df_pref);
+				vty_out(vty, " es-route");
 			vty_out(vty, " nh: %u\n",
 				es_vtep->nh ? es_vtep->nh->nh_id : 0);
 		}
@@ -3619,14 +3765,36 @@ static enum zevpn_ep_base_answer zebra_evpn_es_base_answer(struct zebra_evpn *ze
 }
 
 /*
+ * The address of the segments' routes, all zeros without one: bgpd takes its
+ * router ID then, as for a VNI. overlay: an instance serves, so that there is
+ * somebody to forward for. bgpd is told of the segments as long as that is so.
+ */
+static void zebra_evpn_es_originator_set(const struct ipaddr *originator_ip, bool overlay)
+{
+	struct listnode *node;
+	struct zebra_evpn_es *es;
+
+	zmh_info->es_originator_ip = *originator_ip;
+	zmh_info->es_overlay = overlay;
+	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
+		zlog_debug("es originator ip set to %pIA%s", &zmh_info->es_originator_ip,
+			   overlay ? "" : ", no instance serves");
+	zebra_evpn_mh_dp_start_bell();
+
+	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
+		if (overlay && CHECK_FLAG(es->flags, ZEBRA_EVPNES_READY_FOR_BGP))
+			zebra_evpn_es_send_add_to_client(es);
+		else
+			zebra_evpn_es_re_eval_send_to_client(es, true /* es_evi_re_reval */);
+	}
+}
+
+/*
  * called when an EVPN stands somewhere else, or its local vtep-ip is another
  * one. The base has one, a base that loses it gives way to another EVPN.
  */
 void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 {
-	struct listnode *node;
-	struct zebra_evpn_es *es;
-
 	switch (zebra_evpn_es_base_answer(zevpn)) {
 	case ZEVPN_EP_BASE_NONE:
 		return;
@@ -3647,35 +3815,19 @@ void zebra_evpn_es_set_base_evpn(struct zebra_evpn *zevpn)
 	}
 
 	/* update local VTEP-IP */
-	if (ipaddr_is_same(&zmh_info->es_originator_ip, &zevpn->pair.source))
-		return;
-
-	zmh_info->es_originator_ip = zevpn->pair.source;
-
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("es originator ip set to %pIA", &zmh_info->es_originator_ip);
-	zebra_evpn_mh_dp_start_bell();
-
-	/* if originator ip changes we need to update bgp */
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es)) {
-		zebra_evpn_es_role_eval(es, __func__);
-
-		if (es->flags & ZEBRA_EVPNES_READY_FOR_BGP)
-			zebra_evpn_es_send_add_to_client(es);
-		else
-			zebra_evpn_es_re_eval_send_to_client(es,
-					true /* es_evi_re_reval */);
-	}
+	if (!ipaddr_is_same(&zmh_info->es_originator_ip, &zevpn->pair.source))
+		zebra_evpn_es_originator_set(&zevpn->pair.source, true);
 }
 
 /*
  * called when a vni is removed or its tunnel's end serves no more, or lost its
  * local vtep-ip. The segments keep the address until the instances have looked
  * where they stand: one that is made again, or another one, can have it then.
+ * Without a base any of them can be the last one that serves.
  */
 void zebra_evpn_es_clear_base_evpn(struct zebra_evpn *zevpn)
 {
-	if (zmh_info->es_base_evpn != zevpn)
+	if (zmh_info->es_base_evpn && zmh_info->es_base_evpn != zevpn)
 		return;
 
 	zmh_info->es_base_evpn = NULL;
@@ -3693,31 +3845,32 @@ void zebra_evpn_es_base_settle(void)
 		zebra_evpn_es_base_seek();
 }
 
-/* Another base for the one that was lost, now. Every end of the originator is here. */
+static bool zebra_evpn_es_serves(struct zebra_evpn *zevpn, void *arg)
+{
+	return zevpn->held.has;
+}
+
+/*
+ * Another base for the one that was lost, now. Without one the address goes, and
+ * the segments stay with bgpd while an instance serves. Every end of the
+ * originator and of the overlay is here.
+ */
 void zebra_evpn_es_base_seek(void)
 {
-	struct listnode *node;
-	struct zebra_evpn_es *es;
+	const struct ipaddr none = { .ipa_type = IPADDR_V4 };
+	const bool lost = !ipaddr_is_zero(&zmh_info->es_originator_ip);
+	bool overlay;
 
-	if (zmh_info->es_base_evpn || ipaddr_is_zero(&zmh_info->es_originator_ip))
+	if (zmh_info->es_base_evpn)
 		return;
-
-	zebra_evpn_es_get_one_base_evpn();
+	if (lost)
+		zebra_evpn_es_get_one_base_evpn();
 	if (zmh_info->es_base_evpn)
 		return;
 
-	/* couldn't locate an eligible base evpn */
-	if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
-		zlog_debug("es originator ip cleared");
-
-	memset(&zmh_info->es_originator_ip, 0, sizeof(struct ipaddr));
-	SET_IPADDR_V4(&zmh_info->es_originator_ip);
-	zebra_evpn_mh_dp_start_bell();
-	/* lost originator ip */
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
-		zebra_evpn_es_re_eval_send_to_client(es, true /* es_evi_re_reval */);
-	for (ALL_LIST_ELEMENTS_RO(zmh_info->local_es_list, node, es))
-		zebra_evpn_es_role_eval(es, __func__);
+	overlay = !!zevpn_l2_find(zebra_evpn_es_serves, NULL);
+	if (lost || overlay != zmh_info->es_overlay)
+		zebra_evpn_es_originator_set(&none, overlay);
 }
 
 /* Whether an L2-VNI is "eligible" to be followed */

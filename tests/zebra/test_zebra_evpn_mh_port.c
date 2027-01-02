@@ -995,8 +995,7 @@ static void zebra_begins(struct world *w)
 	memset(&w->evidence, 0, sizeof(w->evidence));
 	memset(&w->indexes, 0, sizeof(w->indexes));
 	w->indexes.pool = 3;
-	w->start =
-		(struct zevpn_dp_start){ .originator = true, .echoed = true, .queue_empty = true };
+	w->start = (struct zevpn_dp_start){ .overlay = true, .echoed = true, .queue_empty = true };
 	for (ifindex_t i = BR; i <= DEVS; i++)
 		if (w->devs[i].place == ZEBRA_TC_PLACE_CLSACT)
 			evidence(w, ZEVPN_DP_EVIDENCE_LISTED, i);
