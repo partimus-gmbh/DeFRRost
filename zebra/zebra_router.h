@@ -30,6 +30,12 @@ struct zebra_router_table {
 	safi_t safi;
 
 	struct route_table *table;
+	/*
+	 * How many VRFs have it: the one whose device names it, and each one
+	 * that uses it by its number (other_tables), the default VRF for the
+	 * routes a VRF left in it.
+	 */
+	uint32_t users;
 };
 RB_HEAD(zebra_router_table_head, zebra_router_table);
 RB_PROTOTYPE(zebra_router_table_head, zebra_router_table,
@@ -224,11 +230,17 @@ zebra_router_find_next_zrt(struct zebra_vrf *zvrf, uint32_t tableid, afi_t afi,
 extern struct route_table *zebra_router_find_table(struct zebra_vrf *zvrf,
 						   uint32_t tableid, afi_t afi,
 						   safi_t safi);
+/*
+ * zebra_router_get_table(): the table for one more user, zvrf, which gives it
+ * back with zebra_router_release_table(). The last release frees it with what
+ * is in it, nothing else does while zebra runs. A table that others still have
+ * is the default VRF's then if it was zvrf's. Whether it is still there.
+ */
 extern struct route_table *zebra_router_get_table(struct zebra_vrf *zvrf,
 						  uint32_t tableid, afi_t afi,
 						  safi_t safi);
-extern void zebra_router_release_table(struct zebra_vrf *zvrf, uint32_t tableid,
-				       afi_t afi, safi_t safi);
+extern bool zebra_router_release_table(struct zebra_vrf *zvrf, uint32_t tableid, afi_t afi,
+				       safi_t safi);
 
 extern int zebra_router_config_write(struct vty *vty);
 

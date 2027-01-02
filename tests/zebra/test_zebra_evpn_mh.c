@@ -151,10 +151,10 @@ static void peer(uint8_t last, uint16_t pref)
 
 static struct zebra_if *port;
 
-static void bridge_set(const struct interface *bridge)
+static void bridge_set(struct interface *bridge)
 {
 	port->brslave_info.bridge_ifindex = bridge ? bridge->ifindex : IFINDEX_INTERNAL;
-	port->brslave_info.br_if = (struct interface *)bridge;
+	zebra_l2_port_bridge_set(port, bridge);
 	zebra_evpn_es_local_br_port_update(port);
 }
 

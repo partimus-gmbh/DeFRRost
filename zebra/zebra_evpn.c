@@ -462,8 +462,8 @@ void zebra_evpn_l3vni_membership_sync(struct zebra_evpn *zevpn)
 		listnode_delete(zl3vni->l2vnis, zevpn);
 }
 
-/* Callback for per-NS ifp walk */
-static int zebra_evpn_map_vlan_ns(struct interface *tmp_if, void *_in_param)
+/* Callback for map_vlan's walk over the bridge's ports */
+static int zebra_evpn_map_vlan_port(struct interface *tmp_if, void *_in_param)
 {
 	bool found = false;
 	struct interface *br_if;
@@ -483,7 +483,6 @@ static int zebra_evpn_map_vlan_ns(struct interface *tmp_if, void *_in_param)
 	 * See if this interface (or interface plus VLAN Id) maps to a
 	 * VxLAN
 	 */
-	/* TODO: Optimize with a hash. */
 	zif = tmp_if->info;
 	if (!zif || zif->zif_type != ZEBRA_IF_VXLAN)
 		goto done;
@@ -558,13 +557,13 @@ struct zebra_evpn *zebra_evpn_map_vlan(struct interface *ifp,
 	in_param.br_if = br_if;
 	in_param.zif = zif;
 
-	zebra_ns_ifp_walk_all(zebra_evpn_map_vlan_ns, &in_param);
+	zebra_l2_bridge_port_walk(br_if, zebra_evpn_map_vlan_port, &in_param);
 
 	return in_param.zevpn;
 }
 
-/* Callback for from_svi ifp walker */
-static int zebra_evpn_from_svi_ns(struct interface *tmp_if, void *_in_param)
+/* Callback for from_svi's walk over the bridge's ports */
+static int zebra_evpn_from_svi_port(struct interface *tmp_if, void *_in_param)
 {
 	struct interface *br_if;
 	struct zebra_evpn *zevpn;
@@ -668,12 +667,10 @@ struct zebra_evpn *zebra_evpn_from_svi(struct interface *ifp,
 	if (ifp != br_if)
 		return NULL;
 
-	/* See if this interface (or interface plus VLAN Id) maps to a VxLAN:
-	 * search all NSes
-	 */
+	/* See if this interface maps to a VxLAN: ask the bridge's ports */
 	in_param.br_if = br_if;
 	in_param.zif = zif;
-	zebra_ns_ifp_walk_all(zebra_evpn_from_svi_ns, &in_param);
+	zebra_l2_bridge_port_walk(br_if, zebra_evpn_from_svi_port, &in_param);
 
 	return in_param.zevpn;
 }

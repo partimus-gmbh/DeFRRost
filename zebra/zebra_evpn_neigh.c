@@ -966,7 +966,14 @@ int zebra_evpn_neigh_uninstall(struct zebra_evpn *zevpn, struct zebra_neigh *n)
 	if (!(n->flags & ZEBRA_NEIGH_REMOTE))
 		return 0;
 
-	vlan_if = zevpn_map_to_svi(zevpn, false);
+	/*
+	 * Without a VLAN no SVI is found and nothing is written: what is there
+	 * was written before the bridge began to filter, when it was the SVI.
+	 */
+	if (zebra_evpn_vlan_unmapped(zevpn))
+		vlan_if = zevpn_l2_dev_facts(zevpn).br_ifp;
+	else
+		vlan_if = zevpn_map_to_svi(zevpn, false);
 	if (!vlan_if)
 		return -1;
 

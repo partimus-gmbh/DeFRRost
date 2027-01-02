@@ -849,6 +849,8 @@ struct zserv *bgpd_connect(void)
 	client->ended = true;
 	TAILQ_INIT(&client->gr_info_queue);
 	zserv_client_list_add_tail(&zrouter.client_list, client);
+	/* its hello: the session of a new bgpd, also while the one before is listed */
+	zserv_client_identified(client);
 	bgpd.session = client;
 	/* a binding is the word of the zebra session that gave it, what is published stays */
 	darr_foreach_p (bgpd.tenants, t) {

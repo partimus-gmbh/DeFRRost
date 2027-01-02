@@ -2264,8 +2264,8 @@ struct zebra_l3vni *zl3vni_from_vrf(vrf_id_t vrf_id)
 	return zl3vni_lookup(zvrf->l3vni);
 }
 
-/* loop through all vxlan-interface */
-static int zl3vni_from_svi_ns(struct interface *tmp_if, void *_in_param)
+/* whether a port of the SVI's bridge is the device of an L3VNI */
+static int zl3vni_from_svi_port(struct interface *tmp_if, void *_in_param)
 {
 	int found = 0;
 	vni_t vni_id = 0;
@@ -2359,10 +2359,8 @@ static struct zebra_l3vni *zl3vni_from_svi(struct interface *ifp,
 	if (ifp != br_if)
 		return NULL;
 
-	/* See if this interface (or interface plus VLAN Id) maps to a VxLAN */
-	/* TODO: Optimize with a hash. */
-
-	zebra_ns_ifp_walk_all(zl3vni_from_svi_ns, &in_param);
+	/* See if this interface maps to a VxLAN: ask the bridge's ports */
+	zebra_l2_bridge_port_walk(br_if, zl3vni_from_svi_port, &in_param);
 
 	return in_param.zl3vni;
 }
@@ -2399,6 +2397,14 @@ static inline void zl3vni_get_vrr_rmac(struct zebra_l3vni *zl3vni,
 
 	if (zl3vni_anycast_if(zl3vni))
 		memcpy(rmac->octet, zl3vni->binding->mac_vlan_if->hw_addr, ETH_ALEN);
+}
+
+bool zl3vni_told(const struct zebra_l3vni *zl3vni)
+{
+	/* the newest session, the one the messages go to */
+	const struct zserv *client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
+
+	return client && zl3vni->told_session && zl3vni->told_session == client->generation;
 }
 
 /*
@@ -2476,7 +2482,7 @@ static int zl3vni_send_add_to_client(struct zebra_l3vni *zl3vni)
 			   &vrr_rmac, &source, zebra_route_string(client->proto));
 
 	client->l3vniadd_cnt++;
-	zl3vni->told = true;
+	zl3vni->told_session = client->generation;
 	return zserv_send_message(client, s);
 }
 
@@ -2488,7 +2494,7 @@ static int zl3vni_send_del_to_client(struct zebra_l3vni *zl3vni)
 	struct stream *s = NULL;
 	struct zserv *client = NULL;
 
-	zl3vni->told = false;
+	zl3vni->told_session = 0;
 
 	client = zserv_find_client(ZEBRA_ROUTE_BGP, 0);
 	/* BGP may not be running. */
@@ -6786,7 +6792,6 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 			return 0;
 		/* what it asked for and did not get yet goes with it, nothing of another session */
 		zevpn_book_client_gone(&zevpn_full, client);
-		zevpn_told_end();
 		if (DYNAMIC_CLIENT_GR_DISABLED(client)) {
 			if (IS_ZEBRA_DEBUG_EVENT)
 				zlog_debug(
