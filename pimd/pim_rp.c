@@ -16,6 +16,7 @@
 #include "vty.h"
 #include "vrf.h"
 #include "plist.h"
+#include "plist_int.h"
 #include "nexthop.h"
 #include "table.h"
 #include "lib_errors.h"
@@ -42,7 +43,7 @@
 
 static void pim_rp_info_free(struct rp_info *rp_info)
 {
-	XFREE(MTYPE_PIM_FILTER_NAME, rp_info->plist);
+	prefix_list_release(rp_info->plist);
 
 	XFREE(MTYPE_PIM_RP, rp_info);
 }
@@ -136,17 +137,15 @@ void pim_rp_free(struct pim_instance *pim)
 /*
  * Given an RP's prefix-list, return the RP's rp_info for that prefix-list
  */
-static struct rp_info *pim_rp_find_prefix_list(struct pim_instance *pim,
-					       pim_addr rp, const char *plist)
+static struct rp_info *pim_rp_find_prefix_list(struct pim_instance *pim, pim_addr rp,
+					       const struct prefix_list *plist)
 {
 	struct listnode *node;
 	struct rp_info *rp_info;
 
 	for (ALL_LIST_ELEMENTS_RO(pim->rp_list, node, rp_info)) {
-		if ((!pim_addr_cmp(rp, rp_info->rp.rpf_addr)) &&
-		    rp_info->plist && strcmp(rp_info->plist, plist) == 0) {
+		if (!pim_addr_cmp(rp, rp_info->rp.rpf_addr) && rp_info->plist == plist)
 			return rp_info;
-		}
 	}
 
 	return NULL;
@@ -155,15 +154,14 @@ static struct rp_info *pim_rp_find_prefix_list(struct pim_instance *pim,
 /*
  * Return true if plist is used by any rp_info
  */
-static int pim_rp_prefix_list_used(struct pim_instance *pim, const char *plist)
+static int pim_rp_prefix_list_used(struct pim_instance *pim, const struct prefix_list *plist)
 {
 	struct listnode *node;
 	struct rp_info *rp_info;
 
 	for (ALL_LIST_ELEMENTS_RO(pim->rp_list, node, rp_info)) {
-		if (rp_info->plist && strcmp(rp_info->plist, plist) == 0) {
+		if (rp_info->plist == plist)
 			return 1;
-		}
 	}
 
 	return 0;
@@ -207,8 +205,6 @@ static struct rp_info *pim_rp_find_exact(struct pim_instance *pim, pim_addr rp,
  * drop into the UX pitfall.
  */
 
-#include "lib/plist_int.h"
-
 /*
  * Given a group, return the rp_info for that group
  */
@@ -218,7 +214,6 @@ struct rp_info *pim_rp_find_match_group(struct pim_instance *pim,
 	struct listnode *node;
 	struct rp_info *best = NULL;
 	struct rp_info *rp_info;
-	struct prefix_list *plist;
 	const struct prefix *bp;
 	const struct prefix_list_entry *entry;
 	struct route_node *rn;
@@ -254,10 +249,9 @@ struct rp_info *pim_rp_find_match_group(struct pim_instance *pim,
 	bp = NULL;
 	for (ALL_LIST_ELEMENTS_RO(pim->rp_list, node, rp_info)) {
 		if (rp_info->plist) {
-			plist = prefix_list_lookup(PIM_AFI, rp_info->plist);
-
-			if (prefix_list_apply_ext(plist, &entry, group, true)
-			    == PREFIX_DENY || !entry)
+			if (prefix_list_apply_ext(rp_info->plist, &entry, group, true) ==
+				    PREFIX_DENY ||
+			    !entry)
 				continue;
 
 			if (!best) {
@@ -286,8 +280,8 @@ struct rp_info *pim_rp_find_match_group(struct pim_instance *pim,
 	if (PIM_DEBUG_PIM_TRACE_DETAIL) {
 		if (best)
 			zlog_debug("Lookedup((%s:%u:%u)%pFX): prefix_list match %s, rn %p found: (%s:%u:%u)%pFX",
-				   PIM_DEBUG_VRF(pim->vrf), group, best->plist, rn,
-				   PIM_DEBUG_VRF(pim->vrf), &rp_info->group);
+				   PIM_DEBUG_VRF(pim->vrf), group, prefix_list_name(best->plist),
+				   rn, PIM_DEBUG_VRF(pim->vrf), &rp_info->group);
 		else
 			zlog_debug("Lookedup((%s:%u:%u)%pFX): rn %p found:(%s:%u:%u)%pFX",
 				   PIM_DEBUG_VRF(pim->vrf), group, rn, PIM_DEBUG_VRF(pim->vrf),
@@ -377,8 +371,7 @@ void pim_rp_prefix_list_update(struct pim_instance *pim,
 	int refresh_needed = 0;
 
 	for (ALL_LIST_ELEMENTS_RO(pim->rp_list, node, rp_info)) {
-		if (rp_info->plist
-		    && strcmp(rp_info->plist, prefix_list_name(plist)) == 0) {
+		if (rp_info->plist == plist) {
 			refresh_needed = 1;
 			break;
 		}
@@ -483,7 +476,7 @@ void pim_upstream_update(struct pim_instance *pim, struct pim_upstream *up)
 }
 
 int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       const char *plist, enum rp_source rp_src_flag)
+	       struct prefix_list *plist, enum rp_source rp_src_flag)
 {
 	int result = 0;
 	struct rp_info *rp_info;
@@ -541,7 +534,8 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 			}
 		}
 
-		rp_info->plist = XSTRDUP(MTYPE_PIM_FILTER_NAME, plist);
+		policy_object_hold(&plist->obj);
+		rp_info->plist = plist;
 	} else {
 		rp_all = pim_rp_get_root(pim);
 
@@ -724,8 +718,8 @@ int pim_rp_new(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 	return PIM_SUCCESS;
 }
 
-void pim_rp_del_config(struct pim_instance *pim, pim_addr rp_addr,
-		       const char *group_range, const char *plist)
+void pim_rp_del_config(struct pim_instance *pim, pim_addr rp_addr, const char *group_range,
+		       struct prefix_list *plist)
 {
 	struct prefix group;
 	int result;
@@ -748,7 +742,7 @@ void pim_rp_del_config(struct pim_instance *pim, pim_addr rp_addr,
 }
 
 int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
-	       const char *plist, enum rp_source rp_src_flag)
+	       struct prefix_list *plist, enum rp_source rp_src_flag)
 {
 	struct rp_info *rp_info;
 	struct rp_info *rp_all;
@@ -770,7 +764,7 @@ int pim_rp_del(struct pim_instance *pim, pim_addr rp_addr, struct prefix group,
 		return PIM_RP_NOT_FOUND;
 
 	if (rp_info->plist) {
-		XFREE(MTYPE_PIM_FILTER_NAME, rp_info->plist);
+		prefix_list_bind(&rp_info->plist, PIM_AFI, NULL);
 		was_plist = true;
 	}
 
@@ -1236,7 +1230,7 @@ int pim_rp_config_write(struct pim_instance *pim, struct vty *vty)
 		rp_addr = rp_info->rp.rpf_addr;
 		if (rp_info->plist)
 			vty_out(vty, " rp %pPA prefix-list %s\n", &rp_addr,
-				rp_info->plist);
+				prefix_list_name(rp_info->plist));
 		else
 			vty_out(vty, " rp %pPA %pFX\n", &rp_addr,
 				&rp_info->group);
@@ -1335,7 +1329,7 @@ void pim_rp_show_information(struct pim_instance *pim, struct prefix *range,
 
 			if (rp_info->plist)
 				json_object_string_add(json_row, "prefixList",
-						       rp_info->plist);
+						       prefix_list_name(rp_info->plist));
 			else
 				json_object_string_addf(json_row, "group",
 							"%pFX",
@@ -1347,19 +1341,13 @@ void pim_rp_show_information(struct pim_instance *pim, struct prefix *range,
 			json_object_array_add(json_rp_rows, json_row);
 		} else {
 			prefix2str(&rp_info->group, grp, sizeof(grp));
-			ttable_add_row(tt, "%pPA|%s|%s|%s|%s|%s",
-					  &rp_info->rp.rpf_addr,
-					  rp_info->plist
-					  ? rp_info->plist
-					  : grp,
-					  rp_info->rp.source_nexthop.interface
-					  ? rp_info->rp.source_nexthop
-						.interface->name
-						: "Unknown",
-					  rp_info->i_am_rp
-					  ? "yes"
-					  : "no",
-					  source, group_type);
+			ttable_add_row(tt, "%pPA|%s|%s|%s|%s|%s", &rp_info->rp.rpf_addr,
+				       rp_info->plist ? prefix_list_name(rp_info->plist) : grp,
+				       rp_info->rp.source_nexthop.interface ? rp_info->rp
+										      .source_nexthop
+										      .interface->name
+									    : "Unknown",
+				       rp_info->i_am_rp ? "yes" : "no", source, group_type);
 		}
 		prev_rp_info = rp_info;
 	}

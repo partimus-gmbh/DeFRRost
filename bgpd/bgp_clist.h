@@ -6,7 +6,7 @@
 #ifndef _QUAGGA_BGP_CLIST_H
 #define _QUAGGA_BGP_CLIST_H
 
-#include "jhash.h"
+#include "policy_object.h"
 
 /* Master Community-list. */
 #define COMMUNITY_LIST_MASTER          0
@@ -17,9 +17,6 @@
 #define COMMUNITY_DENY                 0
 #define COMMUNITY_PERMIT               1
 
-/* Number and string based community-list name.  */
-#define COMMUNITY_LIST_STRING          0
-#define COMMUNITY_LIST_NUMBER          1
 /* The numbered community-list (including large/ext communities)
  * have a range between 1-500.
  */
@@ -35,27 +32,13 @@
 #define LARGE_COMMUNITY_LIST_STANDARD  4 /* Standard Large community-list.  */
 #define LARGE_COMMUNITY_LIST_EXPANDED  5 /* Expanded Large community-list.  */
 
-/* Community-list.  */
+/* A list of one of the three masters: one object for its name (lib/policy_object.h). */
 struct community_list {
-	/* Name of the community-list.  */
+	struct policy_object obj;
 	char *name;
 
-	/* Stored hash value of name, to further speed up hash operations */
-	uint32_t name_hash;
-
-	/* String or number.  */
-	int sort;
-
-	/* Link to upper list.  */
-	struct community_list_list *parent;
-
-	/* Linked list for other community-list.  */
-	struct community_list *next;
-	struct community_list *prev;
-
-	/* Community-list entry in this community-list.  */
+	/* the entries in the order of their sequences, NULL while nothing defines the list */
 	struct community_entry *head;
-	struct community_entry *tail;
 };
 
 /* Each entry in community-list.  */
@@ -86,42 +69,19 @@ struct community_entry {
 	struct frregex *reg;
 };
 
-/* Linked list of community-list.  */
-struct community_list_list {
-	struct community_list *head;
-	struct community_list *tail;
-};
-
-/* Master structure of community-list and extcommunity-list.  */
-struct community_list_master {
-	struct community_list_list num;
-	struct community_list_list str;
-	struct hash *hash;
-};
-
-/* Community-list handler.  community_list_init() returns this
-   structure as handler.  */
-struct community_list_handler {
-	/* Community-list.  */
-	struct community_list_master community_list;
-
-	/* Extended community-list.  */
-	struct community_list_master extcommunity_list;
-
-	/* Large community-list.  */
-	struct community_list_master lcommunity_list;
-};
+/* An entry of values, not of an expression. */
+static inline bool community_entry_standard(const struct community_entry *entry)
+{
+	return entry->style == COMMUNITY_LIST_STANDARD ||
+	       entry->style == EXTCOMMUNITY_LIST_STANDARD ||
+	       entry->style == LARGE_COMMUNITY_LIST_STANDARD;
+}
 
 /* Error code of community-list.  */
-#define COMMUNITY_LIST_ERR_MALFORMED_VAL     -1
-#define COMMUNITY_LIST_ERR_STANDARD_CONFLICT -2
-#define COMMUNITY_LIST_ERR_EXPANDED_CONFLICT -3
-/* Handler.  */
-extern struct community_list_handler *bgp_clist;
+#define COMMUNITY_LIST_ERR_MALFORMED_VAL -1
 
-/* Prototypes.  */
-extern struct community_list_handler *community_list_init(void);
-extern void community_list_terminate(struct community_list_handler *ch);
+/* Every list goes, those that are held as soon as they are released. */
+extern void community_list_terminate(void);
 
 /*
  * The text the classic commands print for an error code of the setters of
@@ -157,15 +117,32 @@ struct community_list_value {
  * sequence is a number, not a text read by atol(). An entry is refused as
  * the text setters refuse it, or left out where it repeats one in front.
  */
-extern void community_list_replace(struct community_list_handler *ch, int master, const char *name,
-				   int style, struct community_list_value *values, size_t count);
+extern void community_list_replace(int master, const char *name, int style,
+				   struct community_list_value *values, size_t count);
 
-extern struct community_list_master *
-community_list_master_lookup(struct community_list_handler *ch, int master);
+/* The list, NULL while nothing defines it. */
+extern struct community_list *community_list_lookup(int master, const char *name);
+/*
+ * Hold the list of the name, for whoever keeps a pointer to it: the list is
+ * the same one until community_list_release(), also while nothing defines the
+ * name.
+ */
+extern struct community_list *community_list_hold(int master, const char *name);
+/* NULL: nothing. */
+extern void community_list_release(struct community_list *list);
+/* What community_list_lookup() of its name answers for a list that is held, or for NULL. */
+static inline struct community_list *community_list_live(struct community_list *list)
+{
+	return list && list->obj.present ? list : NULL;
+}
 
-extern struct community_list *
-community_list_lookup(struct community_list_handler *c, const char *name,
-		      uint32_t name_hash, int master);
+/* The name is a number of 1 to COMMUNITY_LIST_NUMBER_MAX. */
+extern bool community_list_numbered(const struct community_list *list);
+/*
+ * The lists of master that are there, the numbered ones first and by their
+ * number, then the others by their name: a dynamic array (darr_free()).
+ */
+extern struct community_list **community_lists(int master);
 
 extern bool community_list_match(struct community *com,
 				 struct community_list *list);
@@ -192,11 +169,6 @@ extern struct ecommunity *
 ecommunity_list_match_delete(struct ecommunity *ecom,
 			     struct community_list *list);
 extern struct community *community_list_add(struct community *com, struct community_list *list);
-
-static inline uint32_t bgp_clist_hash_key(char *name)
-{
-	return jhash(name, strlen(name), 0xdeadbeaf);
-}
 
 extern void bgp_community_list_command_completion_setup(void);
 

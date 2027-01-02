@@ -295,8 +295,7 @@ static void test_unlink_uses_recorded_owner(void)
 	deny = route_map_get("DENY_SUMMARY_TEST");
 	check(deny != NULL, "denying route map is available");
 	red = ospf_redist_add(ospf, ZEBRA_ROUTE_STATIC, 0);
-	ROUTEMAP_NAME(red) = XSTRDUP(MTYPE_TMP, "DENY_SUMMARY_TEST");
-	ROUTEMAP(red) = deny;
+	route_map_bind(&red->route_map, "DENY_SUMMARY_TEST");
 
 	str2prefix_ipv4("10.153.1.0/24", &p);
 
@@ -349,8 +348,7 @@ static void test_refresh_of_a_large_instance(void)
 		return;
 	for (size_t i = 0; i < array_size(instances); i++) {
 		red = ospf_redist_add(ospf, ZEBRA_ROUTE_OSPF, instances[i]);
-		ROUTEMAP_NAME(red) = XSTRDUP(MTYPE_TMP, "DENY_INSTANCE_TEST");
-		ROUTEMAP(red) = deny;
+		route_map_bind(&red->route_map, "DENY_INSTANCE_TEST");
 		ei[i] = test_member_add(ospf, aggr, prefixes[i], ZEBRA_ROUTE_OSPF, instances[i], 0);
 	}
 	check(ei[0] && ei[1] && OSPF_EXTERNAL_RT_COUNT(aggr) == 2,

@@ -31,19 +31,14 @@
 
 #include <stdbool.h>
 
+#include "policy_object.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 struct nb_config_cbs;
 struct lyd_node;
-
-/* The kinds of policy objects the hold records. */
-enum policy_object {
-	POLICY_ROUTE_MAP,
-	POLICY_ACCESS_LIST,
-	POLICY_PREFIX_LIST,
-};
 
 /* Take the hold (nested). */
 extern void policy_hold_begin(void);
@@ -74,7 +69,7 @@ extern bool policy_hold_active(void);
  * Record a change of the object kind/afi/name (afi: the afi_t of a list,
  * 0 for a map). For the engines, in place of a hook they do not call.
  */
-extern void policy_hold_record(enum policy_object kind, int afi, const char *name);
+extern void policy_hold_record(enum policy_kind kind, int afi, const char *name);
 
 #ifdef __cplusplus
 }

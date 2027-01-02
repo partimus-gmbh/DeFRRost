@@ -1034,10 +1034,7 @@ extern enum bgp_cfg_result bgp_neighbor_af_filter_list_unset(struct peer *peer, 
  * CLI: neighbor <A.B.C.D|X:X::X:X|WORD> route-map RMAP_NAME <in|out>
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> route-map RMAP_NAME <in|out>
  *
- * route_map is the route-map named name as the caller looked it up, NULL
- * when there is none: the classic helper looks it up with
- * route_map_lookup_warn_noexist(), whose note for a shell session stays in
- * the helper. The setters call peer_route_map_set() and
+ * The route-map need not be there yet. The setters call peer_route_map_set() and
  * peer_route_map_unset(), which refuse only the direct, before their first
  * write. Kept: peer_route_map_set() does nothing at all, also not on the
  * members of a group and not peer_on_policy_change(), when the neighbor or
@@ -1045,7 +1042,6 @@ extern enum bgp_cfg_result bgp_neighbor_af_filter_list_unset(struct peer *peer, 
  */
 extern enum bgp_cfg_result bgp_neighbor_af_route_map_set(struct peer *peer, afi_t afi, safi_t safi,
 							 int direct, const char *name,
-							 struct route_map *route_map,
 							 struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_neighbor_af_route_map_unset(struct peer *peer, afi_t afi,
 							   safi_t safi, int direct,
@@ -1061,7 +1057,6 @@ extern enum bgp_cfg_result bgp_neighbor_af_route_map_unset(struct peer *peer, af
  */
 extern enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_set(struct peer *peer, afi_t afi,
 							      safi_t safi, const char *name,
-							      struct route_map *route_map,
 							      struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_unset(struct peer *peer, afi_t afi,
 								safi_t safi,
@@ -1070,7 +1065,7 @@ extern enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_unset(struct peer *pee
 /*
  * CLI: [no$no] neighbor <A.B.C.D|X:X::X:X|WORD>$neighbor advertise-map RMAP_NAME$advertise_str <exist-map|non-exist-map>$exist RMAP_NAME$condition_str
  *
- * advertise_map and condition_map as route_map above, condition is
+ * The two route-maps need not be there yet, condition is
  * CONDITION_EXIST or CONDITION_NON_EXIST. The setter calls
  * peer_advertise_map_set() (bgp_conditional_adv.c), which answers 0 on
  * every path. Unlike the other filters it also calls
@@ -1093,8 +1088,7 @@ extern enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_unset(struct peer *pee
  */
 extern enum bgp_cfg_result
 bgp_neighbor_af_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi,
-				  const char *advertise_name, struct route_map *advertise_map,
-				  const char *condition_name, struct route_map *condition_map,
+				  const char *advertise_name, const char *condition_name,
 				  bool condition, struct bgp_cfg_out *out);
 extern enum bgp_cfg_result bgp_neighbor_af_advertise_map_unset(struct peer *peer, afi_t afi,
 							       safi_t safi,
@@ -1119,16 +1113,12 @@ struct ecommunity;
  * CLI: no neighbor <A.B.C.D|X:X::X:X|WORD> default-originate [route-map RMAP_NAME]
  *
  * The classic helper (peer_default_originate_set_vty() in bgp_vty.c) looks
- * the neighbor up by the text typed, and the route-map with
- * route_map_lookup_warn_noexist() (its note goes to a shell session only),
- * and calls these setters. rmap is the name typed (NULL without
- * route-map), route_map the route-map of that name as the caller looked it
- * up, NULL when there is none.
+ * the neighbor up by the text typed and calls these setters. rmap is the name
+ * typed (NULL without route-map), which nothing need define yet.
  *
  * The set calls peer_default_originate_set(), which answers 0 on every
- * path: no refusal. It sets the flag, stores rmap and route_map when rmap
- * is not the name in place (the name in place again keeps the route-map
- * stored with it), removes the name in place when rmap is NULL; on a group
+ * path: no refusal. It sets the flag, binds the neighbor to rmap, removes
+ * the name in place when rmap is NULL; on a group
  * it sets the flag of each member that has no setting of its own and gives
  * it rmap when rmap is not NULL. Kept: without rmap a member keeps the name
  * it took from its group before. For each neighbor (not the group's conf)
@@ -1142,8 +1132,7 @@ struct ecommunity;
  * takes its group's setting again.
  */
 extern enum bgp_cfg_result bgp_neighbor_af_default_originate_set(struct peer *peer, afi_t afi,
-								 safi_t safi, const char *rmap,
-								 struct route_map *route_map);
+								 safi_t safi, const char *rmap);
 extern enum bgp_cfg_result bgp_neighbor_af_default_originate_unset(struct peer *peer, afi_t afi,
 								   safi_t safi);
 

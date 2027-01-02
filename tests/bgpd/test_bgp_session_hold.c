@@ -1634,8 +1634,7 @@ static void af_pmax_evpn_rd_case(void)
 	index = route_map_index_get(route_map_get("BY-RD"), RMAP_PERMIT, 10);
 	assert(route_map_add_match(index, "evpn rd", "65002:1", RMAP_EVENT_MATCH_ADDED) ==
 	       RMAP_COMPILE_SUCCESS);
-	assert(peer_route_map_set(peer_a, AFI_L2VPN, SAFI_EVPN, RMAP_IN, "BY-RD",
-				  route_map_lookup_by_name("BY-RD")) == 0);
+	assert(peer_route_map_set(peer_a, AFI_L2VPN, SAFI_EVPN, RMAP_IN, "BY-RD") == 0);
 	assert(str2prefix_rd("65002:1", &prd));
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
 	for (i = 0; i < array_size(prefixes); i++) {
@@ -1687,8 +1686,7 @@ static void af_pmax_replaced_case(void)
 
 	index = route_map_index_get(route_map_get("NONE-IN"), RMAP_DENY, 10);
 	assert(index);
-	assert(peer_route_map_set(peer_a, AFI_IP, SAFI_UNICAST, RMAP_IN, "NONE-IN",
-				  route_map_lookup_by_name("NONE-IN")) == 0);
+	assert(peer_route_map_set(peer_a, AFI_IP, SAFI_UNICAST, RMAP_IN, "NONE-IN") == 0);
 	assert(str2prefix("203.0.113.0/24", &p));
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
 	dest = bgp_afi_node_get(bgp->rib[AFI_IP][SAFI_UNICAST], AFI_IP, SAFI_UNICAST, &p, NULL);
@@ -1746,8 +1744,7 @@ static void af_pmax_evpn_vni_case(void)
 	index = route_map_index_get(route_map_get("BY-VNI"), RMAP_PERMIT, 10);
 	assert(route_map_add_match(index, "evpn vni", "100", RMAP_EVENT_MATCH_ADDED) ==
 	       RMAP_COMPILE_SUCCESS);
-	assert(peer_route_map_set(peer_a, AFI_L2VPN, SAFI_EVPN, RMAP_IN, "BY-VNI",
-				  route_map_lookup_by_name("BY-VNI")) == 0);
+	assert(peer_route_map_set(peer_a, AFI_L2VPN, SAFI_EVPN, RMAP_IN, "BY-VNI") == 0);
 	assert(str2prefix_rd("65002:1", &prd));
 	bgp_attr_default_set(&attr, bgp, BGP_ORIGIN_IGP);
 	attr.encap_tunneltype = BGP_ENCAP_TYPE_VXLAN;

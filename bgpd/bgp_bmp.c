@@ -69,8 +69,7 @@ DEFINE_MTYPE_STATIC(BMP, BMP_CONN,	"BMP connection state");
 DEFINE_MTYPE_STATIC(BMP, BMP_TARGETS,	"BMP targets");
 DEFINE_MTYPE_STATIC(BMP, BMP_TARGETSNAME, "BMP targets name");
 DEFINE_MTYPE_STATIC(BMP, BMP_LISTENER,	"BMP listener");
-DEFINE_MTYPE_STATIC(BMP, BMP_ACTIVE,	"BMP active connection config");
-DEFINE_MTYPE_STATIC(BMP, BMP_ACLNAME,	"BMP access-list name");
+DEFINE_MTYPE_STATIC(BMP, BMP_ACTIVE, "BMP active connection config");
 DEFINE_MTYPE_STATIC(BMP, BMP_INITIATION, "BMP initiation information");
 DEFINE_MTYPE_STATIC(BMP, BMP_QUEUE,	"BMP update queue item");
 DEFINE_MTYPE_STATIC(BMP, BMP,		"BMP instance state");
@@ -2565,10 +2564,10 @@ static struct bmp *bmp_open(struct bmp_targets *bt, int bmp_sock)
 	acl = NULL;
 	switch (p.family) {
 	case AF_INET:
-		acl = access_list_lookup(AFI_IP, bt->acl_name);
+		acl = bgp_dlist_list(&bt->acl);
 		break;
 	case AF_INET6:
-		acl = access_list_lookup(AFI_IP6, bt->acl6_name);
+		acl = bgp_dlist_list(&bt->acl6);
 		break;
 	default:
 		break;
@@ -3114,8 +3113,8 @@ void bmp_targets_put(struct bmp_targets *bt)
 	bmp_rbtree_fini(&bt->locupdhash);
 	bmp_fanq_fini(&bt->mirrorq);
 
-	XFREE(MTYPE_BMP_ACLNAME, bt->acl_name);
-	XFREE(MTYPE_BMP_ACLNAME, bt->acl6_name);
+	bgp_dlist_bind(&bt->acl, AFI_IP, NULL);
+	bgp_dlist_bind(&bt->acl6, AFI_IP6, NULL);
 	XFREE(MTYPE_BMP_INITIATION, bt->sysdescr);
 	XFREE(MTYPE_BMP_INITIATION, bt->sysname);
 	bmp_session_fini(&bt->sessions);
@@ -3538,11 +3537,7 @@ void bmp_targets_sweep(struct bgp *bgp, bool (*keep)(const char *name, void *arg
 
 void bmp_targets_acl_set(struct bmp_targets *bt, bool ipv6, const char *name)
 {
-	char **what = ipv6 ? &bt->acl6_name : &bt->acl_name;
-
-	XFREE(MTYPE_BMP_ACLNAME, *what);
-	if (name)
-		*what = XSTRDUP(MTYPE_BMP_ACLNAME, name);
+	bgp_dlist_bind(ipv6 ? &bt->acl6 : &bt->acl, ipv6 ? AFI_IP6 : AFI_IP, name);
 }
 
 bool bmp_targets_initiation_set(struct bmp_targets *bt, bool sysname, const char *text)
@@ -3915,10 +3910,10 @@ static int bmp_config_write(struct bgp *bgp, struct vty *vty)
 	frr_each(bmp_targets, &bmpbgp->targets, bt) {
 		vty_out(vty, " !\n bmp targets %s\n", bt->name);
 
-		if (bt->acl6_name)
-			vty_out(vty, "  ipv6 access-list %s\n", bt->acl6_name);
-		if (bt->acl_name)
-			vty_out(vty, "  ip access-list %s\n", bt->acl_name);
+		if (bt->acl6.name)
+			vty_out(vty, "  ipv6 access-list %s\n", bt->acl6.name);
+		if (bt->acl.name)
+			vty_out(vty, "  ip access-list %s\n", bt->acl.name);
 		if (bt->sysdescr)
 			vty_out(vty, "  bmp initiation sysDescr %s\n", bt->sysdescr);
 		if (bt->sysname)

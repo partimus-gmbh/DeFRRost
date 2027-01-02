@@ -36,8 +36,7 @@
 #include "ospf6_nssa.h"
 #include "ospf6d/ospf6_area_clippy.c"
 
-DEFINE_MTYPE_STATIC(OSPF6D, OSPF6_AREA,      "OSPF6 area");
-DEFINE_MTYPE_STATIC(OSPF6D, OSPF6_PLISTNAME, "Prefix list name");
+DEFINE_MTYPE_STATIC(OSPF6D, OSPF6_AREA, "OSPF6 area");
 
 int str2area_id(const char *str, uint32_t *area_id, int *area_id_fmt)
 {
@@ -382,6 +381,11 @@ void ospf6_area_delete(struct ospf6_area *oa)
 		oa->ospf6->backbone = NULL;
 	oa->ospf6 = NULL;
 
+	access_list_release(oa->export_list);
+	access_list_release(oa->import_list);
+	prefix_list_release(oa->plist_in);
+	prefix_list_release(oa->plist_out);
+
 	/* free area */
 	XFREE(MTYPE_OSPF6_AREA, oa);
 }
@@ -390,7 +394,7 @@ void ospf6_area_no_config_delete(struct ospf6_area *oa)
 {
 	if ((oa->if_list->count == 0) && (oa->range_table->count == 0) &&
 	    (oa->nssa_range_table->count == 0) && !IS_AREA_STUB(oa) && !IS_AREA_NSSA(oa) &&
-	    !PREFIX_NAME_IN(oa) && !PREFIX_NAME_OUT(oa) && !IMPORT_NAME(oa) && !EXPORT_NAME(oa)) {
+	    !oa->plist_in && !oa->plist_out && !oa->import_list && !oa->export_list) {
 		ospf6_area_disable(oa);
 		ospf6_area_delete(oa);
 	}
@@ -741,18 +745,16 @@ void ospf6_area_config_write(struct vty *vty, struct ospf6 *ospf6)
 			}
 			vty_out(vty, "\n");
 		}
-		if (PREFIX_NAME_IN(oa))
-			vty_out(vty, " area %s filter-list prefix %s in\n",
-				oa->name, PREFIX_NAME_IN(oa));
-		if (PREFIX_NAME_OUT(oa))
-			vty_out(vty, " area %s filter-list prefix %s out\n",
-				oa->name, PREFIX_NAME_OUT(oa));
-		if (IMPORT_NAME(oa))
-			vty_out(vty, " area %s import-list %s\n", oa->name,
-				IMPORT_NAME(oa));
-		if (EXPORT_NAME(oa))
-			vty_out(vty, " area %s export-list %s\n", oa->name,
-				EXPORT_NAME(oa));
+		if (oa->plist_in)
+			vty_out(vty, " area %s filter-list prefix %s in\n", oa->name,
+				prefix_list_name(oa->plist_in));
+		if (oa->plist_out)
+			vty_out(vty, " area %s filter-list prefix %s out\n", oa->name,
+				prefix_list_name(oa->plist_out));
+		if (oa->import_list)
+			vty_out(vty, " area %s import-list %s\n", oa->name, oa->import_list->name);
+		if (oa->export_list)
+			vty_out(vty, " area %s export-list %s\n", oa->name, oa->export_list->name);
 	}
 }
 
@@ -773,24 +775,13 @@ DEFUN (area_filter_list,
 	char *plistname = argv[4]->arg;
 
 	struct ospf6_area *area;
-	struct prefix_list *plist;
 
 	VTY_DECLVAR_CONTEXT(ospf6, ospf6);
 
 	OSPF6_CMD_AREA_GET(areaid, area, ospf6);
 
-	plist = prefix_list_lookup(AFI_IP6, plistname);
-	if (strmatch(inout, "in")) {
-		PREFIX_LIST_IN(area) = plist;
-		XFREE(MTYPE_OSPF6_PLISTNAME, PREFIX_NAME_IN(area));
-		PREFIX_NAME_IN(area) =
-			XSTRDUP(MTYPE_OSPF6_PLISTNAME, plistname);
-	} else {
-		PREFIX_LIST_OUT(area) = plist;
-		XFREE(MTYPE_OSPF6_PLISTNAME, PREFIX_NAME_OUT(area));
-		PREFIX_NAME_OUT(area) =
-			XSTRDUP(MTYPE_OSPF6_PLISTNAME, plistname);
-	}
+	prefix_list_bind(strmatch(inout, "in") ? &area->plist_in : &area->plist_out, AFI_IP6,
+			 plistname);
 
 	/* Redo summaries if required */
 	if (ospf6_check_and_set_router_abr(area->ospf6))
@@ -817,25 +808,15 @@ DEFUN (no_area_filter_list,
 	char *plistname = argv[5]->arg;
 
 	struct ospf6_area *area;
+	struct prefix_list **held;
 
 	VTY_DECLVAR_CONTEXT(ospf6, ospf6);
 	OSPF6_CMD_AREA_GET(areaid, area, ospf6);
 
-	if (strmatch(inout, "in")) {
-		if (PREFIX_NAME_IN(area))
-			if (!strmatch(PREFIX_NAME_IN(area), plistname))
-				return CMD_SUCCESS;
-
-		PREFIX_LIST_IN(area) = NULL;
-		XFREE(MTYPE_OSPF6_PLISTNAME, PREFIX_NAME_IN(area));
-	} else {
-		if (PREFIX_NAME_OUT(area))
-			if (!strmatch(PREFIX_NAME_OUT(area), plistname))
-				return CMD_SUCCESS;
-
-		XFREE(MTYPE_OSPF6_PLISTNAME, PREFIX_NAME_OUT(area));
-		PREFIX_LIST_OUT(area) = NULL;
-	}
+	held = strmatch(inout, "in") ? &area->plist_in : &area->plist_out;
+	if (*held && !strmatch(prefix_list_name(*held), plistname))
+		return CMD_SUCCESS;
+	prefix_list_bind(held, AFI_IP6, NULL);
 
 	/* Redo summaries if required */
 	if (ospf6_check_and_set_router_abr(area->ospf6))
@@ -857,19 +838,8 @@ void ospf6_filter_update(struct access_list *access)
 		bool update = false;
 
 		for (ALL_LIST_ELEMENTS_RO(ospf6->area_list, n, oa)) {
-			if (IMPORT_NAME(oa)
-			    && strcmp(IMPORT_NAME(oa), access->name) == 0) {
-				IMPORT_LIST(oa) = access_list_lookup(
-					AFI_IP6, IMPORT_NAME(oa));
+			if (oa->import_list == access || oa->export_list == access)
 				update = true;
-			}
-
-			if (EXPORT_NAME(oa)
-			    && strcmp(EXPORT_NAME(oa), access->name) == 0) {
-				EXPORT_LIST(oa) = access_list_lookup(
-					AFI_IP6, EXPORT_NAME(oa));
-				update = true;
-			}
 		}
 
 		if (update && ospf6_check_and_set_router_abr(ospf6))
@@ -883,32 +853,18 @@ void ospf6_plist_update(struct prefix_list *plist)
 	struct ospf6_area *oa;
 	struct listnode *n, *ifn;
 	struct ospf6_interface *oi;
-	const char *name = prefix_list_name(plist);
 	struct ospf6 *ospf6 = NULL;
-
-	if (prefix_list_afi(plist) != AFI_IP6)
-		return;
 
 	for (ALL_LIST_ELEMENTS(om6->ospf6, node, nnode, ospf6)) {
 		bool update = false;
 
 		for (ALL_LIST_ELEMENTS_RO(ospf6->area_list, n, oa)) {
 			for (ALL_LIST_ELEMENTS_RO(oa->if_list, ifn, oi))
-				if (oi->plist_name && !strcmp(oi->plist_name, name))
+				if (oi->plist == plist)
 					ospf6_interface_advertise_update(oi);
 
-			if (PREFIX_NAME_IN(oa)
-			    && !strcmp(PREFIX_NAME_IN(oa), name)) {
-				PREFIX_LIST_IN(oa) = prefix_list_lookup(
-					AFI_IP6, PREFIX_NAME_IN(oa));
+			if (oa->plist_in == plist || oa->plist_out == plist)
 				update = true;
-			}
-			if (PREFIX_NAME_OUT(oa)
-			    && !strcmp(PREFIX_NAME_OUT(oa), name)) {
-				PREFIX_LIST_OUT(oa) = prefix_list_lookup(
-					AFI_IP6, PREFIX_NAME_OUT(oa));
-				update = true;
-			}
 		}
 
 		if (update && ospf6_check_and_set_router_abr(ospf6))
@@ -928,20 +884,12 @@ DEFUN (area_import_list,
 	int idx_ipv4 = 1;
 	int idx_name = 3;
 	struct ospf6_area *area;
-	struct access_list *list;
 
 	VTY_DECLVAR_CONTEXT(ospf6, ospf6);
 
 	OSPF6_CMD_AREA_GET(argv[idx_ipv4]->arg, area, ospf6);
 
-	list = access_list_lookup(AFI_IP6, argv[idx_name]->arg);
-
-	IMPORT_LIST(area) = list;
-
-	if (IMPORT_NAME(area))
-		free(IMPORT_NAME(area));
-
-	IMPORT_NAME(area) = strdup(argv[idx_name]->arg);
+	access_list_bind(&area->import_list, AFI_IP6, argv[idx_name]->arg);
 	if (ospf6_check_and_set_router_abr(area->ospf6))
 		ospf6_schedule_abr_task(ospf6);
 
@@ -965,12 +913,7 @@ DEFUN (no_area_import_list,
 
 	OSPF6_CMD_AREA_GET(argv[idx_ipv4]->arg, area, ospf6);
 
-	IMPORT_LIST(area) = NULL;
-
-	if (IMPORT_NAME(area))
-		free(IMPORT_NAME(area));
-
-	IMPORT_NAME(area) = NULL;
+	access_list_bind(&area->import_list, AFI_IP6, NULL);
 	if (ospf6_check_and_set_router_abr(area->ospf6))
 		ospf6_schedule_abr_task(ospf6);
 
@@ -992,20 +935,12 @@ DEFUN (area_export_list,
 	int idx_ipv4 = 1;
 	int idx_name = 3;
 	struct ospf6_area *area;
-	struct access_list *list;
 
 	VTY_DECLVAR_CONTEXT(ospf6, ospf6);
 
 	OSPF6_CMD_AREA_GET(argv[idx_ipv4]->arg, area, ospf6);
 
-	list = access_list_lookup(AFI_IP6, argv[idx_name]->arg);
-
-	EXPORT_LIST(area) = list;
-
-	if (EXPORT_NAME(area))
-		free(EXPORT_NAME(area));
-
-	EXPORT_NAME(area) = strdup(argv[idx_name]->arg);
+	access_list_bind(&area->export_list, AFI_IP6, argv[idx_name]->arg);
 
 	/* Redo summaries if required */
 	if (ospf6_check_and_set_router_abr(area->ospf6))
@@ -1031,12 +966,7 @@ DEFUN (no_area_export_list,
 
 	OSPF6_CMD_AREA_GET(argv[idx_ipv4]->arg, area, ospf6);
 
-	EXPORT_LIST(area) = NULL;
-
-	if (EXPORT_NAME(area))
-		free(EXPORT_NAME(area));
-
-	EXPORT_NAME(area) = NULL;
+	access_list_bind(&area->export_list, AFI_IP6, NULL);
 	if (ospf6_check_and_set_router_abr(area->ospf6))
 		ospf6_schedule_abr_task(ospf6);
 

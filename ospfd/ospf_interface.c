@@ -72,8 +72,8 @@ int ospf_interface_neighbor_count(struct ospf_interface *oi)
 
 /*
  * Kill the neighbors the configured neighbor filter does not permit. A
- * filter whose prefix-list is absent (oi->nbr_filter NULL) permits none,
- * as ospf_read() drops their packets: the list may not have arrived yet,
+ * filter whose prefix-list nothing defines permits none, as ospf_read()
+ * drops their packets: the list may not have arrived yet,
  * and ospf_prefix_list_update() applies it when it does.
  */
 void ospf_intf_neighbor_filter_apply(struct ospf_interface *oi)
@@ -82,7 +82,7 @@ void ospf_intf_neighbor_filter_apply(struct ospf_interface *oi)
 	struct ospf_neighbor *nbr = NULL;
 	struct prefix nbr_src_prefix = { AF_INET, IPV4_MAX_BITLEN, { 0 } };
 
-	if (!OSPF_IF_PARAM(oi, nbr_filter_name))
+	if (!OSPF_IF_PARAM(oi, nbr_filter))
 		return;
 
 	/*
@@ -94,10 +94,8 @@ void ospf_intf_neighbor_filter_apply(struct ospf_interface *oi)
 		nbr = rn->info;
 		if (nbr && nbr != oi->nbr_self && nbr->state != NSM_Down) {
 			nbr_src_prefix.u.prefix4 = nbr->src;
-			if (prefix_list_apply(oi->nbr_filter,
-					      (struct prefix *)&(
-						      nbr_src_prefix)) !=
-			    PREFIX_PERMIT)
+			if (prefix_list_apply(OSPF_IF_PARAM(oi, nbr_filter),
+					      (struct prefix *)&(nbr_src_prefix)) != PREFIX_PERMIT)
 				OSPF_NSM_EVENT_EXECUTE(nbr, NSM_KillNbr);
 		}
 	}
@@ -699,7 +697,7 @@ static struct ospf_if_params *ospf_new_if_params(void)
 	UNSET_IF_PARAM(oip, if_area);
 	UNSET_IF_PARAM(oip, opaque_capable);
 	UNSET_IF_PARAM(oip, keychain_name);
-	UNSET_IF_PARAM(oip, nbr_filter_name);
+	UNSET_IF_PARAM(oip, nbr_filter);
 	UNSET_IF_PARAM(oip, dead_timer_any);
 	UNSET_IF_PARAM(oip, dscp_ospf_all);
 	UNSET_IF_PARAM(oip, dscp_low_control);
@@ -749,7 +747,7 @@ static void ospf_del_if_params(struct interface *ifp,
 {
 	list_delete(&oip->auth_crypt);
 	XFREE(MTYPE_OSPF_IF_PARAMS, oip->keychain_name);
-	XFREE(MTYPE_OSPF_IF_PARAMS, oip->nbr_filter_name);
+	prefix_list_release(oip->nbr_filter);
 	ospf_interface_disable_bfd(ifp, oip);
 	ldp_sync_info_free(&(oip->ldp_sync_info));
 	XFREE(MTYPE_OSPF_IF_PARAMS, oip);
@@ -784,7 +782,7 @@ void ospf_free_if_params(struct interface *ifp, struct in_addr addr)
 	    !OSPF_IF_PARAM_CONFIGURED(oip, opaque_capable) &&
 	    !OSPF_IF_PARAM_CONFIGURED(oip, prefix_suppression) &&
 	    !OSPF_IF_PARAM_CONFIGURED(oip, keychain_name) &&
-	    !OSPF_IF_PARAM_CONFIGURED(oip, nbr_filter_name) &&
+	    !OSPF_IF_PARAM_CONFIGURED(oip, nbr_filter) &&
 	    !OSPF_IF_PARAM_CONFIGURED(oip, dead_timer_any) &&
 	    !OSPF_IF_PARAM_CONFIGURED(oip, dscp_ospf_all) &&
 	    !OSPF_IF_PARAM_CONFIGURED(oip, dscp_low_control) &&

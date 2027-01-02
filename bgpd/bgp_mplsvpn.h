@@ -295,11 +295,10 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 	 * - Is there an RT list set?
 	 * - Is there a route-map that sets RT communities
 	 */
-	if (!ignore_export_rt_list &&
-	    !bgp_vrf->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN] &&
-	    (!bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN] ||
+	if (!ignore_export_rt_list && !bgp_vrf->vpn_policy[afi].rtlist[BGP_VPN_POLICY_DIR_TOVPN] &&
+	    (!bgp_rmap_map(&bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]) ||
 	     !bgp_route_map_has_extcommunity_rt(
-		     bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]))) {
+		     bgp_rmap_map(&bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])))) {
 		if (pmsg)
 			*pmsg = "rtlist tovpn not defined";
 		return 0;
@@ -314,8 +313,8 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 	}
 
 	/* Is a route-map specified, but not defined? */
-	if (bgp_vrf->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_TOVPN] &&
-		!bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]) {
+	if (bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN].name &&
+	    !bgp_rmap_map(&bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])) {
 		if (pmsg)
 			*pmsg = "route-map tovpn named but not defined";
 		return 0;
@@ -350,8 +349,8 @@ static inline int vpn_leak_to_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 	return 1;
 }
 
-static inline int vpn_leak_from_vpn_active(struct bgp *bgp_vrf, afi_t afi,
-					   const char **pmsg)
+/* bgp_vrf imports from the VPN, but for a route-map that it names and nothing defines. */
+static inline int vpn_leak_from_vpn_wanted(struct bgp *bgp_vrf, afi_t afi, const char **pmsg)
 {
 	/* first: no policy written into an instance that ends starts an import */
 	if (CHECK_FLAG(bgp_vrf->vpn_policy[afi].flags, BGP_VPN_POLICY_FROMVPN_ENDED)) {
@@ -388,10 +387,17 @@ static inline int vpn_leak_from_vpn_active(struct bgp *bgp_vrf, afi_t afi,
 			*pmsg = "rtlist fromvpn not defined";
 		return 0;
 	}
+	return 1;
+}
+
+static inline int vpn_leak_from_vpn_active(struct bgp *bgp_vrf, afi_t afi, const char **pmsg)
+{
+	if (!vpn_leak_from_vpn_wanted(bgp_vrf, afi, pmsg))
+		return 0;
 
 	/* Is a route-map specified, but not defined? */
-	if (bgp_vrf->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN] &&
-		!bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN]) {
+	if (bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].name &&
+	    !bgp_rmap_map(&bgp_vrf->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN])) {
 		if (pmsg)
 			*pmsg = "route-map fromvpn named but not defined";
 		return 0;
@@ -411,9 +417,9 @@ static inline void vpn_leak_prechange(enum vpn_policy_direction direction,
 	if (!bgp_vpn)
 		return;
 
+	/* whether the route-map was there when the imports were made is not known here */
 	if ((direction == BGP_VPN_POLICY_DIR_FROMVPN) &&
-		vpn_leak_from_vpn_active(bgp_vrf, afi, NULL)) {
-
+	    vpn_leak_from_vpn_wanted(bgp_vrf, afi, NULL)) {
 		vpn_leak_to_vrf_withdraw_all(bgp_vrf, afi);
 		/*
 		 * an import that was active goes: the

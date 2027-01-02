@@ -7,9 +7,9 @@
  *   and a value-only edit (goto) is a change of its map;
  * - a list or a map deleted in a transaction is handed to its delete hook
  *   with its name, while a lookup by the name finds nothing;
- * - a map deleted in one transaction and made again in the next while the
- *   daemon's delayed update is pending is two objects until the update,
- *   which calls the daemon once for the name and frees the deleted one;
+ * - a name that goes and comes again is the object it was, also while the
+ *   daemon's delayed update of a map is pending, which calls the daemon
+ *   once for the name;
  * - an aborted transaction calls no hook;
  * - the applied hook runs once per applied transaction, after the
  *   finishes and before any policy hook;
@@ -31,6 +31,7 @@
 #include <zebra.h>
 
 #include "command.h"
+#include "darr.h"
 #include "debug.h"
 #include "filter.h"
 #include "frrevent.h"
@@ -41,85 +42,25 @@
 #include "prefix.h"
 #include "printfrr.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "vty.h"
 #include "yang.h"
 
 static struct event_loop *master;
 
-/* The metric-type set clauses, as a daemon of OSPF registers them. */
-static int metric_type_modify(struct nb_cb_modify_args *args)
-{
-	struct routemap_hook_context *rhc;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-	rhc = nb_running_get_entry(args->dnode, NULL, true);
-	rhc->rhc_shook = generic_set_delete;
-	rhc->rhc_rule = "metric-type";
-	rhc->rhc_event = RMAP_EVENT_SET_DELETED;
-	if (generic_set_add(rhc->rhc_rmi, "metric-type", yang_dnode_get_string(args->dnode, NULL),
-			    args->errmsg, args->errmsg_len) != CMD_SUCCESS)
-		return NB_ERR_INCONSISTENCY;
-	return NB_OK;
-}
-
-static int metric_type_destroy(struct nb_cb_destroy_args *args)
-{
-	return lib_route_map_entry_set_destroy(args);
-}
-
-static int no_op_modify(struct nb_cb_modify_args *args)
-{
-	return NB_OK;
-}
-
-static int no_op_destroy(struct nb_cb_destroy_args *args)
-{
-	return NB_OK;
-}
-
-#define RMAP_SET_ACTION "/frr-route-map:lib/route-map/entry/set-action/rmap-set-action/"
-
+/* The modules of the clauses, which the maps are built from. */
 static const struct frr_yang_module_info test_ospf_route_map_info = {
 	.name = "frr-ospf-route-map",
-	.nodes = {
-		{
-			.xpath = RMAP_SET_ACTION "frr-ospf-route-map:metric-type",
-			.cbs = {
-				.modify = metric_type_modify,
-				.destroy = metric_type_destroy,
-			}
-		},
-		{
-			.xpath = NULL,
-		},
-	}
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
 };
 
 static const struct frr_yang_module_info test_ospf6_route_map_info = {
 	.name = "frr-ospf6-route-map",
-	.nodes = {
-		{
-			.xpath = RMAP_SET_ACTION "frr-ospf6-route-map:ipv6-address",
-			.cbs = {
-				.modify = no_op_modify,
-				.destroy = no_op_destroy,
-			}
-		},
-		{
-			.xpath = RMAP_SET_ACTION "frr-ospf6-route-map:metric-type",
-			.cbs = {
-				.modify = metric_type_modify,
-				.destroy = metric_type_destroy,
-			}
-		},
-		{
-			.xpath = NULL,
-		},
-	}
+	.ignore_cfg_cbs = true,
+	.nodes = { { .xpath = NULL } },
 };
 
-/* zebra's clauses: taken, not applied */
 static const struct frr_yang_module_info test_zebra_route_map_info = {
 	.name = "frr-zebra-route-map",
 	.ignore_cfg_cbs = true,
@@ -195,10 +136,19 @@ static void plist_q(struct prefix_list *plist)
 		q_calls_ipv6++;
 }
 
+/* the next call of the hook takes a hold of its own, in which the list N3 changes */
+static bool hold_in_hook;
+
 static void plist_add(struct prefix_list *plist)
 {
 	plist_add_calls++;
 	plist_q(plist);
+	if (!hold_in_hook)
+		return;
+	hold_in_hook = false;
+	policy_hold_begin();
+	policy_hold_record(POLICY_PREFIX_LIST, AFI_IP, "N3");
+	policy_hold_end(NULL, running_config->dnode);
 }
 
 static void plist_delete(struct prefix_list *plist)
@@ -423,6 +373,66 @@ static void once_per_name_cases(void)
 	check("hold: that leaf made implicit again calls no hook", ok && hook_calls() == 0);
 }
 
+/* A filter a neighbor sent, under the name of a list that M names, is no list of M. */
+static void received_list_cases(void)
+{
+	struct orf_prefix orfp = { .seq = 5 };
+	unsigned int calls;
+	bool set;
+
+	str2prefix("10.0.9.0/24", &orfp.p);
+	reset_counts();
+	set = prefix_bgp_orf_set((char *)"P", AFI_IP, &orfp, 1, 1) == CMD_SUCCESS;
+	calls = hook_calls();
+	check("object: a received filter is a list of its own beside the configured one",
+	      set && prefix_bgp_orf_lookup(AFI_IP, "P") &&
+		      prefix_bgp_orf_lookup(AFI_IP, "P") != prefix_list_lookup(AFI_IP, "P"));
+	prefix_bgp_orf_remove_all(AFI_IP, (char *)"P");
+	printf("   hook calls when it comes %u, when it is gone %u\n", calls, hook_calls() - calls);
+	check("object: a received filter changes no map that names a configured list",
+	      hook_calls() == 0 && !prefix_bgp_orf_lookup(AFI_IP, "P") &&
+		      prefix_list_lookup(AFI_IP, "P"));
+}
+
+#define N_LIST(n) "/frr-filter:lib/prefix-list[type='ipv4'][name='N" n "']"
+
+/* A hook that takes a hold of its own while others wait for their call. */
+static void hold_in_hook_cases(void)
+{
+	static const char *const lists[] = { N_LIST("1"), N_LIST("2"), N_LIST("3") };
+	unsigned int calls[2], i, dispatched;
+	struct nb_config *candidate;
+	char xpath[XPATH_MAXLEN];
+
+	for (dispatched = 0; dispatched < 2; dispatched++) {
+		candidate = nb_config_dup(running_config);
+		for (i = 0; i < array_size(lists); i++) {
+			snprintfrr(xpath, sizeof(xpath), "%s/entry[sequence='5']/action", lists[i]);
+			edit(candidate, NB_OP_MODIFY, xpath, "permit");
+			snprintfrr(xpath, sizeof(xpath), "%s/entry[sequence='5']/any", lists[i]);
+			edit(candidate, NB_OP_CREATE_EXCL, xpath, NULL);
+		}
+		commit(candidate);
+		candidate = nb_config_dup(running_config);
+		edit(candidate, NB_OP_MODIFY, N_LIST("1") "/entry[sequence='5']/action", "deny");
+		edit(candidate, NB_OP_MODIFY, N_LIST("2") "/entry[sequence='5']/action", "deny");
+		reset_counts();
+		hold_in_hook = true;
+		dispatch_at_applied = dispatched;
+		commit(candidate);
+		dispatch_at_applied = false;
+		calls[dispatched] = plist_add_calls;
+		candidate = nb_config_dup(running_config);
+		for (i = 0; i < array_size(lists); i++)
+			edit(candidate, NB_OP_DESTROY, lists[i], NULL);
+		commit(candidate);
+	}
+	printf("   calls of the add hook %u, with a dispatch %u\n", calls[0], calls[1]);
+	check("hold: a hold inside a hook calls what changed in it, the others are called once",
+	      calls[0] == 3);
+	check("hold: the same inside a hook that a dispatch calls", calls[1] == 3);
+}
+
 /* An aborted transaction calls nothing. */
 static void abort_cases(void)
 {
@@ -467,17 +477,6 @@ static void kept_object_cases(void)
 		      !strcmp(rmap_deleted_name, "M") && !rmap_deleted_found);
 }
 
-static unsigned int objects_named(const char *name)
-{
-	struct route_map *map;
-	unsigned int n = 0;
-
-	for (map = route_map_master.head; map; map = map->next)
-		if (!strcmp(map->name, name))
-			n++;
-	return n;
-}
-
 static unsigned int walk_calls;
 
 static void walk_fn(char *name)
@@ -486,15 +485,195 @@ static void walk_fn(char *name)
 		walk_calls++;
 }
 
+#define S_PLIST	 "/frr-filter:lib/prefix-list[type='ipv4'][name='S']"
+#define S_ACCESS "/frr-filter:lib/access-list[type='ipv4'][name='S']"
+#define S_MAP	 "/frr-route-map:lib/route-map[name='S']"
+
+/*
+ * A name that goes and comes again, in one transaction or in several, is the
+ * object it was: whoever has its address reads what the name is now.
+ */
+static void same_object_cases(void)
+{
+	struct nb_config *candidate = nb_config_dup(running_config);
+	struct access_list *access;
+	struct prefix_list *plist;
+	struct route_map *map;
+
+	edit(candidate, NB_OP_MODIFY, S_PLIST "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, S_PLIST "/entry[sequence='5']/ipv4-prefix", "10.0.1.0/24");
+	edit(candidate, NB_OP_MODIFY, S_ACCESS "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, S_ACCESS "/entry[sequence='5']/ipv4-prefix", "10.0.1.0/24");
+	edit(candidate, NB_OP_MODIFY, S_MAP "/entry[sequence='10']/action", "permit");
+	commit(candidate);
+	plist = prefix_list_lookup(AFI_IP, "S");
+	access = access_list_lookup(AFI_IP, "S");
+	map = route_map_lookup_by_name("S");
+	/* the update that is pending has the map in hand between the transactions */
+	route_map_mark_updated("S");
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, S_PLIST, NULL);
+	edit(candidate, NB_OP_DESTROY, S_ACCESS, NULL);
+	edit(candidate, NB_OP_DESTROY, S_MAP, NULL);
+	edit(candidate, NB_OP_MODIFY, S_PLIST "/entry[sequence='6']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, S_PLIST "/entry[sequence='6']/ipv4-prefix", "10.0.2.0/24");
+	edit(candidate, NB_OP_MODIFY, S_ACCESS "/entry[sequence='6']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, S_ACCESS "/entry[sequence='6']/ipv4-prefix", "10.0.2.0/24");
+	edit(candidate, NB_OP_MODIFY, S_MAP "/entry[sequence='20']/action", "deny");
+	commit(candidate);
+	check("object: a prefix list whose entries are all exchanged is the same one",
+	      plist && prefix_list_lookup(AFI_IP, "S") == plist);
+	check("object: an access list whose entries are all exchanged is the same one",
+	      access && access_list_lookup(AFI_IP, "S") == access);
+	check("object: a map whose entries are all exchanged is the same one",
+	      map && route_map_lookup_by_name("S") == map);
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, S_MAP, NULL);
+	commit(candidate);
+	check("object: a map that is gone is not found while an update is pending",
+	      !route_map_lookup_by_name("S"));
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, S_MAP "/entry[sequence='30']/action", "permit");
+	commit(candidate);
+	check("object: a map made again while an update is pending is the same one",
+	      map && route_map_lookup_by_name("S") == map);
+	route_map_walk_update_list(walk_fn);
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, S_PLIST, NULL);
+	edit(candidate, NB_OP_DESTROY, S_ACCESS, NULL);
+	edit(candidate, NB_OP_DESTROY, S_MAP, NULL);
+	commit(candidate);
+	check("object: what nobody has in hand is gone with its definition",
+	      !prefix_list_lookup(AFI_IP, "S") && !access_list_lookup(AFI_IP, "S") &&
+		      !route_map_lookup_by_name("S") && route_map_mark_updated("S") != 0);
+}
+
+#define H_MAP "/frr-route-map:lib/route-map[name='H']"
+
+/* A user that holds a map by its name, before it is there and after it is gone. */
+static void holder_cases(void)
+{
+	struct route_map *held = route_map_hold("H");
+	struct nb_config *candidate;
+	struct prefix p;
+	bool ok;
+
+	str2prefix("10.0.1.0/24", &p);
+	check("holder: a name that nothing defines is held, and is not found",
+	      held && !route_map_live(held) && !route_map_lookup_by_name("H") &&
+		      route_map_apply(held, &p, NULL) == route_map_apply(NULL, &p, NULL));
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, H_MAP "/entry[sequence='10']/action", "permit");
+	commit(candidate);
+	ok = route_map_live(held) == held && route_map_lookup_by_name("H") == held &&
+	     route_map_apply(held, &p, NULL) == RMAP_PERMITMATCH;
+	check("holder: the map that comes under the name is the one held", ok);
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, H_MAP, NULL);
+	commit(candidate);
+	candidate = nb_config_dup(running_config);
+	ok = !route_map_live(held) && held->holders == 1;
+	edit(candidate, NB_OP_MODIFY, H_MAP "/entry[sequence='10']/action", "deny");
+	commit(candidate);
+	check("holder: a map that goes and comes again has its user still",
+	      ok && route_map_live(held) == held && held->holders == 1 &&
+		      route_map_apply(held, &p, NULL) == RMAP_DENYMATCH);
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, H_MAP, NULL);
+	commit(candidate);
+	route_map_release(held);
+	route_map_release(NULL);
+	/* -1: there is no map of the name any more */
+	check("holder: the map goes with its last user", route_map_mark_updated("H") == -1);
+}
+
+#define H_PLIST "/frr-filter:lib/prefix-list[type='ipv4'][name='H']"
+#define H_ALIST "/frr-filter:lib/access-list[type='ipv4'][name='H']"
+
+static bool h_lists_exist(void)
+{
+	return policy_object_find(POLICY_PREFIX_LIST, AFI_IP, POLICY_SPACE_CONFIG, "H") ||
+	       policy_object_find(POLICY_ACCESS_LIST, AFI_IP, POLICY_SPACE_CONFIG, "H");
+}
+
+/* Users that hold a list by its name, before it is there and after it is gone. */
+static void list_holder_cases(void)
+{
+	struct prefix_list *plist = prefix_list_hold(AFI_IP, "H"), *moved = NULL;
+	struct access_list *access = access_list_hold(AFI_IP, "H"), *amoved = NULL;
+	struct route_map *map = NULL;
+	struct nb_config *candidate;
+	struct prefix p;
+	char name[8];
+	bool ok;
+
+	str2prefix("10.0.1.0/24", &p);
+	check("holder: a list that nothing defines is held, denies and is not found",
+	      !prefix_list_live(plist) && !prefix_list_lookup(AFI_IP, "H") &&
+		      prefix_list_apply(plist, &p) == PREFIX_DENY && !access_list_live(access) &&
+		      !access_list_lookup(AFI_IP, "H") &&
+		      access_list_apply(access, &p) == FILTER_DENY);
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_MODIFY, H_PLIST "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, H_PLIST "/entry[sequence='5']/ipv4-prefix", "10.0.1.0/24");
+	edit(candidate, NB_OP_MODIFY, H_ALIST "/entry[sequence='5']/action", "permit");
+	edit(candidate, NB_OP_MODIFY, H_ALIST "/entry[sequence='5']/ipv4-prefix", "10.0.1.0/24");
+	commit(candidate);
+	check("holder: the list that comes under the name is the one held",
+	      prefix_list_live(plist) == plist && prefix_list_lookup(AFI_IP, "H") == plist &&
+		      prefix_list_apply(plist, &p) == PREFIX_PERMIT &&
+		      access_list_live(access) == access &&
+		      access_list_lookup(AFI_IP, "H") == access &&
+		      access_list_apply(access, &p) == FILTER_PERMIT);
+	check("holder: the list of the other family is not there",
+	      !prefix_list_lookup(AFI_IP6, "H") && !access_list_lookup(AFI_IP6, "H"));
+
+	candidate = nb_config_dup(running_config);
+	edit(candidate, NB_OP_DESTROY, H_PLIST, NULL);
+	edit(candidate, NB_OP_DESTROY, H_ALIST, NULL);
+	commit(candidate);
+	check("holder: a list that goes denies, and has its user still",
+	      !prefix_list_live(plist) && prefix_list_apply(plist, &p) == PREFIX_DENY &&
+		      !access_list_live(access) && access_list_apply(access, &p) == FILTER_DENY &&
+		      h_lists_exist());
+	prefix_list_release(plist);
+	prefix_list_release(NULL);
+	access_list_release(access);
+	access_list_release(NULL);
+	check("holder: a list goes with its last user", !h_lists_exist());
+
+	/* the name of the binding itself is a name to bind to as well */
+	snprintfrr(name, sizeof(name), "H");
+	prefix_list_bind(&moved, AFI_IP, name);
+	access_list_bind(&amoved, AFI_IP, name);
+	route_map_bind(&map, name);
+	prefix_list_bind(&moved, AFI_IP, prefix_list_name(moved));
+	access_list_bind(&amoved, AFI_IP, amoved->name);
+	route_map_bind(&map, map->name);
+	ok = !strcmp(prefix_list_name(moved), "H") && !strcmp(amoved->name, "H") &&
+	     !strcmp(map->name, "H") && map->holders == 1;
+	prefix_list_bind(&moved, AFI_IP, "H2");
+	access_list_bind(&amoved, AFI_IP, "H2");
+	route_map_bind(&map, "H2");
+	ok = ok && !strcmp(prefix_list_name(moved), "H2") && !strcmp(amoved->name, "H2") &&
+	     !strcmp(map->name, "H2") && !h_lists_exist();
+	prefix_list_bind(&moved, AFI_IP, NULL);
+	access_list_bind(&amoved, AFI_IP, "");
+	route_map_bind(&map, NULL);
+	check("holder: a binding moves to a name, to its own one and to none",
+	      ok && !moved && !amoved && !map);
+}
+
 /*
  * A delayed update pending while the map is deleted, made again and
- * deleted again: every object of the name stays until the update, which
- * acts on the name once, then none is left.
+ * deleted again: it acts on the name once, then the name is gone.
  */
 static void delayed_update_twice_cases(void)
 {
 	struct nb_config *candidate = nb_config_dup(running_config);
-	unsigned int before, after;
 
 	edit(candidate, NB_OP_MODIFY,
 	     "/frr-route-map:lib/route-map[name='N']/entry[sequence='30']/action", "permit");
@@ -514,23 +693,18 @@ static void delayed_update_twice_cases(void)
 	commit(candidate);
 	rmap_delete_marks = false;
 
-	before = objects_named("N");
+	check("hold: a map that is deleted, made again and deleted is not found",
+	      !route_map_lookup_by_name("N"));
 	walk_calls = 0;
 	route_map_walk_update_list(walk_fn);
-	after = objects_named("N");
-	printf("   delete, make, delete: objects named N before the update %u, after %u, update calls %u\n",
-	       before, after, walk_calls);
-	check("hold: delete, make again, delete with the update pending keeps both until it",
-	      before == 2 && !route_map_lookup_by_name("N"));
-	check("hold: that update calls the daemon once and frees both",
-	      walk_calls == 1 && after == 0);
+	check("hold: the update calls the daemon once and the name is gone",
+	      walk_calls == 1 && route_map_mark_updated("N") != 0);
 }
 
 /* A delayed update pending across two transactions. */
 static void delayed_update_cases(void)
 {
 	struct nb_config *candidate = nb_config_dup(running_config);
-	unsigned int before, after;
 
 	edit(candidate, NB_OP_MODIFY,
 	     "/frr-route-map:lib/route-map[name='N']/entry[sequence='10']/action", "permit");
@@ -547,17 +721,13 @@ static void delayed_update_cases(void)
 	commit(candidate);
 	rmap_delete_marks = false;
 
-	before = objects_named("N");
 	walk_calls = 0;
 	route_map_walk_update_list(walk_fn);
-	after = objects_named("N");
-	printf("   objects named N before the update %u, after %u, update calls %u\n", before,
-	       after, walk_calls);
-	check("hold: delete and make again with the update pending keeps two objects until it",
-	      before == 2 && after == 1 && route_map_lookup_by_name("N") &&
-		      route_map_lookup_by_name("N")->head &&
-		      route_map_lookup_by_name("N")->head->pref == 20);
 	check("hold: the update calls the daemon once for the name", walk_calls == 1);
+	check("hold: the map made again under a pending update has its new entry alone",
+	      route_map_lookup_by_name("N") && route_map_lookup_by_name("N")->head &&
+		      route_map_lookup_by_name("N")->head->pref == 20 &&
+		      !route_map_lookup_by_name("N")->head->next);
 }
 
 /* An entry with a clause the process does not apply. */
@@ -568,11 +738,11 @@ static void foreign_clause_cases(void)
 	struct prefix p;
 	route_map_result_t sole, later;
 
-	/* no hook for match tag is registered here: the clause is foreign */
+	/* a clause of zebra, which this process is not */
 	edit(candidate, NB_OP_MODIFY,
 	     "/frr-route-map:lib/route-map[name='F']/entry[sequence='10']/action", "permit");
 	edit(candidate, NB_OP_MODIFY,
-	     "/frr-route-map:lib/route-map[name='F']/entry[sequence='10']/match-condition[condition='frr-route-map:match-tag']/rmap-match-condition/tag",
+	     "/frr-route-map:lib/route-map[name='F']/entry[sequence='10']/match-condition[condition='frr-zebra-route-map:source-instance']/rmap-match-condition/frr-zebra-route-map:source-instance",
 	     "7");
 	commit(candidate);
 	str2prefix("10.0.9.0/24", &p);
@@ -590,7 +760,7 @@ static void foreign_clause_cases(void)
 	      sole == RMAP_DENYMATCH);
 	check("foreign: a later entry without it still permits", later == RMAP_PERMITMATCH);
 	check("foreign: the entry counts its inactive clause",
-	      map && map->head && map->head->pref == 10 && map->head->inactive_clauses == 1);
+	      map && map->head && map->head->pref == 10 && darr_len(map->head->inactive) == 1);
 }
 
 #define Q4	      "/frr-filter:lib/prefix-list[type='ipv4'][name='Q']"
@@ -739,14 +909,15 @@ static route_map_result_t apply_9(const char *name, int *pref)
 	return route_map_apply_ext(route_map_lookup_by_name(name), &p, NULL, NULL, pref);
 }
 
-static struct routemap_hook_context *clause_rhc(const char *map, int pref)
+/* The one clause that makes the entry inactive, NULL for none. */
+static const struct route_map_inactive *entry_inactive(const char *map, int pref)
 {
 	struct route_map *m = route_map_lookup_by_name(map);
 	struct route_map_index *index;
 
 	for (index = m ? m->head : NULL; index; index = index->next)
 		if (index->pref == pref)
-			return TAILQ_FIRST(&index->rhclist);
+			return darr_len(index->inactive) == 1 ? index->inactive : NULL;
 	return NULL;
 }
 
@@ -762,7 +933,7 @@ static struct routemap_hook_context *clause_rhc(const char *map, int pref)
 static void clause_identity_cases(void)
 {
 	struct nb_config *candidate;
-	struct routemap_hook_context *rhc;
+	const struct route_map_inactive *inactive;
 	route_map_result_t ret;
 	int pref = 0;
 	bool ok;
@@ -774,12 +945,11 @@ static void clause_identity_cases(void)
 	edit(candidate, NB_OP_MODIFY, ENTRY("G", "10") OSPF_METRIC_TYPE, "type-1");
 	ok = commit(candidate) == NB_OK;
 	ret = apply_9("G", NULL);
-	rhc = clause_rhc("G", 10);
+	inactive = entry_inactive("G", 10);
 	check("identity: a foreign clause named like an installed rule makes its entry deny",
 	      ok && ret == RMAP_DENYMATCH && !metric_type_set[0]);
 	check("identity: the entry counts it as not applied here",
-	      route_map_lookup_by_name("G")->head->inactive_clauses == 1 && rhc &&
-		      rhc->rhc_inactive && !rhc->rhc_unavailable);
+	      inactive && inactive->reason == ROUTE_MAP_INACTIVE_FOREIGN);
 
 	/* the own clause of the same entry alone is applied */
 	candidate = nb_config_dup(running_config);
@@ -809,18 +979,19 @@ static void clause_identity_cases(void)
 	edit(candidate, NB_OP_MODIFY, ENTRY("G", "10") OSPF_METRIC_TYPE, "type-1");
 	check("identity: the two siblings in one entry are refused", commit(candidate) != NB_OK);
 
-	/* own, its hook registered, its rule not installed: only a snapshot takes it */
+	/* own, its rule not installed: only a snapshot takes it */
 	candidate = nb_config_dup(running_config);
 	edit(candidate, NB_OP_MODIFY, ENTRY("U", "10") "/action", "permit");
-	edit(candidate, NB_OP_MODIFY,
-	     ENTRY("U", "10") MATCH("frr-route-map:match-metric") "/metric", "5");
+	edit(candidate, NB_OP_MODIFY, ENTRY("U", "10") MATCH("frr-route-map:match-tag") "/tag",
+	     "5");
 	check("identity: an own clause without its rule is refused by a commit",
 	      commit(nb_config_dup(candidate)) != NB_OK);
 	ok = commit_ctx(candidate, true) == NB_OK;
 	ret = apply_9("U", NULL);
-	rhc = clause_rhc("U", 10);
+	inactive = entry_inactive("U", 10);
 	check("identity: in a snapshot it is taken, the entry denies, unavailable, not foreign",
-	      ok && ret == RMAP_DENYMATCH && rhc && rhc->rhc_inactive && rhc->rhc_unavailable);
+	      ok && ret == RMAP_DENYMATCH && inactive &&
+		      inactive->reason == ROUTE_MAP_INACTIVE_NO_RULE);
 
 	/* the prefix index: entry 10 has the foreign clause, 20 matches */
 	candidate = nb_config_dup(running_config);
@@ -981,31 +1152,32 @@ int main(int argc, char **argv)
 	debug_init();
 	nb_init(master, modules, array_size(modules), false);
 	route_map_init();
+	/* prefix lists, metric-type and match tag are clauses of this process */
+	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_OSPFD | ROUTEMAP_DAEMON_OSPF6D);
 	access_list_init();
 	prefix_list_init();
 
 	route_map_add_hook(rmap_add);
 	route_map_delete_hook(rmap_delete);
 	route_map_event_hook(rmap_event);
-	route_map_match_ip_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_address_prefix_list_hook(generic_match_delete);
 	route_map_install_match(&plist_match_cmd);
-	route_map_match_ipv6_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_address_prefix_list_hook(generic_match_delete);
 	route_map_install_match(&plist6_match_cmd);
 	route_map_install_match(&source_protocol_match_cmd);
 	route_map_install_set(&metric_type_set_cmd);
-	/* match metric is the process's own clause, its rule is not installed */
-	route_map_match_metric_hook(generic_match_add);
-	route_map_no_match_metric_hook(generic_match_delete);
+	/* match tag is the process's own clause, its rule is not installed */
 	prefix_list_add_hook(plist_add);
 	prefix_list_delete_hook(plist_delete);
 	hook_register(nb_transaction_applied, applied);
 
 	base_config();
 	once_per_name_cases();
+	received_list_cases();
+	hold_in_hook_cases();
 	abort_cases();
 	kept_object_cases();
+	same_object_cases();
+	holder_cases();
+	list_holder_cases();
 	delayed_update_cases();
 	delayed_update_twice_cases();
 	foreign_clause_cases();

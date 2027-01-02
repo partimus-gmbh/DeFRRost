@@ -14,6 +14,7 @@
 #include "plist.h"
 #include "plist_int.h"
 #include "filter.h"
+#include "routemap.h"
 
 #include "pimd.h"
 #include "pim_vty.h"
@@ -310,8 +311,8 @@ int pim_global_config_write_worker(struct pim_instance *pim, struct vty *vty)
 
 	writes += pim_lookup_mode_write(pim, vty);
 
-	if (pim->join_filter.rmapname) {
-		vty_out(vty, " join-filter route-map %s\n", pim->join_filter.rmapname);
+	if (pim->join_filter.rmap) {
+		vty_out(vty, " join-filter route-map %s\n", pim->join_filter.rmap->name);
 		++writes;
 	}
 
@@ -524,16 +525,16 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 	}
 
 	/* IF igmp/mld routemap */
-	if (pim_ifp->gmp_filter.rmapname) {
+	if (pim_ifp->gmp_filter.rmap) {
 		vty_out(vty, " " PIM_AF_NAME " " GM_AF_DBG " route-map %s\n",
-			pim_ifp->gmp_filter.rmapname);
+			pim_ifp->gmp_filter.rmap->name);
 		++writes;
 	}
 
 	/* IF igmp/mld access-list */
-	if (pim_ifp->gmp_filter.alistname) {
+	if (pim_ifp->gmp_filter.alist) {
 		vty_out(vty, " " PIM_AF_NAME " " GM_AF_DBG " access-list %s\n",
-			pim_ifp->gmp_filter.alistname);
+			pim_ifp->gmp_filter.alist->name);
 		++writes;
 	}
 
@@ -543,9 +544,9 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 	 * Must be emitted before 'proxy' so that on config replay
 	 * pim_if_gm_proxy_init() runs with the filter already set.
 	 */
-	if (pim_ifp->gm_proxy_filter.rmapname) {
+	if (pim_ifp->gm_proxy_filter.rmap) {
 		vty_out(vty, " " PIM_AF_NAME " " GM_AF_DBG " proxy route-map %s\n",
-			pim_ifp->gm_proxy_filter.rmapname);
+			pim_ifp->gm_proxy_filter.rmap->name);
 		++writes;
 	}
 
@@ -640,12 +641,13 @@ int pim_config_write(struct vty *vty, int writes, struct interface *ifp,
 	/* boundary */
 	if (pim_ifp->boundary_oil_plist) {
 		vty_out(vty, " " PIM_AF_NAME " multicast boundary oil %s\n",
-			pim_ifp->boundary_oil_plist);
+			prefix_list_name(pim_ifp->boundary_oil_plist));
 		++writes;
 	}
 
 	if (pim_ifp->boundary_acl) {
-		vty_out(vty, " " PIM_AF_NAME " multicast boundary %s\n", pim_ifp->boundary_acl);
+		vty_out(vty, " " PIM_AF_NAME " multicast boundary %s\n",
+			pim_ifp->boundary_acl->name);
 		++writes;
 	}
 

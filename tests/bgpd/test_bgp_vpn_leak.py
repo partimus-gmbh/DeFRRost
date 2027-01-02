@@ -20,6 +20,8 @@ for case in [
     "the copy record, the prune of the last import vrf",
     "the prune, one of two import vrf removed, the VPN table not retaining",
     "the copy record, the prune of one of two import vrf",
+    "the prune, the import map deleted, the VPN table not retaining",
+    "the copy record, the prune of an import map",
     "the leak hold, one network, the instance does not export",
     "the leak hold, one network, the instance exports",
     "the copy record, the leak hold",

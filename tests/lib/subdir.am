@@ -864,6 +864,13 @@ tests_lib_test_routemap_runtime_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_routemap_runtime_SOURCES = tests/lib/test_routemap_runtime.c
 EXTRA_DIST += tests/lib/test_routemap_runtime.py
 
+check_PROGRAMS += tests/lib/test_policy_object
+tests_lib_test_policy_object_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_policy_object_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_policy_object_LDADD = $(ALL_TESTS_LDADD)
+tests_lib_test_policy_object_SOURCES = tests/lib/test_policy_object.c
+EXTRA_DIST += tests/lib/test_policy_object.py
+
 check_PROGRAMS += tests/lib/test_policy_hold
 tests_lib_test_policy_hold_CFLAGS = $(TESTS_CFLAGS)
 tests_lib_test_policy_hold_CPPFLAGS = $(TESTS_CPPFLAGS)
@@ -921,6 +928,20 @@ tests_lib_test_profile_show_CPPFLAGS = $(TESTS_CPPFLAGS)
 tests_lib_test_profile_show_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
 tests_lib_test_profile_show_SOURCES = tests/lib/test_profile_show.c
 EXTRA_DIST += tests/lib/test_profile_show.py
+
+check_PROGRAMS += tests/lib/test_filter_build
+tests_lib_test_filter_build_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_filter_build_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_filter_build_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_filter_build_SOURCES = tests/lib/test_filter_build.c
+EXTRA_DIST += tests/lib/test_filter_build.py
+
+check_PROGRAMS += tests/lib/test_routemap_build
+tests_lib_test_routemap_build_CFLAGS = $(TESTS_CFLAGS)
+tests_lib_test_routemap_build_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_lib_test_routemap_build_LDADD = $(ALL_TESTS_LDADD) $(LIBYANG_LIBS)
+tests_lib_test_routemap_build_SOURCES = tests/lib/test_routemap_build.c
+EXTRA_DIST += tests/lib/test_routemap_build.py
 
 check_PROGRAMS += tests/lib/test_filter_forms
 tests_lib_test_filter_forms_CFLAGS = $(TESTS_CFLAGS)

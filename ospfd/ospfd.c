@@ -744,16 +744,11 @@ static void ospf_finish_final(struct ospf *ospf)
 			ospf_redist_del(ospf, i, red->instance);
 		}
 	}
-	/* the names of the distribute-lists go with the instance */
-	for (i = 0; i < ZEBRA_ROUTE_MAX; i++) {
-		free(DISTRIBUTE_NAME(ospf, i));
-		DISTRIBUTE_NAME(ospf, i) = NULL;
-		DISTRIBUTE_LIST(ospf, i) = NULL;
-	}
+	for (i = 0; i < ZEBRA_ROUTE_MAX; i++)
+		access_list_bind(&ospf->distribute_list[i], AFI_IP, NULL);
 
 	red = ospf_redist_lookup(ospf, DEFAULT_ROUTE, 0);
 	if (red) {
-		ospf_routemap_unset(red);
 		ospf_redist_del(ospf, DEFAULT_ROUTE, 0);
 		ospf_redistribute_default_set(ospf, DEFAULT_ORIGINATE_NONE, 0, 0);
 	}
@@ -1040,11 +1035,10 @@ static void ospf_area_free(struct ospf_area *area)
 	route_table_finish(area->nssa_ranges);
 	list_delete(&area->oiflist);
 
-	if (EXPORT_NAME(area))
-		free(EXPORT_NAME(area));
-
-	if (IMPORT_NAME(area))
-		free(IMPORT_NAME(area));
+	access_list_release(area->export_list);
+	access_list_release(area->import_list);
+	prefix_list_release(area->plist_in);
+	prefix_list_release(area->plist_out);
 
 	/* Cancel timer. */
 	event_cancel(&area->t_stub_router);
@@ -1061,14 +1055,12 @@ void ospf_area_check_free(struct ospf *ospf, struct in_addr area_id)
 	struct ospf_area *area;
 
 	area = ospf_area_lookup_by_area_id(ospf, area_id);
-	if (area && listcount(area->oiflist) == 0 &&
-	    area->ranges->top == NULL && area->nssa_ranges->top == NULL &&
-	    !ospf_vl_count(ospf, area) &&
+	if (area && listcount(area->oiflist) == 0 && area->ranges->top == NULL &&
+	    area->nssa_ranges->top == NULL && !ospf_vl_count(ospf, area) &&
 	    area->shortcut_configured == OSPF_SHORTCUT_DEFAULT &&
-	    area->external_routing == OSPF_AREA_DEFAULT &&
-	    area->no_summary == 0 && area->default_cost == 1 &&
-	    EXPORT_NAME(area) == NULL && IMPORT_NAME(area) == NULL &&
-	    area->auth_type == OSPF_AUTH_NULL) {
+	    area->external_routing == OSPF_AREA_DEFAULT && area->no_summary == 0 &&
+	    area->default_cost == 1 && !area->export_list && !area->import_list &&
+	    !area->plist_in && !area->plist_out && area->auth_type == OSPF_AUTH_NULL) {
 		listnode_delete(ospf->areas, area);
 		ospf_area_free(area);
 	}
@@ -1140,13 +1132,6 @@ struct ospf_interface *add_ospf_interface(struct connected *co,
 	oi->ptp_dmvpn = IF_DEF_PARAMS(co->ifp)->ptp_dmvpn;
 	oi->p2mp_delay_reflood = IF_DEF_PARAMS(co->ifp)->p2mp_delay_reflood;
 	oi->p2mp_non_broadcast = IF_DEF_PARAMS(co->ifp)->p2mp_non_broadcast;
-
-	/*
-	 * If a neighbor filter is configured, update the neighbor filter
-	 * for the interface.
-	 */
-	if (OSPF_IF_PARAM(oi, nbr_filter_name))
-		oi->nbr_filter = prefix_list_lookup(AFI_IP, OSPF_IF_PARAM(oi, nbr_filter_name));
 
 	/* Add pseudo neighbor. */
 	ospf_nbr_self_reset(oi, oi->ospf->router_id);
@@ -1879,15 +1864,7 @@ void ospf_area_nssa_default_originate_unset(struct ospf *ospf,
 int ospf_area_export_list_set(struct ospf *ospf, struct ospf_area *area,
 			      const char *list_name)
 {
-	struct access_list *list;
-	list = access_list_lookup(AFI_IP, list_name);
-
-	EXPORT_LIST(area) = list;
-
-	if (EXPORT_NAME(area))
-		free(EXPORT_NAME(area));
-
-	EXPORT_NAME(area) = strdup(list_name);
+	access_list_bind(&area->export_list, AFI_IP, list_name);
 	ospf_schedule_abr_task(ospf);
 
 	return 1;
@@ -1895,14 +1872,7 @@ int ospf_area_export_list_set(struct ospf *ospf, struct ospf_area *area,
 
 int ospf_area_export_list_unset(struct ospf *ospf, struct ospf_area *area)
 {
-
-	EXPORT_LIST(area) = 0;
-
-	if (EXPORT_NAME(area))
-		free(EXPORT_NAME(area));
-
-	EXPORT_NAME(area) = NULL;
-
+	access_list_bind(&area->export_list, AFI_IP, NULL);
 	ospf_area_check_free(ospf, area->area_id);
 
 	ospf_schedule_abr_task(ospf);
@@ -1913,15 +1883,7 @@ int ospf_area_export_list_unset(struct ospf *ospf, struct ospf_area *area)
 int ospf_area_import_list_set(struct ospf *ospf, struct ospf_area *area,
 			      const char *name)
 {
-	struct access_list *list;
-	list = access_list_lookup(AFI_IP, name);
-
-	IMPORT_LIST(area) = list;
-
-	if (IMPORT_NAME(area))
-		free(IMPORT_NAME(area));
-
-	IMPORT_NAME(area) = strdup(name);
+	access_list_bind(&area->import_list, AFI_IP, name);
 	ospf_schedule_abr_task(ospf);
 
 	return 1;
@@ -1929,12 +1891,7 @@ int ospf_area_import_list_set(struct ospf *ospf, struct ospf_area *area,
 
 int ospf_area_import_list_unset(struct ospf *ospf, struct ospf_area *area)
 {
-	IMPORT_LIST(area) = 0;
-
-	if (IMPORT_NAME(area))
-		free(IMPORT_NAME(area));
-
-	IMPORT_NAME(area) = NULL;
+	access_list_bind(&area->import_list, AFI_IP, NULL);
 	ospf_area_check_free(ospf, area->area_id);
 
 	ospf_schedule_abr_task(ospf);

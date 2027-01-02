@@ -245,12 +245,10 @@ static void route_map(void)
 	given("the route-map", route_map_add_set(index, "evpn gateway-ip ipv4", "10.0.0.9") ==
 				       RMAP_COMPILE_SUCCESS);
 	receive(0, "10.0.0.1");
-	ROUTE_MAP_IN_NAME(filter) = name;
-	ROUTE_MAP_IN(filter) = map;
+	bgp_rmap_bind(&filter->map[RMAP_IN], name);
 	stored_replay();
 	check("a route-map sets the gateway of the path", holds(0, "10.0.0.9", "10.0.0.1"));
-	ROUTE_MAP_IN_NAME(filter) = NULL;
-	ROUTE_MAP_IN(filter) = NULL;
+	bgp_rmap_bind(&filter->map[RMAP_IN], NULL);
 	stored_replay();
 	check("without it the path has the gateway received", holds(0, "10.0.0.1", "10.0.0.1"));
 	withdraw(0);

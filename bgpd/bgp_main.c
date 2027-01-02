@@ -266,8 +266,7 @@ static FRR_NORETURN void bgp_exit(int status)
 	as_list_delete_hook(NULL);
 	bgp_filter_reset();
 
-	/* reverse community_list_init */
-	community_list_terminate(bgp_clist);
+	community_list_terminate();
 
 	bgp_vrf_terminate();
 	bgp_zebra_destroy();

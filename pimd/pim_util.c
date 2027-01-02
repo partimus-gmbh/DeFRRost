@@ -216,16 +216,15 @@ bool pim_is_group_filtered(struct pim_interface *pim_ifp, pim_addr *grp, pim_add
 	pim_addr_to_prefix(&grp_pfx, *grp);
 
 	/*
-	 * Filter if either group or (S,G) are denied. A list named here that
-	 * is absent denies every group: its hook binds it on arrival
-	 * (pim_boundary_prefix_list_update(), pim_boundary_access_list_update()).
+	 * Filter if either group or (S,G) are denied. A list that nothing
+	 * defines denies every group.
 	 */
 	if (pim_ifp->boundary_oil_plist) {
-		is_filtered = prefix_list_apply_ext(pim_ifp->boundary_oil_plist_p, NULL, &grp_pfx,
+		is_filtered = prefix_list_apply_ext(pim_ifp->boundary_oil_plist, NULL, &grp_pfx,
 						    true) == PREFIX_DENY;
 		if (is_filtered && PIM_DEBUG_EVENTS) {
 			zlog_debug("Filtering group %pI4 per prefix-list %s", grp,
-				   pim_ifp->boundary_oil_plist);
+				   prefix_list_name(pim_ifp->boundary_oil_plist));
 		}
 	}
 	if (!is_filtered && pim_ifp->boundary_acl) {
@@ -233,15 +232,14 @@ bool pim_is_group_filtered(struct pim_interface *pim_ifp, pim_addr *grp, pim_add
 		if (!src)
 			src = &any_src;
 		/* S,G filtering using extended access-list syntax */
-		is_filtered = pim_access_list_apply(pim_ifp->boundary_acl_p, src, grp) ==
-			      FILTER_DENY;
+		is_filtered = pim_access_list_apply(pim_ifp->boundary_acl, src, grp) == FILTER_DENY;
 		if (is_filtered && PIM_DEBUG_EVENTS) {
 			if (pim_addr_is_any(*src)) {
 				zlog_debug("Filtering (S,G)=(*, %pI4) per access-list %s", grp,
-					   pim_ifp->boundary_acl);
+					   pim_ifp->boundary_acl->name);
 			} else {
 				zlog_debug("Filtering (S,G)=(%pI4, %pI4) per access-list %s", src,
-					   grp, pim_ifp->boundary_acl);
+					   grp, pim_ifp->boundary_acl->name);
 			}
 		}
 	}

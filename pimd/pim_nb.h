@@ -181,15 +181,6 @@ int lib_interface_pim_address_family_mroute_oif_create(struct nb_cb_create_args 
 int lib_interface_pim_address_family_mroute_oif_destroy(
 	struct nb_cb_destroy_args *args);
 
-/* frr-pim-route-map prototypes */
-int pim_route_map_match_source_modify(struct nb_cb_modify_args *args);
-int pim_route_map_match_source_v6_modify(struct nb_cb_modify_args *args);
-int pim_route_map_match_group_modify(struct nb_cb_modify_args *args);
-int pim_route_map_match_group_v6_modify(struct nb_cb_modify_args *args);
-int pim_route_map_match_interface_modify(struct nb_cb_modify_args *args);
-int pim_route_map_match_source_interface_modify(struct nb_cb_modify_args *args);
-int pim_route_map_match_list_name_modify(struct nb_cb_modify_args *args);
-
 /* frr-pim-rp prototypes*/
 int routing_control_plane_protocols_control_plane_protocol_pim_address_family_rp_static_rp_rp_list_create(
 	struct nb_cb_create_args *args);

@@ -12,15 +12,12 @@
 struct prefix_sg;
 struct route_map;
 
-PREDECL_DLIST(pim_filter_refs);
-
+/*
+ * What a filter names: held, also while nothing defines it (it matches
+ * nothing then), NULL for none. Zeroed it filters nothing.
+ */
 struct pim_filter_ref {
-	struct pim_filter_refs_item itm;
-
-	char *rmapname;
 	struct route_map *rmap;
-
-	char *alistname;
 	struct access_list *alist;
 };
 
@@ -34,10 +31,6 @@ extern bool pim_filter_match(const struct pim_filter_ref *ref, const struct pref
 
 extern void pim_sg_to_prefix(const pim_sgaddr *sg, struct prefix_sg *prefix);
 
-extern void pim_filter_ref_init(struct pim_filter_ref *ref);
 extern void pim_filter_ref_fini(struct pim_filter_ref *ref);
-extern void pim_filter_ref_set_rmap(struct pim_filter_ref *ref, const char *rmapname);
-extern void pim_filter_ref_set_alist(struct pim_filter_ref *ref, const char *alistname);
-extern void pim_filter_ref_update(void);
 
 #endif /* _PIM_ROUTEMAP_H */

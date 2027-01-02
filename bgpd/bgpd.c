@@ -143,9 +143,6 @@ struct bgp_master *bm;
 /* the generation of the last instance made (struct bgp) */
 static uint64_t bgp_generation_last;
 
-/* BGP community-list.  */
-struct community_list_handler *bgp_clist;
-
 unsigned int multipath_num = MULTIPATH_NUM;
 
 static void bgp_if_finish(struct bgp *bgp);
@@ -1779,15 +1776,6 @@ static void peer_free(struct peer *peer)
 	/* peer_delete() made it let go of its next hop */
 	assert(!peer->nht_entry);
 
-	FOREACH_AFI_SAFI (afi, safi) {
-		if (peer->filter[afi][safi].advmap.aname)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      peer->filter[afi][safi].advmap.aname);
-		if (peer->filter[afi][safi].advmap.cname)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      peer->filter[afi][safi].advmap.cname);
-	}
-
 	/* Safety-net: clean up any surviving damp config pointers */
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (peer->damp[afi][safi]) {
@@ -3244,22 +3232,6 @@ void peer_cfg_ttl_set(struct peer *peer, int cfg_ttl)
 }
 
 /*
- * Set/update a peer's allowas-in route-map name and cached pointer.
- * Pass NULL to clear an existing route-map.
- */
-static void peer_allowas_in_rmap_update(struct peer *peer, afi_t afi, safi_t safi,
-					const char *rmap_name)
-{
-	XFREE(MTYPE_ROUTE_MAP_NAME, peer->allowas_in_rmap[afi][safi].name);
-	if (rmap_name) {
-		peer->allowas_in_rmap[afi][safi].name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap_name);
-		peer->allowas_in_rmap[afi][safi].rmap = route_map_lookup_by_name(rmap_name);
-	} else {
-		peer->allowas_in_rmap[afi][safi].rmap = NULL;
-	}
-}
-
-/*
  * The one writer of what a neighbor may send with an AS of this router in the
  * path: the value and its route-map. When one of them is another now the VRFs
  * are asked again for the routes that are here, and it answers true: the caller
@@ -3274,9 +3246,7 @@ static bool peer_own_as_write(struct peer *peer, afi_t afi, safi_t safi,
 		    !before == !rmap_name && (!before || strmatch(before, rmap_name));
 
 	setting->allowance = *allowance;
-	/* also the same name: its route-map can be another one */
-	if (before != rmap_name)
-		peer_allowas_in_rmap_update(peer, afi, safi, rmap_name);
+	bgp_rmap_bind(&peer->allowas_in_rmap[afi][safi], rmap_name);
 	if (!same)
 		vpn_leak_allowance_changed(peer, afi, safi);
 	return !same;
@@ -3336,98 +3306,60 @@ static void peer_group2peer_config_copy_af(struct peer_group *group,
 		PEER_ATTR_INHERIT(peer, group, weight[afi][safi]);
 
 	/* default-originate route-map */
-	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_DEFAULT_ORIGINATE)) {
-		PEER_STR_ATTR_INHERIT(peer, group, default_rmap[afi][safi].name,
-				      MTYPE_ROUTE_MAP_NAME);
-		PEER_RMAP_ATTR_INHERIT(peer, group, default_rmap[afi][safi].map);
-	}
+	if (!CHECK_FLAG(pflags_ovrd, PEER_FLAG_DEFAULT_ORIGINATE))
+		PEER_RMAP_ATTR_INHERIT(peer, group, default_rmap[afi][safi]);
 
 	/* inbound filter apply */
 	if (!CHECK_FLAG(pfilter_ovrd[in], PEER_FT_DISTRIBUTE_LIST)) {
-		PEER_STR_ATTR_INHERIT(peer, group,
-				      filter[afi][safi].dlist[in].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, group,
-				  filter[afi][safi].dlist[in].alist);
+		bgp_dlist_bind(&peer->filter[afi][safi].dlist[in], afi,
+			       group->conf->filter[afi][safi].dlist[in].name);
 	}
 
 	if (!CHECK_FLAG(pfilter_ovrd[in], PEER_FT_PREFIX_LIST)) {
-		PEER_STR_ATTR_INHERIT(peer, group,
-				      filter[afi][safi].plist[in].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, group,
-				  filter[afi][safi].plist[in].plist);
+		bgp_plist_bind(&peer->filter[afi][safi].plist[in], afi,
+			       group->conf->filter[afi][safi].plist[in].name);
 	}
 
 	if (!CHECK_FLAG(pfilter_ovrd[in], PEER_FT_FILTER_LIST)) {
-		PEER_STR_ATTR_INHERIT(peer, group,
-				      filter[afi][safi].aslist[in].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, group,
-				  filter[afi][safi].aslist[in].aslist);
+		bgp_aslist_bind(&peer->filter[afi][safi].aslist[in],
+				group->conf->filter[afi][safi].aslist[in].name);
 	}
 
-	if (!CHECK_FLAG(pfilter_ovrd[RMAP_IN], PEER_FT_ROUTE_MAP)) {
-		PEER_STR_ATTR_INHERIT(peer, group,
-				      filter[afi][safi].map[in].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].map[RMAP_IN].map);
-	}
+	if (!CHECK_FLAG(pfilter_ovrd[RMAP_IN], PEER_FT_ROUTE_MAP))
+		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].map[RMAP_IN]);
 
 	/* outbound filter apply */
 	if (!CHECK_FLAG(pfilter_ovrd[out], PEER_FT_DISTRIBUTE_LIST)) {
-		PEER_STR_ATTR_INHERIT(peer, group,
-				      filter[afi][safi].dlist[out].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, group,
-				  filter[afi][safi].dlist[out].alist);
+		bgp_dlist_bind(&peer->filter[afi][safi].dlist[out], afi,
+			       group->conf->filter[afi][safi].dlist[out].name);
 	}
 
 	if (!CHECK_FLAG(pfilter_ovrd[out], PEER_FT_PREFIX_LIST)) {
-		PEER_STR_ATTR_INHERIT(peer, group,
-				      filter[afi][safi].plist[out].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, group,
-				  filter[afi][safi].plist[out].plist);
+		bgp_plist_bind(&peer->filter[afi][safi].plist[out], afi,
+			       group->conf->filter[afi][safi].plist[out].name);
 	}
 
 	if (!CHECK_FLAG(pfilter_ovrd[out], PEER_FT_FILTER_LIST)) {
-		PEER_STR_ATTR_INHERIT(peer, group,
-				      filter[afi][safi].aslist[out].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, group,
-				  filter[afi][safi].aslist[out].aslist);
+		bgp_aslist_bind(&peer->filter[afi][safi].aslist[out],
+				group->conf->filter[afi][safi].aslist[out].name);
 	}
 
-	if (!CHECK_FLAG(pfilter_ovrd[RMAP_OUT], PEER_FT_ROUTE_MAP)) {
-		PEER_STR_ATTR_INHERIT(peer, group,
-				      filter[afi][safi].map[RMAP_OUT].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].map[RMAP_OUT].map);
-	}
+	if (!CHECK_FLAG(pfilter_ovrd[RMAP_OUT], PEER_FT_ROUTE_MAP))
+		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].map[RMAP_OUT]);
 
 	/* nondirectional filter apply */
-	if (!CHECK_FLAG(pfilter_ovrd[0], PEER_FT_UNSUPPRESS_MAP)) {
-		PEER_STR_ATTR_INHERIT(peer, group, filter[afi][safi].usmap.name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].usmap.map);
-	}
+	if (!CHECK_FLAG(pfilter_ovrd[0], PEER_FT_UNSUPPRESS_MAP))
+		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].usmap);
 
 	/* Conditional Advertisements */
 	if (!CHECK_FLAG(pfilter_ovrd[RMAP_OUT], PEER_FT_ADVERTISE_MAP)) {
-		bool had_advmap = !!peer->filter[afi][safi].advmap.aname;
+		bool had_advmap = !!peer->filter[afi][safi].advmap.amap.name;
 
-		PEER_STR_ATTR_INHERIT(peer, group,
-				      filter[afi][safi].advmap.aname,
-				      MTYPE_BGP_FILTER_NAME);
 		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].advmap.amap);
-		PEER_STR_ATTR_INHERIT(peer, group,
-				      filter[afi][safi].advmap.cname,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, group, filter[afi][safi].advmap.cmap);
+		PEER_RMAP_ATTR_INHERIT(peer, group, filter[afi][safi].advmap.cmap);
 		PEER_ATTR_INHERIT(peer, group,
 				  filter[afi][safi].advmap.condition);
-		if (had_advmap != !!peer->filter[afi][safi].advmap.aname) {
+		if (had_advmap != !!peer->filter[afi][safi].advmap.amap.name) {
 			peer->filter[afi][safi].advmap.update_type = UPDATE_TYPE_NONE;
 			peer->advmap_config_change[afi][safi] = true;
 			bgp_conditional_adv_recount(peer->bgp);
@@ -3950,7 +3882,7 @@ int peer_delete(struct peer *peer)
 			peer_address_free(peer);
 		/* its advertise-maps no longer count */
 		FOREACH_AFI_SAFI (afi, safi)
-			if (peer->filter[afi][safi].advmap.aname) {
+			if (peer->filter[afi][safi].advmap.amap.name) {
 				bgp_conditional_adv_recount(bgp);
 				break;
 			}
@@ -4000,26 +3932,22 @@ int peer_delete(struct peer *peer)
 		filter = &peer->filter[afi][safi];
 
 		for (i = FILTER_IN; i < FILTER_MAX; i++) {
-			XFREE(MTYPE_BGP_FILTER_NAME, filter->dlist[i].name);
-			XFREE(MTYPE_BGP_FILTER_NAME, filter->plist[i].name);
-			XFREE(MTYPE_BGP_FILTER_NAME, filter->aslist[i].name);
+			bgp_dlist_bind(&filter->dlist[i], afi, NULL);
+			bgp_plist_bind(&filter->plist[i], afi, NULL);
+			bgp_aslist_bind(&filter->aslist[i], NULL);
 		}
 
-		/* the bindings end: each releases the map it counted */
-		for (i = RMAP_IN; i < RMAP_MAX; i++) {
-			XFREE(MTYPE_BGP_FILTER_NAME, filter->map[i].name);
-			route_map_binding_release(&filter->map[i].map);
-		}
+		for (i = RMAP_IN; i < RMAP_MAX; i++)
+			bgp_rmap_bind(&filter->map[i], NULL);
 
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->usmap.name);
-		route_map_binding_release(&filter->usmap.map);
-		XFREE(MTYPE_ROUTE_MAP_NAME, peer->default_rmap[afi][safi].name);
-		route_map_binding_release(&peer->default_rmap[afi][safi].map);
-		route_map_binding_release(&filter->advmap.amap);
+		bgp_rmap_bind(&filter->usmap, NULL);
+		bgp_rmap_bind(&peer->default_rmap[afi][safi], NULL);
+		bgp_rmap_bind(&filter->advmap.amap, NULL);
+		bgp_rmap_bind(&filter->advmap.cmap, NULL);
 		ecommunity_free(&peer->soo[afi][safi]);
 		/* a route of it that is still to be cleared is accepted nowhere */
 		peer->own_as[afi][safi] = (struct own_as_setting){};
-		peer_allowas_in_rmap_update(peer, afi, safi, NULL);
+		bgp_rmap_bind(&peer->allowas_in_rmap[afi][safi], NULL);
 	}
 
 	FOREACH_AFI_SAFI (afi, safi)
@@ -5411,10 +5339,7 @@ int bgp_delete(struct bgp *bgp)
 	for (afi = 0; afi < AFI_MAX; ++afi) {
 		for (enum vpn_policy_direction dir = 0;
 		     dir < BGP_VPN_POLICY_DIR_MAX; ++dir) {
-			if (bgp->vpn_policy[afi].rmap_name[dir])
-				XFREE(MTYPE_ROUTE_MAP_NAME,
-				      bgp->vpn_policy[afi].rmap_name[dir]);
-			bgp->vpn_policy[afi].rmap[dir] = NULL;
+			bgp_rmap_bind(&bgp->vpn_policy[afi].rmap[dir], NULL);
 		}
 	}
 
@@ -5512,12 +5437,10 @@ void bgp_free(struct bgp *bgp)
 		if (bgp->distance_table[afi][safi])
 			bgp_table_finish(&bgp->distance_table[afi][safi]);
 		rmap = &bgp->table_map[afi][safi];
-		XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
-		route_map_binding_release(&rmap->map);
+		bgp_rmap_bind(rmap, NULL);
 		/* Free advertise command route-map */
 		rmap = &bgp->adv_cmd_rmap[afi][safi];
-		XFREE(MTYPE_ROUTE_MAP_NAME, rmap->name);
-		route_map_binding_release(&rmap->map);
+		bgp_rmap_bind(rmap, NULL);
 	}
 
 	bgp_scan_finish(bgp);
@@ -7102,8 +7025,7 @@ void peer_update_source_unset(struct peer *peer)
 	}
 }
 
-int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi,
-			       const char *rmap, struct route_map *route_map)
+int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi, const char *rmap)
 {
 	struct peer *member;
 	struct listnode *node, *nnode;
@@ -7116,16 +7038,9 @@ int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi,
 			peer->bgp->rmap_def_originate_eval_timer =
 				RMAP_DEFAULT_ORIGINATE_EVAL_TIMER;
 
-		if (!peer->default_rmap[afi][safi].name
-		    || strcmp(rmap, peer->default_rmap[afi][safi].name) != 0) {
-			XFREE(MTYPE_ROUTE_MAP_NAME, peer->default_rmap[afi][safi].name);
-			peer->default_rmap[afi][safi].name =
-				XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-			route_map_binding_set(&peer->default_rmap[afi][safi].map, route_map);
-		}
-	} else if (!rmap) {
-		XFREE(MTYPE_ROUTE_MAP_NAME, peer->default_rmap[afi][safi].name);
-		route_map_binding_release(&peer->default_rmap[afi][safi].map);
+		bgp_rmap_bind(&peer->default_rmap[afi][safi], rmap);
+	} else {
+		bgp_rmap_bind(&peer->default_rmap[afi][safi], NULL);
 	}
 
 	/* Check if handling a regular peer. */
@@ -7165,10 +7080,7 @@ int peer_default_originate_set(struct peer *peer, afi_t afi, safi_t safi,
 				member->bgp->rmap_def_originate_eval_timer =
 					RMAP_DEFAULT_ORIGINATE_EVAL_TIMER;
 
-			XFREE(MTYPE_ROUTE_MAP_NAME, member->default_rmap[afi][safi].name);
-			member->default_rmap[afi][safi].name =
-				XSTRDUP(MTYPE_ROUTE_MAP_NAME, rmap);
-			route_map_binding_set(&member->default_rmap[afi][safi].map, route_map);
+			bgp_rmap_bind(&member->default_rmap[afi][safi], rmap);
 		}
 
 		/*
@@ -7195,16 +7107,12 @@ int peer_default_originate_unset(struct peer *peer, afi_t afi, safi_t safi)
 	if (peer_group_active(peer)) {
 		peer_af_flag_inherit(peer, afi, safi,
 				     PEER_FLAG_DEFAULT_ORIGINATE);
-		PEER_STR_ATTR_INHERIT(peer, peer->group,
-				      default_rmap[afi][safi].name,
-				      MTYPE_ROUTE_MAP_NAME);
-		PEER_RMAP_ATTR_INHERIT(peer, peer->group, default_rmap[afi][safi].map);
+		PEER_RMAP_ATTR_INHERIT(peer, peer->group, default_rmap[afi][safi]);
 	} else {
 		/* Otherwise remove flag and configuration from peer. */
 		peer_af_flag_unset(peer, afi, safi,
 				   PEER_FLAG_DEFAULT_ORIGINATE);
-		XFREE(MTYPE_ROUTE_MAP_NAME, peer->default_rmap[afi][safi].name);
-		route_map_binding_release(&peer->default_rmap[afi][safi].map);
+		bgp_rmap_bind(&peer->default_rmap[afi][safi], NULL);
 	}
 
 	/*
@@ -7243,8 +7151,7 @@ int peer_default_originate_unset(struct peer *peer, afi_t afi, safi_t safi)
 		/* Remove flag and configuration on peer-group member. */
 		UNSET_FLAG(member->af_flags[afi][safi],
 			   PEER_FLAG_DEFAULT_ORIGINATE);
-		XFREE(MTYPE_ROUTE_MAP_NAME, member->default_rmap[afi][safi].name);
-		route_map_binding_release(&member->default_rmap[afi][safi].map);
+		bgp_rmap_bind(&member->default_rmap[afi][safi], NULL);
 
 		/*
 		 * Withdraw synthesized default and rebuild any queued work
@@ -8193,10 +8100,7 @@ int peer_distribute_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 	filter = &peer->filter[afi][safi];
 	if (filter->plist[direct].name)
 		return BGP_ERR_PEER_FILTER_CONFLICT;
-	if (filter->dlist[direct].name)
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->dlist[direct].name);
-	filter->dlist[direct].name = XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
-	filter->dlist[direct].alist = access_list_lookup(afi, name);
+	bgp_dlist_bind(&filter->dlist[direct], afi, name);
 
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
@@ -8222,12 +8126,7 @@ int peer_distribute_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 
 		/* Set configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		if (filter->dlist[direct].name)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      filter->dlist[direct].name);
-		filter->dlist[direct].name =
-			XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
-		filter->dlist[direct].alist = access_list_lookup(afi, name);
+		bgp_dlist_bind(&filter->dlist[direct], afi, name);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(member, afi, safi,
@@ -8252,19 +8151,12 @@ int peer_distribute_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 
 	/* Inherit configuration from peer-group if peer is member. */
 	if (peer_group_active(peer)) {
-		PEER_STR_ATTR_INHERIT(peer, peer->group,
-				      filter[afi][safi].dlist[direct].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, peer->group,
-				  filter[afi][safi].dlist[direct].alist);
+		bgp_dlist_bind(&peer->filter[afi][safi].dlist[direct], afi,
+			       peer->group->conf->filter[afi][safi].dlist[direct].name);
 	} else {
 		/* Otherwise remove configuration from peer. */
 		filter = &peer->filter[afi][safi];
-		if (filter->dlist[direct].name)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      filter->dlist[direct].name);
-		filter->dlist[direct].name = NULL;
-		filter->dlist[direct].alist = NULL;
+		bgp_dlist_bind(&filter->dlist[direct], afi, NULL);
 	}
 
 	/* Check if handling a regular peer. */
@@ -8289,11 +8181,7 @@ int peer_distribute_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 
 		/* Remove configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		if (filter->dlist[direct].name)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      filter->dlist[direct].name);
-		filter->dlist[direct].name = NULL;
-		filter->dlist[direct].alist = NULL;
+		bgp_dlist_bind(&filter->dlist[direct], afi, NULL);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(member, afi, safi,
@@ -8312,12 +8200,10 @@ static void peer_distribute_update(struct access_list *access)
 {
 	afi_t afi;
 	safi_t safi;
-	int direct;
 	struct listnode *mnode, *mnnode;
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 	struct peer *peer;
-	struct peer_group *group;
 	struct bgp_filter *filter;
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, mnode, mnnode, bgp)) {
@@ -8331,19 +8217,6 @@ static void peer_distribute_update(struct access_list *access)
 			FOREACH_AFI_SAFI (afi, safi) {
 				filter = &peer->filter[afi][safi];
 
-				for (direct = FILTER_IN; direct < FILTER_MAX;
-				     direct++) {
-					if (filter->dlist[direct].name)
-						filter->dlist[direct]
-							.alist = access_list_lookup(
-							afi,
-							filter->dlist[direct]
-								.name);
-					else
-						filter->dlist[direct].alist =
-							NULL;
-				}
-
 				/*
 				 * The routes received go through the edited
 				 * list again, as for a prefix-list and an AS
@@ -8351,26 +8224,8 @@ static void peer_distribute_update(struct access_list *access)
 				 */
 				if (access->name && filter->dlist[FILTER_IN].name &&
 				    strmatch(filter->dlist[FILTER_IN].name, access->name) &&
-				    filter->dlist[FILTER_IN].alist == access)
+				    bgp_dlist_list(&filter->dlist[FILTER_IN]) == access)
 					peer_on_policy_change(peer, afi, safi, 0);
-			}
-		}
-		for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-			FOREACH_AFI_SAFI (afi, safi) {
-				filter = &group->conf->filter[afi][safi];
-
-				for (direct = FILTER_IN; direct < FILTER_MAX;
-				     direct++) {
-					if (filter->dlist[direct].name)
-						filter->dlist[direct]
-							.alist = access_list_lookup(
-							afi,
-							filter->dlist[direct]
-								.name);
-					else
-						filter->dlist[direct].alist =
-							NULL;
-				}
 			}
 		}
 	}
@@ -8391,10 +8246,7 @@ int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 	filter = &peer->filter[afi][safi];
 	if (filter->dlist[direct].name)
 		return BGP_ERR_PEER_FILTER_CONFLICT;
-	if (filter->plist[direct].name)
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->plist[direct].name);
-	filter->plist[direct].name = XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
-	filter->plist[direct].plist = prefix_list_lookup(afi, name);
+	bgp_plist_bind(&filter->plist[direct], afi, name);
 
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
@@ -8420,12 +8272,7 @@ int peer_prefix_list_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 
 		/* Set configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		if (filter->plist[direct].name)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      filter->plist[direct].name);
-		filter->plist[direct].name =
-			XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
-		filter->plist[direct].plist = prefix_list_lookup(afi, name);
+		bgp_plist_bind(&filter->plist[direct], afi, name);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(member, afi, safi,
@@ -8451,19 +8298,12 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 
 	/* Inherit configuration from peer-group if peer is member. */
 	if (peer_group_active(peer)) {
-		PEER_STR_ATTR_INHERIT(peer, peer->group,
-				      filter[afi][safi].plist[direct].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, peer->group,
-				  filter[afi][safi].plist[direct].plist);
+		bgp_plist_bind(&peer->filter[afi][safi].plist[direct], afi,
+			       peer->group->conf->filter[afi][safi].plist[direct].name);
 	} else {
 		/* Otherwise remove configuration from peer. */
 		filter = &peer->filter[afi][safi];
-		if (filter->plist[direct].name)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      filter->plist[direct].name);
-		filter->plist[direct].name = NULL;
-		filter->plist[direct].plist = NULL;
+		bgp_plist_bind(&filter->plist[direct], afi, NULL);
 	}
 
 	/* Check if handling a regular peer. */
@@ -8488,11 +8328,7 @@ int peer_prefix_list_unset(struct peer *peer, afi_t afi, safi_t safi,
 
 		/* Remove configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		if (filter->plist[direct].name)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      filter->plist[direct].name);
-		filter->plist[direct].name = NULL;
-		filter->plist[direct].plist = NULL;
+		bgp_plist_bind(&filter->plist[direct], afi, NULL);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(member, afi, safi,
@@ -8525,11 +8361,9 @@ static void peer_prefix_list_update(struct prefix_list *plist)
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 	struct peer *peer;
-	struct peer_group *group;
 	struct bgp_filter *filter;
 	afi_t afi;
 	safi_t safi;
-	int direct;
 
 	for (ALL_LIST_ELEMENTS(bm->bgp, mnode, mnnode, bgp)) {
 
@@ -8543,19 +8377,6 @@ static void peer_prefix_list_update(struct prefix_list *plist)
 		for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
 			FOREACH_AFI_SAFI (afi, safi) {
 				filter = &peer->filter[afi][safi];
-
-				for (direct = FILTER_IN; direct < FILTER_MAX;
-				     direct++) {
-					if (filter->plist[direct].name)
-						filter->plist[direct]
-							.plist = prefix_list_lookup(
-							afi,
-							filter->plist[direct]
-								.name);
-					else
-						filter->plist[direct].plist =
-							NULL;
-				}
 
 				/* If we touch prefix-list, we need to process
 				 * new updates. This is important for ORF to
@@ -8577,24 +8398,6 @@ static void peer_prefix_list_update(struct prefix_list *plist)
 					peer_on_policy_change(peer, afi, safi, 0);
 			}
 		}
-		for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-			FOREACH_AFI_SAFI (afi, safi) {
-				filter = &group->conf->filter[afi][safi];
-
-				for (direct = FILTER_IN; direct < FILTER_MAX;
-				     direct++) {
-					if (filter->plist[direct].name)
-						filter->plist[direct]
-							.plist = prefix_list_lookup(
-							afi,
-							filter->plist[direct]
-								.name);
-					else
-						filter->plist[direct].plist =
-							NULL;
-				}
-			}
-		}
 	}
 }
 
@@ -8610,10 +8413,7 @@ int peer_aslist_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 
 	/* Set configuration on peer. */
 	filter = &peer->filter[afi][safi];
-	if (filter->aslist[direct].name)
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->aslist[direct].name);
-	filter->aslist[direct].name = XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
-	filter->aslist[direct].aslist = as_list_lookup(name);
+	bgp_aslist_bind(&filter->aslist[direct], name);
 
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
@@ -8639,12 +8439,7 @@ int peer_aslist_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 
 		/* Set configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		if (filter->aslist[direct].name)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      filter->aslist[direct].name);
-		filter->aslist[direct].name =
-			XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
-		filter->aslist[direct].aslist = as_list_lookup(name);
+		bgp_aslist_bind(&filter->aslist[direct], name);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(member, afi, safi,
@@ -8669,19 +8464,12 @@ int peer_aslist_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 
 	/* Inherit configuration from peer-group if peer is member. */
 	if (peer_group_active(peer)) {
-		PEER_STR_ATTR_INHERIT(peer, peer->group,
-				      filter[afi][safi].aslist[direct].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_ATTR_INHERIT(peer, peer->group,
-				  filter[afi][safi].aslist[direct].aslist);
+		bgp_aslist_bind(&peer->filter[afi][safi].aslist[direct],
+				peer->group->conf->filter[afi][safi].aslist[direct].name);
 	} else {
 		/* Otherwise remove configuration from peer. */
 		filter = &peer->filter[afi][safi];
-		if (filter->aslist[direct].name)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      filter->aslist[direct].name);
-		filter->aslist[direct].name = NULL;
-		filter->aslist[direct].aslist = NULL;
+		bgp_aslist_bind(&filter->aslist[direct], NULL);
 	}
 
 	/* Check if handling a regular peer. */
@@ -8706,11 +8494,7 @@ int peer_aslist_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 
 		/* Remove configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		if (filter->aslist[direct].name)
-			XFREE(MTYPE_BGP_FILTER_NAME,
-			      filter->aslist[direct].name);
-		filter->aslist[direct].name = NULL;
-		filter->aslist[direct].aslist = NULL;
+		bgp_aslist_bind(&filter->aslist[direct], NULL);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(member, afi, safi,
@@ -8724,12 +8508,10 @@ static void peer_aslist_update(const char *aslist_name)
 {
 	afi_t afi;
 	safi_t safi;
-	int direct;
 	struct listnode *mnode, *mnnode;
 	struct listnode *node, *nnode;
 	struct bgp *bgp;
 	struct peer *peer;
-	struct peer_group *group;
 	struct bgp_filter *filter;
 
 	/* Coverity: aslist_name is validated admin config, not user input */
@@ -8742,50 +8524,12 @@ static void peer_aslist_update(const char *aslist_name)
 			FOREACH_AFI_SAFI (afi, safi) {
 				filter = &peer->filter[afi][safi];
 
-				for (direct = FILTER_IN; direct < FILTER_MAX;
-				     direct++) {
-					if (filter->aslist[direct].name)
-						filter->aslist[direct]
-							.aslist = as_list_lookup(
-							filter->aslist[direct]
-								.name);
-					else
-						filter->aslist[direct].aslist =
-							NULL;
-			}
-
-			/* Route re-eval for the peer */
-			if (filter->aslist[FILTER_IN].name &&
-			    strmatch(filter->aslist[FILTER_IN].name, aslist_name) &&
-			    peer_established(peer->connection))
-				peer_on_policy_change(peer, afi, safi, 0);
+				/* Route re-eval for the peer */
+				if (filter->aslist[FILTER_IN].name &&
+				    strmatch(filter->aslist[FILTER_IN].name, aslist_name) &&
+				    peer_established(peer->connection))
+					peer_on_policy_change(peer, afi, safi, 0);
 	}
-		}
-		for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-			FOREACH_AFI_SAFI (afi, safi) {
-				filter = &group->conf->filter[afi][safi];
-
-				for (direct = FILTER_IN; direct < FILTER_MAX;
-				     direct++) {
-					if (filter->aslist[direct].name)
-						filter->aslist[direct]
-							.aslist = as_list_lookup(
-							filter->aslist[direct]
-								.name);
-					else
-						filter->aslist[direct].aslist =
-							NULL;
-				}
-
-				/*
-				 * No re-evaluation here: the members are in
-				 * bgp->peer and hold the name they use, the
-				 * group's or their own. The peer loop above
-				 * tells each member whose list changed, once;
-				 * a member that overrides with another list
-				 * has nothing to evaluate.
-				 */
-			}
 		}
 	}
 }
@@ -8793,18 +8537,14 @@ static void peer_aslist_update(const char *aslist_name)
 static void peer_aslist_add(char *aslist_name)
 {
 	peer_aslist_update(aslist_name);
-	route_map_notify_dependencies(aslist_name, RMAP_EVENT_ASLIST_ADDED);
 }
 
 static void peer_aslist_del(const char *aslist_name)
 {
 	peer_aslist_update(aslist_name);
-	route_map_notify_dependencies(aslist_name, RMAP_EVENT_ASLIST_DELETED);
 }
 
-
-int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
-		       const char *name, struct route_map *route_map)
+int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct, const char *name)
 {
 	struct peer *member;
 	struct bgp_filter *filter;
@@ -8815,17 +8555,13 @@ int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 
 	/* Set configuration on peer. */
 	filter = &peer->filter[afi][safi];
-	if (filter->map[direct].name) {
-		/* If the neighbor is configured with the same route-map
-		 * again then, ignore the duplicate configuration.
-		 */
-		if (strcmp(filter->map[direct].name, name) == 0)
-			return 0;
-
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->map[direct].name);
-	}
-	filter->map[direct].name = XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
-	route_map_binding_set(&filter->map[direct].map, route_map);
+	/*
+	 * If the neighbor is configured with the same route-map
+	 * again then, ignore the duplicate configuration.
+	 */
+	if (filter->map[direct].name && strcmp(filter->map[direct].name, name) == 0)
+		return 0;
+	bgp_rmap_bind(&filter->map[direct], name);
 
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
@@ -8851,9 +8587,7 @@ int peer_route_map_set(struct peer *peer, afi_t afi, safi_t safi, int direct,
 
 		/* Set configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->map[direct].name);
-		filter->map[direct].name = XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
-		route_map_binding_set(&filter->map[direct].map, route_map);
+		bgp_rmap_bind(&filter->map[direct], name);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(member, afi, safi,
@@ -8877,15 +8611,11 @@ int peer_route_map_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 
 	/* Inherit configuration from peer-group if peer is member. */
 	if (peer_group_active(peer)) {
-		PEER_STR_ATTR_INHERIT(peer, peer->group,
-				      filter[afi][safi].map[direct].name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_RMAP_ATTR_INHERIT(peer, peer->group, filter[afi][safi].map[direct].map);
+		PEER_RMAP_ATTR_INHERIT(peer, peer->group, filter[afi][safi].map[direct]);
 	} else {
 		/* Otherwise remove configuration from peer. */
 		filter = &peer->filter[afi][safi];
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->map[direct].name);
-		route_map_binding_release(&filter->map[direct].map);
+		bgp_rmap_bind(&filter->map[direct], NULL);
 	}
 
 	/* Check if handling a regular peer. */
@@ -8910,8 +8640,7 @@ int peer_route_map_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 
 		/* Remove configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->map[direct].name);
-		route_map_binding_release(&filter->map[direct].map);
+		bgp_rmap_bind(&filter->map[direct], NULL);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(member, afi, safi,
@@ -8922,8 +8651,7 @@ int peer_route_map_unset(struct peer *peer, afi_t afi, safi_t safi, int direct)
 }
 
 /* Set unsuppress-map to the peer. */
-int peer_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi,
-			    const char *name, struct route_map *route_map)
+int peer_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi, const char *name)
 {
 	struct peer *member;
 	struct bgp_filter *filter;
@@ -8931,9 +8659,7 @@ int peer_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi,
 
 	/* Set configuration on peer. */
 	filter = &peer->filter[afi][safi];
-	XFREE(MTYPE_BGP_FILTER_NAME, filter->usmap.name);
-	filter->usmap.name = XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
-	route_map_binding_set(&filter->usmap.map, route_map);
+	bgp_rmap_bind(&filter->usmap, name);
 
 	/* Check if handling a regular peer. */
 	if (!CHECK_FLAG(peer->sflags, PEER_STATUS_GROUP)) {
@@ -8958,9 +8684,7 @@ int peer_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi,
 
 		/* Set configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->usmap.name);
-		filter->usmap.name = XSTRDUP(MTYPE_BGP_FILTER_NAME, name);
-		route_map_binding_set(&filter->usmap.map, route_map);
+		bgp_rmap_bind(&filter->usmap, name);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(member, afi, safi, 1);
@@ -8981,15 +8705,11 @@ int peer_unsuppress_map_unset(struct peer *peer, afi_t afi, safi_t safi)
 
 	/* Inherit configuration from peer-group if peer is member. */
 	if (peer_group_active(peer)) {
-		PEER_STR_ATTR_INHERIT(peer, peer->group,
-				      filter[afi][safi].usmap.name,
-				      MTYPE_BGP_FILTER_NAME);
-		PEER_RMAP_ATTR_INHERIT(peer, peer->group, filter[afi][safi].usmap.map);
+		PEER_RMAP_ATTR_INHERIT(peer, peer->group, filter[afi][safi].usmap);
 	} else {
 		/* Otherwise remove configuration from peer. */
 		filter = &peer->filter[afi][safi];
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->usmap.name);
-		route_map_binding_release(&filter->usmap.map);
+		bgp_rmap_bind(&filter->usmap, NULL);
 	}
 
 	/* Check if handling a regular peer. */
@@ -9013,8 +8733,7 @@ int peer_unsuppress_map_unset(struct peer *peer, afi_t afi, safi_t safi)
 
 		/* Remove configuration on peer-group member. */
 		filter = &member->filter[afi][safi];
-		XFREE(MTYPE_BGP_FILTER_NAME, filter->usmap.name);
-		route_map_binding_release(&filter->usmap.map);
+		bgp_rmap_bind(&filter->usmap, NULL);
 
 		/* Process peer route updates. */
 		peer_on_policy_change(member, afi, safi, 1);
@@ -9603,7 +9322,7 @@ int peer_clear_soft(struct peer *peer, afi_t afi, safi_t safi,
 			struct bgp_filter *filter = &peer->filter[afi][safi];
 			uint8_t prefix_type = ORF_TYPE_PREFIX;
 
-			if (filter->plist[FILTER_IN].plist) {
+			if (PREFIX_LIST_IN(filter)) {
 				if (CHECK_FLAG(peer->af_sflags[afi][safi],
 					       PEER_STATUS_ORF_PREFIX_SEND))
 					bgp_route_refresh_send(peer->connection, afi, safi,
@@ -9983,9 +9702,6 @@ void bgp_init(void)
 	prefix_list_init();
 	prefix_list_add_hook(peer_prefix_list_update);
 	prefix_list_delete_hook(peer_prefix_list_update);
-
-	/* Community list initialize. */
-	bgp_clist = community_list_init();
 
 	/* BFD init */
 	bgp_bfd_init(bm->master);

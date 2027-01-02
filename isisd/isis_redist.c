@@ -29,8 +29,7 @@
 #include "isisd/isis_zebra.h"
 
 DEFINE_MTYPE_STATIC(ISISD, ISIS_EXT_ROUTE, "ISIS redistributed route");
-DEFINE_MTYPE_STATIC(ISISD, ISIS_EXT_INFO,  "ISIS redistributed route info");
-DEFINE_MTYPE_STATIC(ISISD, ISIS_RMAP_NAME, "ISIS redistribute route-map name");
+DEFINE_MTYPE_STATIC(ISISD, ISIS_EXT_INFO, "ISIS redistributed route info");
 DEFINE_MTYPE_STATIC(ISISD, ISIS_REDISTRIBUTE, "ISIS redistribute");
 
 static int redist_protocol(int family)
@@ -204,7 +203,7 @@ static void isis_redist_update_ext_reach(struct isis_area *area, int level,
 	memcpy(&area_info, info, sizeof(area_info));
 	area_info.metric = redist->metric;
 
-	if (redist->map_name) {
+	if (redist->map) {
 		map_ret = route_map_apply(redist->map, p, &area_info);
 		if (map_ret == RMAP_DENYMATCH)
 			area_info.distance = 255;
@@ -387,22 +386,6 @@ void isis_redist_delete(struct isis *isis, int type, struct prefix *p,
 	route_unlock_node(ei_node);
 }
 
-static void isis_redist_routemap_set(struct isis_redist *redist,
-				     const char *routemap)
-{
-	if (redist->map_name) {
-		XFREE(MTYPE_ISIS_RMAP_NAME, redist->map_name);
-		route_map_counter_decrement(redist->map);
-		redist->map = NULL;
-	}
-
-	if (routemap && strlen(routemap)) {
-		redist->map_name = XSTRDUP(MTYPE_ISIS_RMAP_NAME, routemap);
-		redist->map = route_map_lookup_by_name(routemap);
-		route_map_counter_increment(redist->map);
-	}
-}
-
 void isis_redist_free(struct isis *isis)
 {
 	struct route_node *rn;
@@ -472,7 +455,7 @@ void isis_redist_set(struct isis_area *area, int level, int family, int type,
 
 	redist->redist = (type == DEFAULT_ROUTE) ? originate_type : 1;
 	redist->metric = metric;
-	isis_redist_routemap_set(redist, routemap);
+	route_map_bind(&redist->map, routemap);
 
 	if (!area->ext_reach[protocol][level - 1]) {
 		area->ext_reach[protocol][level - 1] = srcdest_table_init();
@@ -534,6 +517,7 @@ void isis_redist_unset(struct isis_area *area, int level, int family, int type,
 
 	redist_list = area->redist_settings[protocol][type][level - 1];
 	listnode_delete(redist_list, redist);
+	route_map_bind(&redist->map, NULL);
 	XFREE(MTYPE_ISIS_REDISTRIBUTE, redist);
 
 	if (!er_table) {
@@ -589,8 +573,7 @@ void isis_redist_area_finish(struct isis_area *area)
 				for (ALL_LIST_ELEMENTS(redist_list, node, nnode,
 						       redist)) {
 					redist->redist = 0;
-					XFREE(MTYPE_ISIS_RMAP_NAME,
-					      redist->map_name);
+					route_map_bind(&redist->map, NULL);
 					isis_zebra_redistribute_unset(
 						afi_for_redist_protocol(protocol),
 						type, area->isis->vrf_id,
@@ -830,9 +813,8 @@ int isis_redist_config_write(struct vty *vty, struct isis_area *area,
 				if (redist->metric)
 					vty_out(vty, " metric %u",
 						redist->metric);
-				if (redist->map_name)
-					vty_out(vty, " route-map %s",
-						redist->map_name);
+				if (redist->map)
+					vty_out(vty, " route-map %s", redist->map->name);
 				vty_out(vty, "\n");
 				write++;
 			}
@@ -854,8 +836,8 @@ int isis_redist_config_write(struct vty *vty, struct isis_area *area,
 			vty_out(vty, " always");
 		if (redist->metric)
 			vty_out(vty, " metric %u", redist->metric);
-		if (redist->map_name)
-			vty_out(vty, " route-map %s", redist->map_name);
+		if (redist->map)
+			vty_out(vty, " route-map %s", redist->map->name);
 		vty_out(vty, "\n");
 		write++;
 	}

@@ -31,6 +31,8 @@
 #include "linklist.h"
 #include "memory.h"
 #include "network.h"
+#include "northbound.h"
+#include "policy_hold.h"
 #include "json.h"
 #include "prefix.h"
 #include "printfrr.h"
@@ -250,6 +252,19 @@ void __wrap_vpn_leak_to_vrf_withdraw(struct bgp_path_info *path_vpn)
 		return;
 	}
 	probe_note_call_args("vpn_leak_to_vrf_withdraw", NULL, (uintptr_t)path_vpn, 0, 0, 0, 0);
+}
+
+unsigned int __wrap_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
+					 const struct bgp_vpn_policy_want *want, bool note_missing,
+					 struct bgp_cfg_out *out)
+{
+	struct bgp_vpn_policy_want with = *want;
+	unsigned int dir;
+
+	for (dir = 0; dir < BGP_VPN_POLICY_DIR_MAX; dir++)
+		if (!with.rmap_name[dir])
+			with.rmap_name[dir] = bgp->vpn_policy[afi].rmap[dir].name;
+	return __real_bgp_vpn_policy_apply(bgp, afi, &with, note_missing, out);
 }
 
 /* The callback of the last request for RED's IPv4 export label, NULL for none. */
@@ -643,6 +658,39 @@ static void prune_one_source_case(void)
 	probe_due("after it", "the prune of the VPN table", calls_of(0, "vpn_leak_no_retain", def),
 		  1);
 	probe_end_case("the prune", "one of two import vrf removed, the VPN table not retaining");
+	tree_reset();
+}
+
+/*
+ * The import map goes, and with it the interest of BLUE, which names it. As in
+ * a commit the hook runs once, under the hold, when the map is gone already.
+ */
+static void prune_import_map_case(void)
+{
+	struct route_map *map = route_map_get("BLUE-IMPORTS");
+
+	route_map_index_get(map, RMAP_PERMIT, 10);
+	retain = false;
+	leak[I_BLUE] = IMPORT_RT(RT(9)) "," IMPORT_ON;
+	tree_setup();
+	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
+	blue->vrf_id = FAKE_VRF_ID;
+
+	probe_call("the import map of BLUE goes");
+	probe_session(NULL, NULL, 0, NULL);
+	probe_set_running(true);
+	vpn_leak_hold_take();
+	policy_hold_begin();
+	route_map_delete(map);
+	policy_hold_end(NULL, running_config->dnode);
+	vpn_leak_hold_release();
+	probe_set_running(false);
+	probe_due("after it", "the prune of the VPN table", calls_of(0, "vpn_leak_no_retain", def),
+		  1);
+	probe_end_case("the prune", "the import map deleted, the VPN table not retaining");
+
+	blue->vrf_id = VRF_UNKNOWN;
+	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
 	tree_reset();
 }
 
@@ -1529,7 +1577,7 @@ static void source_wait_case(void)
 	leak[I_RED] = RD(7) "," EXPORT_RT(RT(9)) "," LABEL_AUTO "," EXPORT_ON;
 	tree_setup();
 	red->vrf_id = FAKE_VRF_ID;
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
 	unicast[I_RED] = NETWORKS(NETWORK("10.14.1.0/24"));
 	tree_setup();
 	network = red_path("10.14.1.0/24", BGP_ROUTE_STATIC);
@@ -1563,7 +1611,7 @@ static void source_wait_case(void)
 	vpn_leak_from_vrf_withdraw(def, red, redist);
 	bgp_path_info_reap(dest, redist);
 	bgp_dest_unlock_node(dest);
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 	red->vrf_id = VRF_UNKNOWN;
 	tree_reset();
 }
@@ -2473,9 +2521,8 @@ static void seq_event(struct route_map *deny, unsigned int ev)
 		return;
 	case 7:
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
-		policy->rmap[BGP_VPN_POLICY_DIR_TOVPN] = policy->rmap[BGP_VPN_POLICY_DIR_TOVPN]
-								 ? NULL
-								 : deny;
+		bgp_rmap_bind(&policy->rmap[BGP_VPN_POLICY_DIR_TOVPN],
+			      policy->rmap[BGP_VPN_POLICY_DIR_TOVPN].name ? NULL : deny->name);
 		vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, AFI_IP, def, red);
 		return;
 	case 8:
@@ -2578,7 +2625,7 @@ static void oracle_sequences(void)
 			snprintfrr(after, sizeof(after), "sequence %u, event %u", n, d);
 			failed += !oracle_check(after);
 		}
-		red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+		bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 		if (red->vpn_policy[AFI_IP].tovpn_sid)
 			red_sid(false);
 		export_walks = false;
@@ -3234,8 +3281,8 @@ static void imp_event(unsigned int ev)
 		/* the import map of PURPLE, by the writer of the policy */
 		vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, imp_purple);
 		imp.purple_map = (imp.purple_map + 1 + n) % 5;
-		imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] =
-			imp_maps[imp.purple_map];
+		bgp_rmap_bind(&imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+			      imp_maps[imp.purple_map] ? imp_maps[imp.purple_map]->name : NULL);
 		vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, AFI_IP, def, imp_purple);
 		return;
 	case 12:
@@ -3418,8 +3465,8 @@ static void import_sequences(void)
 		/* every other one starts with a map that reads the group and the default */
 		imp.purple = n % 2;
 		imp.purple_map = n % 2 ? 4 : 0;
-		imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] =
-			imp_maps[imp.purple_map];
+		bgp_rmap_bind(&imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+			      imp_maps[imp.purple_map] ? imp_maps[imp.purple_map]->name : NULL);
 		export_walks = import_walks = true;
 		red->vrf_id = FAKE_VRF_ID;
 		blue->vrf_id = FAKE_VRF_ID + 1;
@@ -3440,7 +3487,8 @@ static void import_sequences(void)
 		imp.received[0] = imp.received[1] = (struct imp_received){};
 		imp_receive(0);
 		imp_receive(1);
-		imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+		bgp_rmap_bind(&imp_purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+			      NULL);
 		imp.network = false;
 		imp_commit();
 		run_queues();
@@ -3550,7 +3598,7 @@ static void import_aspath_case(void)
 		  copy->attr->aspath->refcnt > 0, true);
 	probe_end_case("the AS path of an import", "another AS, no import map");
 
-	purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
+	bgp_rmap_bind(&purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
 	probe_call("RED's network imported by PURPLE through a map that prepends, then again");
 	vpn_leak_to_vrf_update(def, copy, rd, NULL);
 	run_queues();
@@ -3564,7 +3612,7 @@ static void import_aspath_case(void)
 		  MTYPE_AS_PATH->n_alloc - paths, 0);
 	probe_end_case("the AS path of an import", "another AS, the import map prepends");
 
-	purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+	bgp_rmap_bind(&purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
 	route_map_index_delete(index, 0);
 	red_end();
 	purple = bgp_lookup_by_name("PURPLE");
@@ -3967,13 +4015,13 @@ static void export_map_rt_case(void)
 	struct bgp_path_info *pi = red_network_exported("10.17.1.0/24");
 
 	assert(pi && rt9.value);
-	community_list_replace(bgp_clist, EXTCOMMUNITY_LIST_MASTER, "RED-RT9",
-			       EXTCOMMUNITY_LIST_STANDARD, &rt9, 1);
+	community_list_replace(EXTCOMMUNITY_LIST_MASTER, "RED-RT9", EXTCOMMUNITY_LIST_STANDARD,
+			       &rt9, 1);
 	assert(rt9.ret == 0);
 	assert(route_map_add_set(index, "extcommunity soo", "65001:6") == RMAP_COMPILE_SUCCESS);
 	assert(route_map_add_set(index, "extended-comm-list", "RED-RT9 delete") ==
 	       RMAP_COMPILE_SUCCESS);
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
 
 	probe_call("RED's network exported through a map that deletes the route target");
 	probe_due("before it", "the network's copy", copies_of(pi, "65001:7", false), 1);
@@ -3985,10 +4033,10 @@ static void export_map_rt_case(void)
 	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
 	probe_end_case("the extended communities of an export", "the map deletes the route target");
 
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 	route_map_index_delete(index, 0);
-	community_list_replace(bgp_clist, EXTCOMMUNITY_LIST_MASTER, "RED-RT9",
-			       EXTCOMMUNITY_LIST_STANDARD, NULL, 0);
+	community_list_replace(EXTCOMMUNITY_LIST_MASTER, "RED-RT9", EXTCOMMUNITY_LIST_STANDARD,
+			       NULL, 0);
 	red_end();
 }
 
@@ -4005,7 +4053,7 @@ static void export_map_none_case(void)
 
 	assert(pi);
 	assert(route_map_add_set(index, "extcommunity", "none") == RMAP_COMPILE_SUCCESS);
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
 	vpn_leak_from_vrf_update(def, red, pi);
 	run_queues();
 
@@ -4019,7 +4067,7 @@ static void export_map_none_case(void)
 	probe_due("after it", "the network's copy", copies_of(pi, "65001:7", false), 0);
 	probe_end_case("the extended communities of an export", "the map sets none");
 
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 	route_map_index_delete(index, 0);
 	red_end();
 }
@@ -4894,7 +4942,7 @@ static void next_hop_metric_case(void)
 
 	assert(route_map_add_set(index, "metric", "igp") == RMAP_COMPILE_SUCCESS);
 	red_with_neighbor();
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
 	pi = red_receive("10.23.1.0/24", NULL, NULL);
 	run_queues();
 	assert(pi && pi->nexthop && LIST_EMPTY(&pi->nexthop->peers));
@@ -4923,7 +4971,7 @@ static void next_hop_metric_case(void)
 	probe_end_case("the metric of a next hop", "unchanged, the resolution changed");
 
 	probe_call("the metric from 40 to 50, RED without an export map");
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 	vpn_leak_from_vrf_update(def, red, pi);
 	next_hop_answer(bnc, 50, BGP_NEXTHOP_METRIC_CHANGED);
 	probe_due("after it", "the copy's MED", copy_med(pi), 0);
@@ -5006,7 +5054,7 @@ static void next_hop_answered_away_case(void)
 	red->vrf_id = FAKE_VRF_ID;
 	red_peer = lookup(red, "192.0.2.9");
 	assert(red_peer && red_peer->sort == BGP_PEER_EBGP);
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
 	pi = red_receive("10.25.1.0/24", NULL, NULL);
 	run_queues();
 	assert(pi && pi->nexthop && LIST_EMPTY(&pi->nexthop->peers));
@@ -5046,7 +5094,7 @@ static void next_hop_answered_away_case(void)
 	unicast[I_RED] = "";
 	tree_setup();
 	run_queues();
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
 
 	probe_call(
 		"no dampening, a path withdrawn, the metric to 40, another announcement before its reap");
@@ -5063,7 +5111,7 @@ static void next_hop_answered_away_case(void)
 	probe_due("after it", "the copy's MED", copy_med(pi), 40);
 	probe_end_case("a path back from its withdrawal", "before its reap, a new metric");
 
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 	route_map_index_delete(index, 0);
 	red_withdraw("10.25.2.0/24");
 	red_end();
@@ -5709,7 +5757,7 @@ static void rpki_answer_case(void)
 	leak[I_BLUE] = RD(8) "," EXPORT_RT(RT(8)) "," LABEL_BLUE "," EXPORT_ON;
 	network = red_network_exported("10.24.2.0/24");
 	blue->vrf_id = FAKE_VRF_ID + 1;
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], map->name);
 	im = type5_import_make(red, "10.24.1.0/24", "65001:3");
 	blue_im = type5_import_make(blue, "10.24.3.0/24", "65001:3");
 	vpn_leak_from_vrf_update(def, red, im.pi);
@@ -5757,7 +5805,7 @@ static void rpki_answer_case(void)
 
 	probe_call("the base's validator says invalid, RED's export map calls the one that asks");
 	call->nextrm = called;
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = calls;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], calls->name);
 	rpki_def_invalid = true;
 	probe_due("after it", "the passes of the export", rpki_all_changed(), 2);
 	probe_due("after it", "the import's copy", red_copies(im.pi), 0);
@@ -5768,9 +5816,9 @@ static void rpki_answer_case(void)
 	call->nextrm = NULL;
 
 	probe_call("the base's validator changes, RED's export map does not ask it");
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = plain;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], plain->name);
 	probe_due("after it", "the passes of the export", rpki_all_changed(), 0);
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 	probe_due("after it, no export map", "the passes of the export", rpki_all_changed(), 0);
 	probe_end_case("an RPKI answer", "not read by the export map");
 
@@ -5805,12 +5853,13 @@ static void selection_map_set(const char *what)
 	selection_index = route_map_index_get(selection_map, RMAP_PERMIT, 10);
 	assert(route_map_add_set(selection_index, "extcommunity bandwidth", what) ==
 	       RMAP_COMPILE_SUCCESS);
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = selection_map;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
+		      selection_map ? selection_map->name : NULL);
 }
 
 static void selection_map_end(void)
 {
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 	route_map_index_delete(selection_index, 0);
 	selection_index = NULL;
 }
@@ -5818,11 +5867,13 @@ static void selection_map_end(void)
 /* A commit of RED's IPv4 unicast, its export map as it was. */
 static void red_unicast_commit(const char *members)
 {
-	struct route_map *map = red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN];
+	struct route_map *map =
+		bgp_rmap_map(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN]);
 
 	unicast[I_RED] = members;
 	tree_setup();
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = map;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
+		      map ? map->name : NULL);
 }
 
 /* The processing of every instance, the sources it passes noted. */
@@ -5950,7 +6001,7 @@ static void export_selection_case(void)
 	probe_end_case("the selection of an exported prefix", "nothing changed");
 
 	probe_call("the network withdrawn, RED without an export map");
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
 	red_unicast_commit("");
 	run_selections();
 	probe_due("after it", "the redistributed route selected", is_selected(redist), true);
@@ -6148,10 +6199,14 @@ static void reciprocal_setup(struct route_map *export, struct route_map *red_imp
 	blue->vrf_id = FAKE_VRF_ID + 1;
 	unicast[I_RED] = unicast[I_BLUE] = NETWORKS(NETWORK(RECIPROCAL_PREFIX));
 	tree_setup();
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = export;
-	blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = export;
-	red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = red_import;
-	blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = blue_import;
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
+		      export ? export->name : NULL);
+	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN],
+		      export ? export->name : NULL);
+	bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+		      red_import ? red_import->name : NULL);
+	bgp_rmap_bind(&blue->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+		      blue_import ? blue_import->name : NULL);
 }
 
 /* No export map reads the selection anymore: the queues run empty. */
@@ -6161,8 +6216,8 @@ static void reciprocal_end(void)
 	unsigned int i;
 
 	for (i = 0; i < array_size(both); i++) {
-		both[i]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN] = NULL;
-		both[i]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+		bgp_rmap_bind(&both[i]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_TOVPN], NULL);
+		bgp_rmap_bind(&both[i]->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
 	}
 	run_queues();
 	unicast[I_RED] = unicast[I_BLUE] = "";
@@ -6818,7 +6873,7 @@ static void static_route_peer_case(void)
 	purple = bgp_lookup_by_name("PURPLE");
 	assert(purple);
 	purple->vrf_id = FAKE_VRF_ID + 1;
-	purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = map;
+	bgp_rmap_bind(&purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], map->name);
 	assert(str2prefix_rd("65001:1", &own_rd) && str2prefix("10.22.9.0/24", &own_p));
 
 	probe_call("a static VPN route imported at its receipt, then by the walk of PURPLE");
@@ -6847,7 +6902,7 @@ static void static_route_peer_case(void)
 	bgp_process(def, dest, pi, AFI_IP, SAFI_MPLS_VPN);
 	bgp_dest_unlock_node(dest);
 	run_queues();
-	purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+	bgp_rmap_bind(&purple->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
 	route_map_index_delete(index, 0);
 	purple->vrf_id = VRF_UNKNOWN;
 	tree_reset();
@@ -6889,7 +6944,8 @@ static void covering_setup(const char *blue_leaks, const char *blue_unicast, con
 		covering_permit = route_map_index_get(covering_map, RMAP_PERMIT, 20);
 		assert(route_map_add_match(covering_deny, "metric", denied,
 					   RMAP_EVENT_MATCH_ADDED) == RMAP_COMPILE_SUCCESS);
-		red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = covering_map;
+		bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+			      covering_map ? covering_map->name : NULL);
 	}
 	unicast[I_RED] = RED_ONE_MED;
 	unicast[I_BLUE] = blue_unicast;
@@ -6902,7 +6958,7 @@ static void covering_end(void)
 	acts_watch(NULL);
 	run_queues();
 	if (covering_map) {
-		red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN] = NULL;
+		bgp_rmap_bind(&red->vpn_policy[AFI_IP].rmap[BGP_VPN_POLICY_DIR_FROMVPN], NULL);
 		route_map_index_delete(covering_deny, 0);
 		route_map_index_delete(covering_permit, 0);
 		covering_map = NULL;
@@ -7469,9 +7525,7 @@ static void summed_denied_case(void)
 	covering_setup(BLUE_LEAKS_NO_IMPORT, "", NULL);
 	summed_aggregate("\"aggregate\":[{\"prefix\":\"10.30.0.0/15\"}]");
 	aggregate = red_aggregate(&p);
-	aggregate->rmap.name = XSTRDUP(MTYPE_ROUTE_MAP_NAME, "SUMMARY-IGP");
-	aggregate->rmap.map = map;
-	route_map_counter_increment(map);
+	bgp_rmap_bind(&aggregate->rmap, "SUMMARY-IGP");
 	summed_x = summed_route(red, SUMMED_X, 10, BGP_ORIGIN_IGP, true);
 	incomplete = summed_route(red, SUMMED_Y, 10, BGP_ORIGIN_INCOMPLETE, false);
 	run_queues();
@@ -8818,6 +8872,8 @@ int main(void)
 	copy_audit("the prune of the last import vrf");
 	prune_one_source_case();
 	copy_audit("the prune of one of two import vrf");
+	prune_import_map_case();
+	copy_audit("the prune of an import map");
 	hold_route_case();
 	copy_audit("the leak hold");
 	one_replay_case();

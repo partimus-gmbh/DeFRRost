@@ -6,10 +6,13 @@
 #include <zebra.h>
 
 #include "command.h"
+#include "darr.h"
+#include "policy_hold.h"
 #include "prefix.h"
 #include "memory.h"
 #include "queue.h"
 #include "filter.h"
+#include "routemap.h"
 #include "stream.h"
 #include "frrstr.h"
 #include "frregex_real.h"
@@ -22,8 +25,14 @@
 #include "bgpd/bgp_regex.h"
 #include "bgpd/bgp_clist.h"
 
+/* The entries of a list that is being made. */
+struct community_chain {
+	struct community_entry *head;
+	struct community_entry *tail;
+};
+
 /* Calculate new sequential number. */
-static int64_t bgp_clist_new_seq_get(struct community_list *list)
+static int64_t bgp_clist_new_seq_get(const struct community_chain *list)
 {
 	int64_t maxseq;
 	int64_t newseq;
@@ -42,56 +51,13 @@ static int64_t bgp_clist_new_seq_get(struct community_list *list)
 }
 
 /* Return community-list entry which has same seq number. */
-static struct community_entry *bgp_clist_seq_check(struct community_list *list,
-						   int64_t seq)
+static struct community_entry *bgp_clist_seq_check(const struct community_chain *list, int64_t seq)
 {
 	struct community_entry *entry;
 
 	for (entry = list->head; entry; entry = entry->next)
 		if (entry->seq == seq)
 			return entry;
-	return NULL;
-}
-
-static uint32_t bgp_clist_hash_key_community_list(const void *data)
-{
-	struct community_list *cl = (struct community_list *) data;
-
-	if (cl->name_hash)
-		return cl->name_hash;
-
-	cl->name_hash = bgp_clist_hash_key(cl->name);
-	return cl->name_hash;
-}
-
-static bool bgp_clist_hash_cmp_community_list(const void *a1, const void *a2)
-{
-	const struct community_list *cl1 = a1;
-	const struct community_list *cl2 = a2;
-
-	if (cl1->name_hash != cl2->name_hash)
-		return false;
-
-	if (strcmp(cl1->name, cl2->name) == 0)
-		return true;
-
-	return false;
-}
-
-/* Lookup master structure for community-list or
-   extcommunity-list.  */
-struct community_list_master *
-community_list_master_lookup(struct community_list_handler *ch, int master)
-{
-	if (ch)
-		switch (master) {
-		case COMMUNITY_LIST_MASTER:
-			return &ch->community_list;
-		case EXTCOMMUNITY_LIST_MASTER:
-			return &ch->extcommunity_list;
-		case LARGE_COMMUNITY_LIST_MASTER:
-			return &ch->lcommunity_list;
-		}
 	return NULL;
 }
 
@@ -134,179 +100,138 @@ static void community_entry_free(struct community_entry *entry)
 	XFREE(MTYPE_COMMUNITY_LIST_ENTRY, entry);
 }
 
-/* Allocate a new community-list.  */
-static struct community_list *community_list_new(void)
+static const enum policy_kind community_list_kinds[] = {
+	[COMMUNITY_LIST_MASTER] = POLICY_COMMUNITY_LIST,
+	[EXTCOMMUNITY_LIST_MASTER] = POLICY_EXT_COMMUNITY_LIST,
+	[LARGE_COMMUNITY_LIST_MASTER] = POLICY_LARGE_COMMUNITY_LIST,
+};
+
+static struct community_list *community_list_of(struct policy_object *obj)
 {
-	return XCALLOC(MTYPE_COMMUNITY_LIST, sizeof(struct community_list));
+	return obj ? container_of(obj, struct community_list, obj) : NULL;
 }
 
-/* Free community-list.  */
-static void community_list_free(struct community_list *list)
+static struct policy_object *community_list_object_new(const char *name)
 {
+	struct community_list *list = XCALLOC(MTYPE_COMMUNITY_LIST, sizeof(struct community_list));
+
+	list->name = XSTRDUP(MTYPE_COMMUNITY_LIST_NAME, name);
+	list->obj.name = list->name;
+	return &list->obj;
+}
+
+static void community_list_object_free(struct policy_object *obj)
+{
+	struct community_list *list = community_list_of(obj);
+
 	XFREE(MTYPE_COMMUNITY_LIST_NAME, list->name);
 	XFREE(MTYPE_COMMUNITY_LIST, list);
 }
 
-static struct community_list *
-community_list_insert(struct community_list_handler *ch, const char *name,
-		      int master)
+static void community_list_entries_exchange(struct policy_object *obj, void *out, void *in)
 {
-	size_t i;
-	long number;
-	struct community_list *new;
-	struct community_list *point;
-	struct community_list_list *list;
-	struct community_list_master *cm;
-
-	/* Lookup community-list master.  */
-	cm = community_list_master_lookup(ch, master);
-	if (!cm)
-		return NULL;
-
-	/* Allocate new community_list and copy given name. */
-	new = community_list_new();
-	new->name = XSTRDUP(MTYPE_COMMUNITY_LIST_NAME, name);
-	new->name_hash = bgp_clist_hash_key_community_list(new);
-
-	/* Save for later */
-	(void)hash_get(cm->hash, new, hash_alloc_intern);
-
-	/* If name is made by all digit character.  We treat it as
-	   number. */
-	for (number = 0, i = 0; i < strlen(name); i++) {
-		if (isdigit((unsigned char)name[i]))
-			number = (number * 10) + (name[i] - '0');
-		else
-			break;
-	}
-
-	/* In case of name is all digit character */
-	if (i == strlen(name) && number <= COMMUNITY_LIST_NUMBER_MAX) {
-		new->sort = COMMUNITY_LIST_NUMBER;
-
-		/* Set access_list to number list. */
-		list = &cm->num;
-
-		for (point = list->head; point; point = point->next)
-			if (atol(point->name) >= number)
-				break;
-	} else {
-		new->sort = COMMUNITY_LIST_STRING;
-
-		/* Set access_list to string list. */
-		list = &cm->str;
-
-		/* Set point to insertion point. */
-		for (point = list->head; point; point = point->next)
-			if (strcmp(point->name, name) >= 0)
-				break;
-	}
-
-	/* Link to upper list.  */
-	new->parent = list;
-
-	/* In case of this is the first element of master. */
-	if (list->head == NULL) {
-		list->head = list->tail = new;
-		return new;
-	}
-
-	/* In case of insertion is made at the tail of access_list. */
-	if (point == NULL) {
-		new->prev = list->tail;
-		list->tail->next = new;
-		list->tail = new;
-		return new;
-	}
-
-	/* In case of insertion is made at the head of access_list. */
-	if (point == list->head) {
-		new->next = list->head;
-		list->head->prev = new;
-		list->head = new;
-		return new;
-	}
-
-	/* Insertion is made at middle of the access_list. */
-	new->next = point;
-	new->prev = point->prev;
-
-	if (point->prev)
-		point->prev->next = new;
-	point->prev = new;
-
-	return new;
+	community_list_of(obj)->head = in;
 }
 
-struct community_list *community_list_lookup(struct community_list_handler *ch,
-					     const char *name,
-					     uint32_t name_hash,
-					     int master)
+static void community_list_entries_free(struct policy_object *obj, void *part)
 {
-	struct community_list lookup;
-	struct community_list_master *cm;
-
-	if (!name)
-		return NULL;
-
-	cm = community_list_master_lookup(ch, master);
-	if (!cm)
-		return NULL;
-
-	lookup.name = (char *)name;
-	lookup.name_hash = name_hash;
-	return hash_lookup(cm->hash, &lookup);
-}
-
-static struct community_list *
-community_list_get(struct community_list_handler *ch, const char *name,
-		   int master)
-{
-	struct community_list *list;
-
-	list = community_list_lookup(ch, name, 0, master);
-	if (!list)
-		list = community_list_insert(ch, name, master);
-	return list;
-}
-
-static void community_list_delete(struct community_list_master *cm,
-				  struct community_list *list)
-{
-	struct community_list_list *clist;
 	struct community_entry *entry, *next;
 
-	for (entry = list->head; entry; entry = next) {
+	for (entry = part; entry; entry = next) {
 		next = entry->next;
 		community_entry_free(entry);
 	}
-
-	clist = list->parent;
-
-	if (list->next)
-		list->next->prev = list->prev;
-	else
-		clist->tail = list->prev;
-
-	if (list->prev)
-		list->prev->next = list->next;
-	else
-		clist->head = list->next;
-
-	hash_release(cm->hash, list);
-	community_list_free(list);
 }
 
-static bool community_list_empty_p(struct community_list *list)
+/* The part of a list is all its entries, by the first one. */
+static const struct policy_object_ops community_list_object_ops = {
+	.object_new = community_list_object_new,
+	.object_free = community_list_object_free,
+	.exchange = community_list_entries_exchange,
+	.part_free = community_list_entries_free,
+};
+
+static void __attribute__((_CONSTRUCTOR(1000))) community_list_object_setup(void)
 {
-	return list->head == NULL && list->tail == NULL;
+	for (unsigned int i = 0; i < array_size(community_list_kinds); i++)
+		policy_object_ops_set(community_list_kinds[i], &community_list_object_ops);
+}
+
+struct community_list *community_list_lookup(int master, const char *name)
+{
+	if (!name)
+		return NULL;
+	return community_list_live(community_list_of(
+		policy_object_find(community_list_kinds[master], 0, POLICY_SPACE_CONFIG, name)));
+}
+
+struct community_list *community_list_hold(int master, const char *name)
+{
+	return community_list_of(policy_object_hold_name(community_list_kinds[master], 0,
+							 POLICY_SPACE_CONFIG, name));
+}
+
+void community_list_release(struct community_list *list)
+{
+	if (list)
+		policy_object_release(&list->obj);
+}
+
+/* The list of master behind list in the order of the names, the first one for NULL. */
+static struct community_list *community_list_next(int master, struct community_list *list)
+{
+	struct policy_object *obj = list ? &list->obj : NULL;
+
+	do
+		obj = policy_object_next(community_list_kinds[master], 0, POLICY_SPACE_CONFIG, obj);
+	while (obj && !obj->present);
+	return community_list_of(obj);
+}
+
+bool community_list_numbered(const struct community_list *list)
+{
+	return all_digit(list->name) && atol(list->name) <= COMMUNITY_LIST_NUMBER_MAX;
+}
+
+static int community_list_order(const void *a, const void *b)
+{
+	const struct community_list *one = *(const struct community_list *const *)a;
+	const struct community_list *two = *(const struct community_list *const *)b;
+	bool number = community_list_numbered(one);
+
+	if (number != community_list_numbered(two))
+		return number ? -1 : 1;
+	if (number && atol(one->name) != atol(two->name))
+		return numcmp(atol(one->name), atol(two->name));
+	return strcmp(one->name, two->name);
+}
+
+struct community_list **community_lists(int master)
+{
+	struct community_list **lists = NULL, *list;
+
+	for (list = community_list_next(master, NULL); list;
+	     list = community_list_next(master, list))
+		*darr_append(lists) = list;
+	if (lists)
+		qsort(lists, darr_len(lists), sizeof(*lists), community_list_order);
+	return lists;
+}
+
+/* Nothing defines the list any more. The object stays for whoever holds it. */
+static void community_list_delete(struct community_list *list)
+{
+	policy_object_hold(&list->obj);
+	policy_object_edit(&list->obj, list->head, NULL);
+	policy_object_undefine(&list->obj);
+	policy_object_release(&list->obj);
 }
 
 /*
  * Replace community-list entry in the list. Note that entry is the new one
  * and replace is one one being replaced.
  */
-static void community_list_entry_replace(struct community_list *list,
+static void community_list_entry_replace(struct community_chain *list,
 					 struct community_entry *replace,
 					 struct community_entry *entry)
 {
@@ -330,10 +255,7 @@ static void community_list_entry_replace(struct community_list *list,
 }
 
 /* Add community-list entry to the list.  */
-static void community_list_entry_add(struct community_list *list,
-				     struct community_entry *entry,
-				     struct community_list_handler *ch,
-				     int master)
+static void community_list_entry_add(struct community_chain *list, struct community_entry *entry)
 {
 	struct community_entry *replace;
 	struct community_entry *point;
@@ -827,8 +749,8 @@ struct community *community_list_add(struct community *com, struct community_lis
 
 /* To avoid duplicated entry in the community-list, this function
    compares specified entry to existing entry.  */
-static bool community_list_dup_check(struct community_list *list,
-				     struct community_entry *new)
+static bool community_list_dup_check(const struct community_chain *list,
+				     const struct community_entry *new)
 {
 	struct community_entry *entry;
 
@@ -865,41 +787,27 @@ static bool community_list_dup_check(struct community_list *list,
 	return false;
 }
 
-/* The route-maps that use the list name of master are told it was added to or removed. */
-static void community_list_notify(const char *name, int master, bool added)
-{
-	switch (master) {
-	case COMMUNITY_LIST_MASTER:
-		route_map_notify_dependencies(name, added ? RMAP_EVENT_CLIST_ADDED
-							  : RMAP_EVENT_CLIST_DELETED);
-		break;
-	case LARGE_COMMUNITY_LIST_MASTER:
-		route_map_notify_dependencies(name, added ? RMAP_EVENT_LLIST_ADDED
-							  : RMAP_EVENT_LLIST_DELETED);
-		break;
-	case EXTCOMMUNITY_LIST_MASTER:
-		route_map_notify_dependencies(name, added ? RMAP_EVENT_ECLIST_ADDED
-							  : RMAP_EVENT_ECLIST_DELETED);
-		break;
-	}
-}
-
 /*
- * A new entry goes into list of master, unless it repeats an entry the list
- * has: then it is freed. notify: the route-maps that use the list are told
- * of an added entry.
+ * The route-maps that name the list are told what became of it, in a commit by
+ * the hold at its end.
  */
-static void community_list_entry_put(struct community_list_handler *ch, int master,
-				     const char *name, struct community_list *list,
-				     struct community_entry *entry, bool notify)
+static void community_list_changed(int master, const char *name)
 {
-	if (community_list_dup_check(list, entry)) {
-		community_entry_free(entry);
-		return;
-	}
-	community_list_entry_add(list, entry, ch, master);
-	if (notify)
-		community_list_notify(name, master, true);
+	static const struct {
+		route_map_event_t added, deleted;
+	} events[] = {
+		[COMMUNITY_LIST_MASTER] = { RMAP_EVENT_CLIST_ADDED, RMAP_EVENT_CLIST_DELETED },
+		[EXTCOMMUNITY_LIST_MASTER] = { RMAP_EVENT_ECLIST_ADDED, RMAP_EVENT_ECLIST_DELETED },
+		[LARGE_COMMUNITY_LIST_MASTER] = { RMAP_EVENT_LLIST_ADDED,
+						  RMAP_EVENT_LLIST_DELETED },
+	};
+
+	if (policy_hold_active())
+		policy_hold_record(community_list_kinds[master], 0, name);
+	else
+		route_map_notify_dependencies(name, community_list_lookup(master, name)
+							    ? events[master].added
+							    : events[master].deleted);
 }
 
 const char *community_list_error_text(int ret)
@@ -907,10 +815,6 @@ const char *community_list_error_text(int ret)
 	switch (ret) {
 	case COMMUNITY_LIST_ERR_MALFORMED_VAL:
 		return "% Malformed community-list value\n";
-	case COMMUNITY_LIST_ERR_STANDARD_CONFLICT:
-		return "% Community name conflict, previously defined as standard community\n";
-	case COMMUNITY_LIST_ERR_EXPANDED_CONFLICT:
-		return "% Community name conflict, previously defined as expanded community\n";
 	}
 	return NULL;
 }
@@ -1138,26 +1042,18 @@ static void community_list_value_free(int master, void *value)
 }
 
 /*
- * An entry of a built value (standard style, the list takes it over) or of
- * the text of an expression (expanded style) goes into list name of master,
- * without telling the route-maps. Refused as the text setters refuse.
+ * An entry of a built value (standard style, taken over) or of the text of an
+ * expression (expanded style) goes into the entries of a list of master,
+ * unless it repeats one of them.
  */
-static int community_list_value_set(struct community_list_handler *ch, int master,
-				    const char *name, int64_t seq, int direct, int style,
-				    void *value, const char *regex_str)
+static int community_chain_value_set(struct community_chain *chain, int master, int64_t seq,
+				     int direct, int style, void *value, const char *regex_str)
 {
 	int standard = community_list_standard_style(master);
 	struct community_entry *entry;
-	struct community_list *list;
 	struct ecommunity *ecom;
 	struct frregex *regex = NULL;
 
-	list = community_list_get(ch, name, master);
-	if (!community_list_empty_p(list) && style != list->head->style) {
-		community_list_value_free(master, value);
-		return list->head->style == standard ? COMMUNITY_LIST_ERR_STANDARD_CONFLICT
-						     : COMMUNITY_LIST_ERR_EXPANDED_CONFLICT;
-	}
 	if (style != standard) {
 		community_list_value_free(master, value);
 		value = NULL;
@@ -1193,140 +1089,71 @@ static int community_list_value_set(struct community_list_handler *ch, int maste
 		}
 		break;
 	}
-	community_list_entry_put(ch, master, name, list, entry, false);
+	if (community_list_dup_check(chain, entry))
+		community_entry_free(entry);
+	else
+		community_list_entry_add(chain, entry);
 	return 0;
 }
 
-void community_list_replace(struct community_list_handler *ch, int master, const char *name,
-			    int style, struct community_list_value *values, size_t count)
+void community_list_replace(int master, const char *name, int style,
+			    struct community_list_value *values, size_t count)
 {
-	struct community_list_master *cm = community_list_master_lookup(ch, master);
-	struct community_entry *entry, *next;
-	struct community_list *list;
+	struct community_list *list = community_list_lookup(master, name);
+	struct community_chain chain = {};
 	size_t i;
 
-	/* the entries go, the list stays: the route-maps are told at the end */
-	list = community_list_lookup(ch, name, 0, master);
-	if (list) {
-		for (entry = list->head; entry; entry = next) {
-			next = entry->next;
-			community_entry_free(entry);
-		}
-		list->head = list->tail = NULL;
-	}
 	for (i = 0; i < count; i++) {
-		values[i].ret = community_list_value_set(ch, master, name, values[i].seq,
-							 values[i].direct, style, values[i].value,
-							 values[i].regex);
+		values[i].ret = community_chain_value_set(&chain, master, values[i].seq,
+							  values[i].direct, style, values[i].value,
+							  values[i].regex);
 		values[i].value = NULL;
 	}
 
-	list = community_list_lookup(ch, name, 0, master);
-	if (!list)
-		return;
-	if (community_list_empty_p(list)) {
-		community_list_delete(cm, list);
-		community_list_notify(name, master, false);
+	if (chain.head) {
+		list = community_list_of(policy_object_define(community_list_kinds[master], 0,
+							      POLICY_SPACE_CONFIG, name));
+		policy_object_edit(&list->obj, list->head, chain.head);
+	} else if (list) {
+		community_list_delete(list);
 	} else {
-		community_list_notify(name, master, true);
+		return;
 	}
+	community_list_changed(master, name);
 }
 
-/* Initialize community-list.  Return community-list handler.  */
-struct community_list_handler *community_list_init(void)
+void community_list_terminate(void)
 {
-	struct community_list_handler *ch;
-	ch = XCALLOC(MTYPE_COMMUNITY_LIST_HANDLER,
-		     sizeof(struct community_list_handler));
-
-	ch->community_list.hash =
-		hash_create_size(4, bgp_clist_hash_key_community_list,
-				 bgp_clist_hash_cmp_community_list,
-				 "Community List Number Quick Lookup");
-
-	ch->extcommunity_list.hash =
-		hash_create_size(4, bgp_clist_hash_key_community_list,
-				 bgp_clist_hash_cmp_community_list,
-				 "Extended Community List Quick Lookup");
-
-	ch->lcommunity_list.hash =
-		hash_create_size(4, bgp_clist_hash_key_community_list,
-				 bgp_clist_hash_cmp_community_list,
-				 "Large Community List Quick Lookup");
-
-	return ch;
-}
-
-/* Terminate community-list.  */
-void community_list_terminate(struct community_list_handler *ch)
-{
-	struct community_list_master *cm;
 	struct community_list *list;
 
-	cm = &ch->community_list;
-	while ((list = cm->num.head) != NULL)
-		community_list_delete(cm, list);
-	while ((list = cm->str.head) != NULL)
-		community_list_delete(cm, list);
-	hash_clean_and_free(&cm->hash, NULL);
-
-	cm = &ch->lcommunity_list;
-	while ((list = cm->num.head) != NULL)
-		community_list_delete(cm, list);
-	while ((list = cm->str.head) != NULL)
-		community_list_delete(cm, list);
-	hash_clean_and_free(&cm->hash, NULL);
-
-	cm = &ch->extcommunity_list;
-	while ((list = cm->num.head) != NULL)
-		community_list_delete(cm, list);
-	while ((list = cm->str.head) != NULL)
-		community_list_delete(cm, list);
-	hash_clean_and_free(&cm->hash, NULL);
-
-	XFREE(MTYPE_COMMUNITY_LIST_HANDLER, ch);
+	for (unsigned int master = 0; master < array_size(community_list_kinds); master++)
+		while ((list = community_list_next(master, NULL)))
+			community_list_delete(list);
 }
 
-static int bgp_community_list_vector_walker(struct hash_bucket *bucket,
-					    void *data)
+/* The names of the lists of master. */
+static void community_list_names(vector comps, int master)
 {
-	vector *comps = data;
-	struct community_list *list = bucket->data;
+	struct community_list *list;
 
-	vector_set(*comps, XSTRDUP(MTYPE_COMPLETION, list->name));
-
-	return 1;
+	for (list = community_list_next(master, NULL); list;
+	     list = community_list_next(master, list))
+		vector_set(comps, XSTRDUP(MTYPE_COMPLETION, list->name));
 }
 
-static void bgp_community_list_cmd_completion(vector comps,
-					      struct cmd_token *token)
+static void bgp_community_list_cmd_completion(vector comps, struct cmd_token *token)
 {
-	struct community_list_master *cm;
-
-	cm = community_list_master_lookup(bgp_clist, COMMUNITY_LIST_MASTER);
-
-	hash_walk(cm->hash, bgp_community_list_vector_walker, &comps);
+	community_list_names(comps, COMMUNITY_LIST_MASTER);
 }
 
-static void bgp_lcommunity_list_cmd_completion(vector comps,
-					       struct cmd_token *token)
+static void bgp_lcommunity_list_cmd_completion(vector comps, struct cmd_token *token)
 {
-	struct community_list_master *cm;
-
-	cm = community_list_master_lookup(bgp_clist,
-					  LARGE_COMMUNITY_LIST_MASTER);
-
-	hash_walk(cm->hash, bgp_community_list_vector_walker, &comps);
+	community_list_names(comps, LARGE_COMMUNITY_LIST_MASTER);
 }
 
-static void bgp_extcommunity_list_cmd_completion(vector comps,
-						 struct cmd_token *token)
+static void bgp_extcommunity_list_cmd_completion(vector comps, struct cmd_token *token)
 {
-	struct community_list_master *cm;
-
-	cm = community_list_master_lookup(bgp_clist, EXTCOMMUNITY_LIST_MASTER);
-
-	hash_walk(cm->hash, bgp_community_list_vector_walker, &comps);
+	community_list_names(comps, EXTCOMMUNITY_LIST_MASTER);
 }
 
 static const struct cmd_variable_handler community_list_handlers[] = {

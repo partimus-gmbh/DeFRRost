@@ -1510,11 +1510,9 @@ enum bgp_cfg_result bgp_neighbor_af_filter_list_unset(struct peer *peer, afi_t a
 /* peer_route_map_set(): every refusal before its first write. */
 enum bgp_cfg_result bgp_neighbor_af_route_map_set(struct peer *peer, afi_t afi, safi_t safi,
 						  int direct, const char *name,
-						  struct route_map *route_map,
 						  struct bgp_cfg_out *out)
 {
-	return bgp_neighbor_refused(peer_route_map_set(peer, afi, safi, direct, name, route_map),
-				    out);
+	return bgp_neighbor_refused(peer_route_map_set(peer, afi, safi, direct, name), out);
 }
 
 /* peer_route_map_unset(): every refusal before its first write. */
@@ -1526,11 +1524,9 @@ enum bgp_cfg_result bgp_neighbor_af_route_map_unset(struct peer *peer, afi_t afi
 
 /* peer_unsuppress_map_set(): answers 0 on every path. */
 enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_set(struct peer *peer, afi_t afi, safi_t safi,
-						       const char *name,
-						       struct route_map *route_map,
-						       struct bgp_cfg_out *out)
+						       const char *name, struct bgp_cfg_out *out)
 {
-	return bgp_neighbor_refused(peer_unsuppress_map_set(peer, afi, safi, name, route_map), out);
+	return bgp_neighbor_refused(peer_unsuppress_map_set(peer, afi, safi, name), out);
 }
 
 /* peer_unsuppress_map_unset(): answers 0 on every path. */
@@ -1543,14 +1539,11 @@ enum bgp_cfg_result bgp_neighbor_af_unsuppress_map_unset(struct peer *peer, afi_
 /* peer_advertise_map_set(): answers 0 on every path. */
 enum bgp_cfg_result bgp_neighbor_af_advertise_map_set(struct peer *peer, afi_t afi, safi_t safi,
 						      const char *advertise_name,
-						      struct route_map *advertise_map,
-						      const char *condition_name,
-						      struct route_map *condition_map,
-						      bool condition, struct bgp_cfg_out *out)
+						      const char *condition_name, bool condition,
+						      struct bgp_cfg_out *out)
 {
 	return bgp_neighbor_refused(peer_advertise_map_set(peer, afi, safi, advertise_name,
-							   advertise_map, condition_name,
-							   condition_map, condition),
+							   condition_name, condition),
 				    out);
 }
 
@@ -1561,18 +1554,17 @@ enum bgp_cfg_result bgp_neighbor_af_advertise_map_set(struct peer *peer, afi_t a
 enum bgp_cfg_result bgp_neighbor_af_advertise_map_unset(struct peer *peer, afi_t afi, safi_t safi,
 							struct bgp_cfg_out *out)
 {
-	return bgp_neighbor_refused(peer_advertise_map_unset(peer, afi, safi, NULL, NULL, NULL,
-							     NULL, CONDITION_EXIST),
+	return bgp_neighbor_refused(peer_advertise_map_unset(peer, afi, safi, NULL, NULL,
+							     CONDITION_EXIST),
 				    out);
 }
 
 /* The body of upstream FRR's peer_default_originate_set_vty() (bgp_vty.c). */
 enum bgp_cfg_result bgp_neighbor_af_default_originate_set(struct peer *peer, afi_t afi,
-							  safi_t safi, const char *rmap,
-							  struct route_map *route_map)
+							  safi_t safi, const char *rmap)
 {
 	/* answers 0 on every path */
-	peer_default_originate_set(peer, afi, safi, rmap, route_map);
+	peer_default_originate_set(peer, afi, safi, rmap);
 	return BGP_CFG_OK;
 }
 

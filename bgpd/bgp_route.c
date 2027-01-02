@@ -2433,11 +2433,8 @@ static int bgp_input_modifier(struct peer *peer, const struct prefix *p, struct 
 	if (peer->weight[afi][safi])
 		attr->weight = peer->weight[afi][safi];
 
-	if (!rmap_name)
-		rmap_name = ROUTE_MAP_IN_NAME(filter);
-
-	if (rmap_name) {
-		rmap = route_map_lookup_by_name(rmap_name);
+	if (rmap_name || ROUTE_MAP_IN_NAME(filter)) {
+		rmap = rmap_name ? route_map_lookup_by_name(rmap_name) : ROUTE_MAP_IN(filter);
 		if (!rmap)
 			return RMAP_DENY;
 	}
@@ -3246,9 +3243,7 @@ bool subgroup_announce_check(struct bgp_dest *dest, struct bgp_path_info *pi,
 	 * follows the route-map below (MED, next hop) treats its sets as those
 	 * of the outbound route-map.
 	 */
-	amap = filter->advmap.aname && filter->advmap.update_type != UPDATE_TYPE_NONE
-		       ? route_map_lookup_by_name(filter->advmap.aname)
-		       : NULL;
+	amap = filter->advmap.update_type != UPDATE_TYPE_NONE ? ADVERTISE_MAP(filter) : NULL;
 	if (amap) {
 		struct attr amap_attr;
 
@@ -4491,7 +4486,7 @@ static void bgp_process_vpn_export(struct bgp *bgp, afi_t afi, safi_t safi,
 	if (bgp->inst_type != BGP_INSTANCE_TYPE_VRF && bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT)
 		return;
 
-	if (!bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])
+	if (!bgp_rmap_map(&bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]))
 		return;
 
 	if (old_select && old_select != new_select &&
@@ -9141,8 +9136,7 @@ struct bgp_static *bgp_static_new(void)
 
 void bgp_static_free(struct bgp_static *bgp_static)
 {
-	XFREE(MTYPE_ROUTE_MAP_NAME, bgp_static->rmap.name);
-	route_map_counter_decrement(bgp_static->rmap.map);
+	bgp_rmap_bind(&bgp_static->rmap, NULL);
 
 	if (bgp_static->prd_pretty)
 		XFREE(MTYPE_BGP_NAME, bgp_static->prd_pretty);
@@ -9279,7 +9273,7 @@ void bgp_static_update(struct bgp *bgp, const struct prefix *p,
 
 		SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_NETWORK);
 
-		ret = route_map_apply(bgp_static->rmap.map, p, &rmap_path);
+		ret = route_map_apply(bgp_rmap_map(&bgp_static->rmap), p, &rmap_path);
 
 		bgp->peer_self->rmap_type = 0;
 
@@ -9601,10 +9595,8 @@ struct bgp_aggregate *bgp_aggregate_new(void)
 
 void bgp_aggregate_free(struct bgp_aggregate *aggregate)
 {
-	XFREE(MTYPE_ROUTE_MAP_NAME, aggregate->suppress_map_name);
-	route_map_counter_decrement(aggregate->suppress_map);
-	XFREE(MTYPE_ROUTE_MAP_NAME, aggregate->rmap.name);
-	route_map_counter_decrement(aggregate->rmap.map);
+	bgp_rmap_bind(&aggregate->suppress_map, NULL);
+	bgp_rmap_bind(&aggregate->rmap, NULL);
 
 	/* Free UPA routes tracking hash */
 	if (aggregate->upa_routes.hh.count > 0) {
@@ -10238,7 +10230,7 @@ static bool aggr_suppress_map_test(struct bgp *bgp,
 	struct aspath *aspath;
 
 	/* No route map entries created, just don't match. */
-	if (aggregate->suppress_map == NULL)
+	if (!bgp_rmap_map(&aggregate->suppress_map))
 		return false;
 
 	/* the reference is given back by this pointer: the map may replace attr's */
@@ -10247,7 +10239,7 @@ static bool aggr_suppress_map_test(struct bgp *bgp,
 	attr.aspath = aspath;
 
 	SET_FLAG(bgp->peer_self->rmap_type, PEER_RMAP_TYPE_AGGREGATE);
-	rmr = route_map_apply(aggregate->suppress_map, p, &rmap_path);
+	rmr = route_map_apply(bgp_rmap_map(&aggregate->suppress_map), p, &rmap_path);
 	bgp->peer_self->rmap_type = 0;
 
 	bgp_attr_flush(&attr);
@@ -10829,7 +10821,7 @@ bool bgp_aggregate_route(struct bgp *bgp, const struct prefix *p, afi_t afi,
 		bgp_compute_aggregate_lcommunity_val(aggregate);
 	}
 
-	if (aggregate->summary_only || aggregate->suppress_map_name)
+	if (aggregate->summary_only || aggregate->suppress_map.name)
 		bgp_aggregate_suppress(aggregate, bgp, p, afi, safi);
 
 	if (aggregate->incomplete_origin_count > 0)
@@ -10926,8 +10918,8 @@ static void bgp_add_route_to_aggregate(struct bgp *bgp,
 	if (aggregate->summary_only && AGGREGATE_MED_VALID(aggregate))
 		aggr_suppress_path(aggregate, pinew);
 
-	if (aggregate->suppress_map_name && AGGREGATE_MED_VALID(aggregate)
-	    && aggr_suppress_map_test(bgp, aggregate, pinew))
+	if (aggregate->suppress_map.name && AGGREGATE_MED_VALID(aggregate) &&
+	    aggr_suppress_map_test(bgp, aggregate, pinew))
 		aggr_suppress_path(aggregate, pinew);
 
 	switch (pinew->attr->origin) {
@@ -11035,8 +11027,8 @@ static void bgp_remove_route_from_aggregate(struct bgp *bgp, const struct prefix
 	if (aggregate->summary_only && AGGREGATE_MED_VALID(aggregate))
 		aggr_contributor_leaves(aggregate, bgp, pi, afi, safi);
 
-	if (aggregate->suppress_map_name && AGGREGATE_MED_VALID(aggregate)
-	    && aggr_suppress_map_test(bgp, aggregate, pi))
+	if (aggregate->suppress_map.name && AGGREGATE_MED_VALID(aggregate) &&
+	    aggr_suppress_map_test(bgp, aggregate, pi))
 		aggr_contributor_leaves(aggregate, bgp, pi, afi, safi);
 
 	/*
@@ -11319,10 +11311,10 @@ bool bgp_aggregate_cmp_params(struct bgp_aggregate *aggregate, const char *rmap,
 	    (rmap && aggregate->rmap.name && !strmatch(rmap, aggregate->rmap.name)))
 		return false;
 
-	if ((!suppress_map && aggregate->suppress_map_name) ||
-	    (suppress_map && !aggregate->suppress_map_name) ||
-	    (suppress_map && aggregate->suppress_map_name &&
-	     !strmatch(suppress_map, aggregate->suppress_map_name)))
+	if ((!suppress_map && aggregate->suppress_map.name) ||
+	    (suppress_map && !aggregate->suppress_map.name) ||
+	    (suppress_map && aggregate->suppress_map.name &&
+	     !strmatch(suppress_map, aggregate->suppress_map.name)))
 		return false;
 
 	return true;
@@ -11541,7 +11533,7 @@ void bgp_redistribute_add(struct bgp *bgp, struct prefix *p, const union g_addr 
 			SET_FLAG(bgp->peer_self->rmap_type,
 				 PEER_RMAP_TYPE_REDISTRIBUTE);
 
-			ret = route_map_apply(red->rmap.map, p, &rmap_path);
+			ret = route_map_apply(bgp_rmap_map(&red->rmap), p, &rmap_path);
 
 			bgp->peer_self->rmap_type = 0;
 
@@ -16061,8 +16053,7 @@ static int bgp_show_lcommunity_list(struct vty *vty, struct bgp *bgp,
 		SET_FLAG(show_flags, BGP_SHOW_OPT_JSON);
 
 
-	list = community_list_lookup(bgp_clist, lcom, 0,
-				     LARGE_COMMUNITY_LIST_MASTER);
+	list = community_list_lookup(LARGE_COMMUNITY_LIST_MASTER, lcom);
 	if (list == NULL) {
 		vty_out(vty, "%% %s is not a valid large-community-list name\n",
 			lcom);
@@ -16508,8 +16499,7 @@ DEFPY(show_ip_bgp, show_ip_bgp_cmd,
 		if (argv_find(argv, argc, "exact-match", &idx))
 			match_p = 1;
 
-		list = community_list_lookup(bgp_clist, clist_number_or_name, 0,
-					     COMMUNITY_LIST_MASTER);
+		list = community_list_lookup(COMMUNITY_LIST_MASTER, clist_number_or_name);
 		if (list == NULL) {
 			vty_out(vty, "%% %s community-list not found\n",
 				clist_number_or_name);
@@ -19026,6 +19016,7 @@ struct bgp_distance *bgp_distance_new(void)
 
 void bgp_distance_free(struct bgp_distance *bdistance)
 {
+	bgp_dlist_bind(&bdistance->access_list, AFI_UNSPEC, NULL);
 	XFREE(MTYPE_BGP_DISTANCE, bdistance);
 }
 
@@ -19048,7 +19039,6 @@ void bgp_address_family_distance_delete(struct bgp *bgp)
 			if (!bgp_dest_has_bgp_path_info_data(dest))
 				continue;
 			bdistance = bgp_dest_get_bgp_distance_info(dest);
-			XFREE(MTYPE_AS_LIST, bdistance->access_list);
 			bgp_distance_free(bdistance);
 
 			bgp_dest_set_bgp_distance_info(dest, NULL);
@@ -19095,8 +19085,8 @@ uint8_t bgp_distance_apply(const struct prefix *p, struct bgp_path_info *pinfo,
 		bdistance = bgp_dest_get_bgp_distance_info(dest);
 		bgp_dest_unlock_node(dest);
 
-		if (bdistance->access_list) {
-			alist = access_list_lookup(afi, bdistance->access_list);
+		if (bdistance->access_list.name) {
+			alist = bgp_dlist_list(&bdistance->access_list);
 			if (alist
 			    && access_list_apply(alist, p) == FILTER_PERMIT)
 				return bdistance->distance;
@@ -19151,7 +19141,7 @@ void bgp_announce_routes_distance_update(struct bgp *bgp, afi_t afi, safi_t safi
 
 /*
  * The access-list name changed (an entry added or removed, the list made or
- * deleted): bgp_distance_apply() reads it by name for every route it gives
+ * deleted): bgp_distance_apply() asks it for every route it gives
  * zebra, so every family of bgp whose distances of an IP source prefix name
  * it goes to zebra again, once, as after a change of the distance itself. A
  * missing list gives the ordinary distance (bgp_distance_apply()), so a
@@ -19172,8 +19162,8 @@ void bgp_distance_access_list_update(struct bgp *bgp, const char *name)
 		for (dest = bgp_table_top(bgp->distance_table[afi][safi]); dest;
 		     dest = bgp_route_next(dest)) {
 			bdistance = bgp_dest_get_bgp_distance_info(dest);
-			if (!bdistance || !bdistance->access_list ||
-			    !strmatch(bdistance->access_list, name))
+			if (!bdistance || !bdistance->access_list.name ||
+			    !strmatch(bdistance->access_list.name, name))
 				continue;
 			bgp_dest_unlock_node(dest);
 			bgp_announce_routes_distance_update(bgp, afi, safi);
@@ -19545,9 +19535,8 @@ void bgp_config_write_network(struct vty *vty, struct bgp *bgp, afi_t afi,
 		if (bgp_aggregate->match_med)
 			vty_out(vty, " matching-MED-only");
 
-		if (bgp_aggregate->suppress_map_name)
-			vty_out(vty, " suppress-map %s",
-				bgp_aggregate->suppress_map_name);
+		if (bgp_aggregate->suppress_map.name)
+			vty_out(vty, " suppress-map %s", bgp_aggregate->suppress_map.name);
 
 		if (bgp_aggregate->upa_enabled) {
 			vty_out(vty, " upa");
@@ -19585,8 +19574,7 @@ void bgp_config_write_distance(struct vty *vty, struct bgp *bgp, afi_t afi,
 		bdistance = bgp_dest_get_bgp_distance_info(dest);
 		if (bdistance != NULL)
 			vty_out(vty, "  distance %d %pFX %s\n", bdistance->distance,
-				bgp_dest_get_prefix(dest),
-				bdistance->access_list ? bdistance->access_list : "");
+				bgp_dest_get_prefix(dest), bdistance->access_list.name ?: "");
 	}
 }
 

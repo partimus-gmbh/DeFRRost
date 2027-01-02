@@ -8,6 +8,7 @@
 #include "prefix.h"
 #include "filter.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "command.h"
 #include "linklist.h"
 #include "plist.h"
@@ -33,6 +34,7 @@
 #include "bgpd/bgp_regex.h"
 #include "bgpd/bgp_community.h"
 #include "bgpd/bgp_community_alias.h"
+#include "bgpd/bgp_community_wellknown.h"
 #include "bgpd/bgp_clist.h"
 #include "bgpd/bgp_filter.h"
 #include "bgpd/bgp_mplsvpn.h"
@@ -484,13 +486,6 @@ route_match_ip_address(void *rule, const struct prefix *prefix, void *object)
    access-list name. */
 static void *route_match_ip_address_compile(const char *arg)
 {
-	struct access_list *alist;
-
-	alist = access_list_lookup(AFI_IP, arg);
-	if (!alist)
-		zlog_warn(
-			"Access List specified %s does not exist yet, default will be NO_MATCH until it is created",
-			arg);
 	return XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
 }
 
@@ -1252,12 +1247,26 @@ static void route_match_rd_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
+/* The type of the leaf takes more than the eight bytes of the types 0 to 2. */
+static bool route_match_rd_check(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	struct prefix_rd rd;
+
+	if (str2prefix_rd(arg, &rd))
+		return true;
+	snprintfrr(errmsg, errmsg_len,
+		   "%s is no route distinguisher of the type 0, 1 or 2 with its numbers in their ranges",
+		   arg);
+	return false;
+}
+
 /* Route map commands for rd matching. */
 static const struct route_map_rule_cmd route_match_evpn_rd_cmd = {
 	"evpn rd",
 	route_match_rd,
 	route_match_rd_compile,
-	route_match_rd_free
+	route_match_rd_free,
+	.func_check = route_match_rd_check,
 };
 
 /* `match community-limit' */
@@ -1686,9 +1695,25 @@ static void route_match_alias_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
+/*
+ * A name that reads as a community would match that community where it has no
+ * alias: the rule of the alias names.
+ */
+static bool route_match_alias_check(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	if (!community_alias_name_reads_as_community(arg))
+		return true;
+	snprintfrr(errmsg, errmsg_len, COMMUNITY_ALIAS_READS_AS_COMMUNITY, arg);
+	return false;
+}
+
 static const struct route_map_rule_cmd route_match_alias_cmd = {
-	"alias", route_match_alias, route_match_alias_compile,
-	route_match_alias_free};
+	"alias",
+	route_match_alias,
+	route_match_alias_compile,
+	route_match_alias_free,
+	.func_check = route_match_alias_check,
+};
 
 /* `match local-preference LOCAL-PREF' */
 
@@ -1771,32 +1796,22 @@ static const struct route_map_rule_cmd route_match_metric_cmd = {
 static enum route_map_cmd_result_t
 route_match_aspath(void *rule, const struct prefix *prefix, void *object)
 {
+	struct bgp_path_info *path = object;
 
-	struct as_list *as_list;
-	struct bgp_path_info *path;
-
-	as_list = as_list_lookup((char *)rule);
-	if (as_list == NULL)
-		return RMAP_NOMATCH;
-
-	path = object;
-
-	/* Perform match. */
-	return ((as_list_apply(as_list, path->attr->aspath) == AS_FILTER_DENY)
-			? RMAP_NOMATCH
-			: RMAP_MATCH);
+	/* a list that is not there denies */
+	return as_list_apply(rule, path->attr->aspath) == AS_FILTER_DENY ? RMAP_NOMATCH
+									 : RMAP_MATCH;
 }
 
-/* Compile function for as-path match. */
+/* The rule holds the list of its name. */
 static void *route_match_aspath_compile(const char *arg)
 {
-	return XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
+	return as_list_hold(arg);
 }
 
-/* Compile function for as-path match. */
 static void route_match_aspath_free(void *rule)
 {
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
+	as_list_release(rule);
 }
 
 /* Route map commands for aspath matching. */
@@ -1859,13 +1874,40 @@ static const struct route_map_rule_cmd route_match_aspath_count_cmd = {
 
 /* `match community COMMUNIY' */
 struct rmap_community {
-	char *name;
-	uint32_t name_hash;
+	/* held */
+	struct community_list *list;
 	bool exact;
 	bool any;
 	bool add;
 	bool delete;
 };
+
+/* The rule of a match, "NAME", "NAME exact-match" or "NAME any", on a list of master. */
+static struct rmap_community *rmap_community_match_compile(int master, const char *arg)
+{
+	struct rmap_community *rcom;
+	size_t len = strcspn(arg, " ");
+	char *name;
+
+	rcom = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(struct rmap_community));
+	name = XCALLOC(MTYPE_TMP, len + 1);
+	memcpy(name, arg, len);
+	rcom->list = community_list_hold(master, name);
+	XFREE(MTYPE_TMP, name);
+	if (arg[len]) {
+		rcom->exact = arg[len + 1] == 'e';
+		rcom->any = !rcom->exact;
+	}
+	return rcom;
+}
+
+static void rmap_community_free(void *rule)
+{
+	struct rmap_community *rcom = rule;
+
+	community_list_release(rcom->list);
+	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom);
+}
 
 /* Match function for community match. */
 static enum route_map_cmd_result_t
@@ -1878,8 +1920,7 @@ route_match_community(void *rule, const struct prefix *prefix, void *object)
 	path = object;
 	rcom = rule;
 
-	list = community_list_lookup(bgp_clist, rcom->name, rcom->name_hash,
-				     COMMUNITY_LIST_MASTER);
+	list = community_list_live(rcom->list);
 	if (!list)
 		return RMAP_NOMATCH;
 
@@ -1905,39 +1946,7 @@ route_match_community(void *rule, const struct prefix *prefix, void *object)
 /* Compile function for community match. */
 static void *route_match_community_compile(const char *arg)
 {
-	struct rmap_community *rcom;
-	int len;
-	const char *p;
-
-	rcom = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(struct rmap_community));
-
-	p = strchr(arg, ' ');
-	if (p) {
-		len = p - arg;
-		rcom->name = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, len + 1);
-		memcpy(rcom->name, arg, len);
-		p++;
-		if (*p == 'e')
-			rcom->exact = true;
-		else
-			rcom->any = true;
-	} else {
-		rcom->name = XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
-		rcom->exact = false;
-		rcom->any = false;
-	}
-
-	rcom->name_hash = bgp_clist_hash_key(rcom->name);
-	return rcom;
-}
-
-/* Compile function for community match. */
-static void route_match_community_free(void *rule)
-{
-	struct rmap_community *rcom = rule;
-
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom->name);
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom);
+	return rmap_community_match_compile(COMMUNITY_LIST_MASTER, arg);
 }
 
 /*
@@ -1952,15 +1961,12 @@ static void *route_match_get_community_key(void *rule)
 	struct rmap_community *rcom;
 
 	rcom = rule;
-	return rcom->name;
+	return rcom->list->name;
 }
 
 /* Route map commands for community matching. */
 static const struct route_map_rule_cmd route_match_community_cmd = {
-	"community",
-	route_match_community,
-	route_match_community_compile,
-	route_match_community_free,
+	"community", route_match_community, route_match_community_compile, rmap_community_free,
 	route_match_get_community_key
 };
 
@@ -1974,8 +1980,7 @@ route_match_lcommunity(void *rule, const struct prefix *prefix, void *object)
 
 	path = object;
 
-	list = community_list_lookup(bgp_clist, rcom->name, rcom->name_hash,
-				     LARGE_COMMUNITY_LIST_MASTER);
+	list = community_list_live(rcom->list);
 	if (!list)
 		return RMAP_NOMATCH;
 
@@ -2001,48 +2006,13 @@ route_match_lcommunity(void *rule, const struct prefix *prefix, void *object)
 /* Compile function for community match. */
 static void *route_match_lcommunity_compile(const char *arg)
 {
-	struct rmap_community *rcom;
-	int len;
-	const char *p;
-
-	rcom = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(struct rmap_community));
-
-	p = strchr(arg, ' ');
-	if (p) {
-		len = p - arg;
-		rcom->name = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, len + 1);
-		memcpy(rcom->name, arg, len);
-		p++;
-		if (*p == 'e')
-			rcom->exact = true;
-		else
-			rcom->any = true;
-	} else {
-		rcom->name = XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
-		rcom->exact = false;
-		rcom->any = false;
-	}
-
-	rcom->name_hash = bgp_clist_hash_key(rcom->name);
-	return rcom;
-}
-
-/* Compile function for community match. */
-static void route_match_lcommunity_free(void *rule)
-{
-	struct rmap_community *rcom = rule;
-
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom->name);
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom);
+	return rmap_community_match_compile(LARGE_COMMUNITY_LIST_MASTER, arg);
 }
 
 /* Route map commands for community matching. */
 static const struct route_map_rule_cmd route_match_lcommunity_cmd = {
-	"large-community",
-	route_match_lcommunity,
-	route_match_lcommunity_compile,
-	route_match_lcommunity_free,
-	route_match_get_community_key
+	"large-community", route_match_lcommunity, route_match_lcommunity_compile,
+	rmap_community_free, route_match_get_community_key
 };
 
 /* Match function for extcommunity match. */
@@ -2055,8 +2025,7 @@ route_match_ecommunity(void *rule, const struct prefix *prefix, void *object)
 
 	path = object;
 
-	list = community_list_lookup(bgp_clist, rcom->name, rcom->name_hash,
-				     EXTCOMMUNITY_LIST_MASTER);
+	list = community_list_live(rcom->list);
 	if (!list)
 		return RMAP_NOMATCH;
 
@@ -2079,47 +2048,13 @@ route_match_ecommunity(void *rule, const struct prefix *prefix, void *object)
 /* Compile function for extcommunity match. */
 static void *route_match_ecommunity_compile(const char *arg)
 {
-	struct rmap_community *rcom;
-	int len;
-	const char *p;
-
-	rcom = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(struct rmap_community));
-
-	p = strchr(arg, ' ');
-	if (p) {
-		len = p - arg;
-		rcom->name = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, len + 1);
-		memcpy(rcom->name, arg, len);
-		p++;
-		if (*p == 'e')
-			rcom->exact = true;
-		else
-			rcom->any = true;
-	} else {
-		rcom->name = XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
-		rcom->exact = false;
-		rcom->any = false;
-	}
-
-	rcom->name_hash = bgp_clist_hash_key(rcom->name);
-	return rcom;
-}
-
-/* Compile function for extcommunity match. */
-static void route_match_ecommunity_free(void *rule)
-{
-	struct rmap_community *rcom = rule;
-
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom->name);
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom);
+	return rmap_community_match_compile(EXTCOMMUNITY_LIST_MASTER, arg);
 }
 
 /* Route map commands for community matching. */
 static const struct route_map_rule_cmd route_match_ecommunity_cmd = {
-	"extcommunity",
-	route_match_ecommunity,
-	route_match_ecommunity_compile,
-	route_match_ecommunity_free
+	"extcommunity",	     route_match_ecommunity,	    route_match_ecommunity_compile,
+	rmap_community_free, route_match_get_community_key,
 };
 
 /* `match nlri` and `set nlri` are replaced by `address-family ipv4`
@@ -2684,10 +2619,17 @@ static const struct route_map_rule_cmd route_set_aspath_prepend_cmd = {
 	route_set_aspath_prepend_free,
 };
 
+/* `set as-path exclude <ASN...|all|as-path-access-list NAME>` */
+struct aspath_exclude {
+	struct aspath *aspath;
+	bool exclude_all;
+	/* what the list matches, held, NULL: one of the others */
+	struct as_list *list;
+};
+
 static void *route_aspath_exclude_compile(const char *arg)
 {
 	struct aspath_exclude *ase;
-	struct as_list *aux_aslist;
 	const char *str = arg;
 	static const char asp_acl[] = "as-path-access-list";
 
@@ -2698,15 +2640,7 @@ static void *route_aspath_exclude_compile(const char *arg)
 		str += strlen(asp_acl);
 		while (*str == ' ')
 			str++;
-		ase->exclude_aspath_acl_name = XSTRDUP(MTYPE_TMP, str);
-		aux_aslist = as_list_lookup(str);
-		if (!aux_aslist)
-			/* new orphan filter */
-			as_exclude_set_orphan(ase);
-		else
-			as_list_list_add_head(&aux_aslist->exclude_rule, ase);
-
-		ase->exclude_aspath_acl = aux_aslist;
+		ase->list = as_list_hold(str);
 	} else
 		ase->aspath = aspath_str2aspath(str, bgp_get_asnotation(NULL));
 
@@ -2716,20 +2650,9 @@ static void *route_aspath_exclude_compile(const char *arg)
 static void route_aspath_exclude_free(void *rule)
 {
 	struct aspath_exclude *ase = rule;
-	struct as_list *acl;
 
-	/* manage references to that rule*/
-	if (ase->exclude_aspath_acl) {
-		acl = ase->exclude_aspath_acl;
-		as_list_list_del(&acl->exclude_rule, ase);
-	} else if (ase->exclude_aspath_acl_name) {
-		/* no ref to acl, this aspath exclude is orphan */
-		as_exclude_remove_orphan(ase);
-	}
-
+	as_list_release(ase->list);
 	aspath_free(ase->aspath);
-	if (ase->exclude_aspath_acl_name)
-		XFREE(MTYPE_TMP, ase->exclude_aspath_acl_name);
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, ase);
 }
 
@@ -2754,7 +2677,7 @@ route_set_aspath_exclude(void *rule, const struct prefix *dummy, void *object)
 	}
 
 	/* an AS path list not defined yet takes nothing out */
-	if (!ase->aspath && !ase->exclude_all && !ase->exclude_aspath_acl)
+	if (!ase->aspath && !ase->exclude_all && !as_list_live(ase->list))
 		return RMAP_OKAY;
 
 	/* a filter consumes the path it is given: an interned one is copied first */
@@ -2769,7 +2692,7 @@ route_set_aspath_exclude(void *rule, const struct prefix *dummy, void *object)
 	else if (ase->exclude_all)
 		path->attr->aspath = aspath_filter_exclude_all(new_path);
 	else
-		path->attr->aspath = aspath_filter_exclude_acl(new_path, ase->exclude_aspath_acl);
+		path->attr->aspath = aspath_filter_exclude_acl(new_path, ase->list);
 
 	return RMAP_OKAY;
 }
@@ -2842,8 +2765,8 @@ static bool rule_word_asn(const char *word, size_t len, as_t *asn)
  * `set as-path replace as-path-access-list NAME [ASN]`
  */
 struct aspath_replace {
-	/* replace what the as-path access-list matches, NULL: any or replace_asn */
-	char *acl_name;
+	/* replace what the as-path access-list matches, held, NULL: any or replace_asn */
+	struct as_list *list;
 	/* replace every AS number */
 	bool any;
 	as_t replace_asn;
@@ -2854,7 +2777,7 @@ struct aspath_replace {
 
 static void aspath_replace_free(struct aspath_replace *ar)
 {
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, ar->acl_name);
+	as_list_release(ar->list);
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, ar);
 }
 
@@ -2904,6 +2827,7 @@ static struct aspath_replace *aspath_replace_parse(const char *arg, char *errmsg
 	struct aspath_replace *ar;
 	const char *rest = arg;
 	const char *word;
+	char *name;
 	size_t len;
 
 	ar = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(*ar));
@@ -2924,8 +2848,10 @@ static struct aspath_replace *aspath_replace_parse(const char *arg, char *errmsg
 			aspath_replace_free(ar);
 			return NULL;
 		}
-		ar->acl_name = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, len + 1);
-		memcpy(ar->acl_name, word, len);
+		name = XCALLOC(MTYPE_TMP, len + 1);
+		memcpy(name, word, len);
+		ar->list = as_list_hold(name);
+		XFREE(MTYPE_TMP, name);
 	} else if (len == strlen("any") && !strncmp(word, "any", len)) {
 		ar->any = true;
 	} else if (!aspath_replace_asn(word, len, &ar->replace_asn, "Invalid AS value", errmsg,
@@ -2982,7 +2908,6 @@ route_set_aspath_replace(void *rule, const struct prefix *dummy, void *object)
 	struct aspath *aspath_new;
 	struct bgp_path_info *path = object;
 	as_t configured_asn;
-	struct as_list *aspath_acl = NULL;
 
 	if (path->peer->sort != BGP_PEER_EBGP) {
 		zlog_warn(
@@ -2990,13 +2915,10 @@ route_set_aspath_replace(void *rule, const struct prefix *dummy, void *object)
 		return RMAP_NOOP;
 	}
 
-	if (ar->acl_name) {
-		aspath_acl = as_list_lookup(ar->acl_name);
-		if (!aspath_acl) {
-			zlog_warn("`set as-path replace`, invalid as-path-access-list name: %s",
-				  ar->acl_name);
-			return RMAP_NOOP;
-		}
+	if (ar->list && !as_list_live(ar->list)) {
+		zlog_warn("`set as-path replace`, invalid as-path-access-list name: %s",
+			  ar->list->name);
+		return RMAP_NOOP;
 	}
 
 	if (ar->configured)
@@ -3010,10 +2932,8 @@ route_set_aspath_replace(void *rule, const struct prefix *dummy, void *object)
 	else
 		aspath_new = path->attr->aspath;
 
-	if (aspath_acl) {
-		path->attr->aspath = aspath_replace_regex_asn(aspath_new,
-							      aspath_acl,
-							      configured_asn);
+	if (ar->list) {
+		path->attr->aspath = aspath_replace_regex_asn(aspath_new, ar->list, configured_asn);
 	} else if (ar->any) {
 		path->attr->aspath =
 			aspath_replace_all_asn(aspath_new, configured_asn);
@@ -3033,6 +2953,7 @@ static const struct route_map_rule_cmd route_set_aspath_replace_cmd = {
 	route_aspath_replace_free,
 	NULL,
 	route_aspath_list_dependency,
+	bgp_route_set_aspath_replace_check,
 };
 
 /* `set community COMMUNITY' */
@@ -3309,8 +3230,7 @@ route_set_lcommunity_delete(void *rule, const struct prefix *pfx, void *object)
 		return RMAP_OKAY;
 
 	path = object;
-	list = community_list_lookup(bgp_clist, rcom->name, rcom->name_hash,
-				     LARGE_COMMUNITY_LIST_MASTER);
+	list = community_list_live(rcom->list);
 	old = bgp_attr_get_lcommunity(path->attr);
 
 	if (list && old) {
@@ -3348,8 +3268,7 @@ static void *route_set_lcommunity_delete_compile(const char *arg)
 		return NULL;
 
 	rcom = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(struct rmap_community));
-	rcom->name = XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, splits[0]);
-	rcom->name_hash = bgp_clist_hash_key(rcom->name);
+	rcom->list = community_list_hold(LARGE_COMMUNITY_LIST_MASTER, splits[0]);
 
 	for (int i = 0; i < num; i++)
 		XFREE(MTYPE_TMP, splits[i]);
@@ -3358,21 +3277,12 @@ static void *route_set_lcommunity_delete_compile(const char *arg)
 	return rcom;
 }
 
-/* Free function for set lcommunity. */
-static void route_set_lcommunity_delete_free(void *rule)
-{
-	struct rmap_community *rcom = rule;
-
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom->name);
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom);
-}
-
 /* Set lcommunity rule structure. */
 static const struct route_map_rule_cmd route_set_lcommunity_delete_cmd = {
 	"large-comm-list",
 	route_set_lcommunity_delete,
 	route_set_lcommunity_delete_compile,
-	route_set_lcommunity_delete_free,
+	rmap_community_free,
 	NULL,
 	route_set_lclist_dependency,
 };
@@ -3394,8 +3304,7 @@ route_set_community_change(void *rule, const struct prefix *prefix, void *object
 		return RMAP_OKAY;
 
 	path = object;
-	list = community_list_lookup(bgp_clist, rcom->name, rcom->name_hash,
-				     COMMUNITY_LIST_MASTER);
+	list = community_list_live(rcom->list);
 	old = bgp_attr_get_community(path->attr);
 
 	if (!old && rcom->delete)
@@ -3448,8 +3357,7 @@ static void *route_set_community_change_compile(const char *arg)
 		else if (strncmp(splits[1], "add", strlen("add") + 1) == 0)
 			rcom->add = true;
 
-		rcom->name = XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, splits[0]);
-		rcom->name_hash = bgp_clist_hash_key(rcom->name);
+		rcom->list = community_list_hold(COMMUNITY_LIST_MASTER, splits[0]);
 	}
 
 	if (splits) {
@@ -3461,21 +3369,12 @@ static void *route_set_community_change_compile(const char *arg)
 	return rcom;
 }
 
-/* Free function for set community. */
-static void route_set_community_change_free(void *rule)
-{
-	struct rmap_community *rcom = rule;
-
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom->name);
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom);
-}
-
 /* Set community rule structure. */
 static const struct route_map_rule_cmd route_set_community_delete_cmd = {
 	"comm-list-delete",
 	route_set_community_change,
 	route_set_community_change_compile,
-	route_set_community_change_free,
+	rmap_community_free,
 	NULL,
 	route_set_clist_dependency,
 };
@@ -3484,7 +3383,7 @@ static const struct route_map_rule_cmd route_set_community_add_cmd = {
 	"comm-list-add",
 	route_set_community_change,
 	route_set_community_change_compile,
-	route_set_community_change_free,
+	rmap_community_free,
 	NULL,
 	route_set_clist_dependency,
 };
@@ -3493,7 +3392,7 @@ static const struct route_map_rule_cmd route_set_community_replace_cmd = {
 	"comm-list-replace",
 	route_set_community_change,
 	route_set_community_change_compile,
-	route_set_community_change_free,
+	rmap_community_free,
 	NULL,
 	route_set_clist_dependency,
 };
@@ -3513,8 +3412,7 @@ route_set_ecommunity_delete(void *rule, const struct prefix *prefix,
 		return RMAP_OKAY;
 
 	path = object;
-	list = community_list_lookup(bgp_clist, rcom->name, rcom->name_hash,
-				     EXTCOMMUNITY_LIST_MASTER);
+	list = community_list_live(rcom->list);
 	old = bgp_attr_get_ecommunity(path->attr);
 	if (list && old) {
 		new = ecommunity_list_match_delete(ecommunity_dup(old), list);
@@ -3547,8 +3445,7 @@ static void *route_set_ecommunity_delete_compile(const char *arg)
 	frrstr_split(arg, " ", &splits, &num);
 
 	rcom = XCALLOC(MTYPE_ROUTE_MAP_COMPILED, sizeof(struct rmap_community));
-	rcom->name = XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, splits[0]);
-	rcom->name_hash = bgp_clist_hash_key(rcom->name);
+	rcom->list = community_list_hold(EXTCOMMUNITY_LIST_MASTER, splits[0]);
 
 	for (int i = 0; i < num; i++)
 		XFREE(MTYPE_TMP, splits[i]);
@@ -3557,19 +3454,11 @@ static void *route_set_ecommunity_delete_compile(const char *arg)
 	return rcom;
 }
 
-static void route_set_ecommunity_delete_free(void *rule)
-{
-	struct rmap_community *rcom = rule;
-
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom->name);
-	XFREE(MTYPE_ROUTE_MAP_COMPILED, rcom);
-}
-
 static const struct route_map_rule_cmd route_set_ecommunity_delete_cmd = {
 	"extended-comm-list",
 	route_set_ecommunity_delete,
 	route_set_ecommunity_delete_compile,
-	route_set_ecommunity_delete_free,
+	rmap_community_free,
 	NULL,
 	route_set_eclist_dependency,
 };
@@ -4199,14 +4088,6 @@ route_match_ipv6_address(void *rule, const struct prefix *prefix, void *object)
 
 static void *route_match_ipv6_address_compile(const char *arg)
 {
-	struct access_list *alist;
-
-	alist = access_list_lookup(AFI_IP6, arg);
-	if (!alist)
-		zlog_warn(
-			"Access List specified %s does not exist yet, default will be NO_MATCH until it is created",
-			arg);
-
 	return XSTRDUP(MTYPE_ROUTE_MAP_COMPILED, arg);
 }
 
@@ -4484,13 +4365,25 @@ static void route_set_ipv6_nexthop_global_free(void *rule)
 	XFREE(MTYPE_ROUTE_MAP_COMPILED, rule);
 }
 
+static bool route_set_ipv6_nexthop_global_check(const char *arg, char *errmsg, size_t errmsg_len)
+{
+	struct in6_addr address;
+
+	if (inet_pton(AF_INET6, arg, &address) == 1 && !IN6_IS_ADDR_UNSPECIFIED(&address) &&
+	    !IN6_IS_ADDR_LOOPBACK(&address) && !IN6_IS_ADDR_MULTICAST(&address) &&
+	    !IN6_IS_ADDR_LINKLOCAL(&address))
+		return true;
+	snprintfrr(errmsg, errmsg_len, "%s is no global IPv6 address of a next hop", arg);
+	return false;
+}
+
 /* Route map commands for ip nexthop set. */
-static const struct route_map_rule_cmd
-		route_set_ipv6_nexthop_global_cmd = {
+static const struct route_map_rule_cmd route_set_ipv6_nexthop_global_cmd = {
 	"ipv6 next-hop global",
 	route_set_ipv6_nexthop_global,
 	route_set_ipv6_nexthop_global_compile,
-	route_set_ipv6_nexthop_global_free
+	route_set_ipv6_nexthop_global_free,
+	.func_check = route_set_ipv6_nexthop_global_check,
 };
 
 /* Set next-hop preference value. */
@@ -4974,9 +4867,8 @@ static const struct route_map_rule_cmd route_match_vpn_dataplane_cmd = {
  * This is the workhorse routine for processing in/out routemap
  * modifications.
  */
-static void bgp_route_map_process_peer(const char *rmap_name,
-				       struct route_map *map, struct peer *peer,
-				       int afi, int safi, int route_update)
+static void bgp_route_map_process_peer(const char *rmap_name, struct peer *peer, int afi, int safi,
+				       int route_update)
 {
 	struct bgp_filter *filter;
 
@@ -4988,10 +4880,7 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	 * in is for non-route-server clients,
 	 * out is for all peers
 	 */
-	if (filter->map[RMAP_IN].name
-	    && (strcmp(rmap_name, filter->map[RMAP_IN].name) == 0)) {
-		route_map_binding_resolve(&filter->map[RMAP_IN].map, map);
-
+	if (filter->map[RMAP_IN].name && (strcmp(rmap_name, filter->map[RMAP_IN].name) == 0)) {
 		/*
 		 * the inbound replay of the peer, inside the hold of the commit
 		 * that changed the map (planned there, once)
@@ -5001,137 +4890,39 @@ static void bgp_route_map_process_peer(const char *rmap_name,
 	}
 
 	/*
-	 * For outbound, unsuppress and default-originate map change (content or
-	 * map created), merely update the "config" here, the actual route
-	 * announcement happens at the group level.
-	 */
-	if (filter->map[RMAP_OUT].name
-	    && (strcmp(rmap_name, filter->map[RMAP_OUT].name) == 0))
-		route_map_binding_resolve(&filter->map[RMAP_OUT].map, map);
-
-	if (filter->usmap.name && (strcmp(rmap_name, filter->usmap.name) == 0))
-		route_map_binding_resolve(&filter->usmap.map, map);
-
-	/*
 	 * A change of the advertise-map or the condition map is one of the
 	 * family's conditional configuration, for the scanner; the conditional
 	 * advertisement is sent again at once, as the other outbound bindings
 	 */
-	if ((filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0) ||
-	    (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)) {
-		if (filter->advmap.aname && strcmp(rmap_name, filter->advmap.aname) == 0)
-			route_map_binding_resolve(&filter->advmap.amap, map);
-		if (filter->advmap.cname && strcmp(rmap_name, filter->advmap.cname) == 0)
-			filter->advmap.cmap = map;
+	if ((filter->advmap.amap.name && strcmp(rmap_name, filter->advmap.amap.name) == 0) ||
+	    (filter->advmap.cmap.name && strcmp(rmap_name, filter->advmap.cmap.name) == 0)) {
 		peer->advmap_config_change[afi][safi] = true;
 		if (route_update)
 			peer_on_policy_change(peer, afi, safi, 1);
 	}
 
-	if (peer->default_rmap[afi][safi].name
-	    && (strcmp(rmap_name, peer->default_rmap[afi][safi].name) == 0))
-		route_map_binding_resolve(&peer->default_rmap[afi][safi].map, map);
-
-	/*
-	 * Update allowas-in route-map cache; replayed inbound, as for the
-	 * inbound map
-	 */
+	/* the map of allow-own-as is replayed inbound, as the inbound map is */
 	if (peer->allowas_in_rmap[afi][safi].name &&
 	    (strcmp(rmap_name, peer->allowas_in_rmap[afi][safi].name) == 0)) {
-		peer->allowas_in_rmap[afi][safi].rmap = map;
 		if (route_update)
 			peer_on_policy_change(peer, afi, safi, 0);
 	}
 }
 
-static void bgp_route_map_update_peer_group(const char *rmap_name,
-					    struct route_map *map,
-					    struct bgp *bgp)
-{
-	struct peer_group *group;
-	struct listnode *node, *nnode;
-	struct bgp_filter *filter;
-	int afi, safi;
-	int direct;
-
-	if (!bgp)
-		return;
-
-	/* All the peers have been updated correctly already. This is
-	 * just updating the placeholder data. No real update required.
-	 */
-	for (ALL_LIST_ELEMENTS(bgp->group, node, nnode, group)) {
-		FOREACH_AFI_SAFI (afi, safi) {
-			filter = &group->conf->filter[afi][safi];
-
-			for (direct = RMAP_IN; direct < RMAP_MAX; direct++) {
-				if ((filter->map[direct].name)
-				    && (strcmp(rmap_name,
-					       filter->map[direct].name)
-					== 0))
-					route_map_binding_resolve(&filter->map[direct].map, map);
-			}
-
-			if (group->conf->default_rmap[afi][safi].name &&
-			    strmatch(group->conf->default_rmap[afi][safi].name, rmap_name))
-				route_map_binding_resolve(&group->conf->default_rmap[afi][safi].map,
-							  map);
-
-			if (filter->usmap.name
-			    && (strcmp(rmap_name, filter->usmap.name) == 0))
-				route_map_binding_resolve(&filter->usmap.map, map);
-
-			if (filter->advmap.aname &&
-			    (strcmp(rmap_name, filter->advmap.aname) == 0))
-				route_map_binding_resolve(&filter->advmap.amap, map);
-
-			if (filter->advmap.cname &&
-			    (strcmp(rmap_name, filter->advmap.cname) == 0))
-				filter->advmap.cmap = map;
-
-			/* Update allowas-in route-map cache for peer-group */
-			if (group->conf->allowas_in_rmap[afi][safi].name &&
-			    (strcmp(rmap_name, group->conf->allowas_in_rmap[afi][safi].name) == 0)) {
-				struct peer *member;
-				struct listnode *m_node, *m_nnode;
-
-				group->conf->allowas_in_rmap[afi][safi].rmap = map;
-
-				/*
-				 * Refresh the cached map pointer on every
-				 * peer-group member that inherits the same
-				 * allowas-in route-map name, so a route-map
-				 * rename/recreate is reflected immediately
-				 * without waiting for a session reset.
-				 */
-				for (ALL_LIST_ELEMENTS(group->peer, m_node, m_nnode, member)) {
-					if (member->allowas_in_rmap[afi][safi].name &&
-					    strcmp(rmap_name,
-						   member->allowas_in_rmap[afi][safi].name) == 0)
-						member->allowas_in_rmap[afi][safi].rmap = map;
-				}
-			}
-		}
-	}
-}
-
 /*
  * The network of dest (a node of a static_routes table that holds a
- * bgp_static) follows the route-map rmap_name: its pointer is bound to map
- * (NULL when the map is gone, the network then is denied) and, with
- * route_update, the network is evaluated anew.
+ * bgp_static) follows the route-map rmap_name: with route_update the network
+ * is evaluated anew.
  */
 static void bgp_route_map_process_static(struct bgp *bgp, const char *rmap_name,
-					 struct route_map *map, struct bgp_dest *dest, afi_t afi,
-					 safi_t safi, bool route_update)
+					 struct bgp_dest *dest, afi_t afi, safi_t safi,
+					 bool route_update)
 {
 	struct bgp_static *bgp_static = bgp_dest_get_bgp_static_info(dest);
 	const struct prefix *p;
 
 	if (!bgp_static || !bgp_static->rmap.name || strcmp(rmap_name, bgp_static->rmap.name) != 0)
 		return;
-
-	route_map_binding_resolve(&bgp_static->rmap.map, map);
 
 	if (!route_update || bgp_static->backdoor)
 		return;
@@ -5153,16 +4944,15 @@ static void bgp_route_map_process_static(struct bgp *bgp, const char *rmap_name,
  * configured (none, if the map came later: denied for good), never
  * evaluated again on a change of its map or of a list the map names.
  */
-static void bgp_route_map_process_statics(struct bgp *bgp, const char *rmap_name,
-					  struct route_map *map, afi_t afi, safi_t safi,
-					  bool route_update)
+static void bgp_route_map_process_statics(struct bgp *bgp, const char *rmap_name, afi_t afi,
+					  safi_t safi, bool route_update)
 {
 	struct bgp_rib_iter it;
 	struct bgp_dest *dest;
 
 	for (dest = bgp_rib_first(&it, bgp->static_routes[afi][safi]); dest;
 	     dest = bgp_rib_next(&it))
-		bgp_route_map_process_static(bgp, rmap_name, map, dest, afi, safi, route_update);
+		bgp_route_map_process_static(bgp, rmap_name, dest, afi, safi, route_update);
 }
 
 /*
@@ -5183,10 +4973,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 	struct bgp_dest *bn;
 	struct bgp_aggregate *aggregate;
 	struct listnode *node, *nnode;
-	struct route_map *map;
 	char buf[INET6_ADDRSTRLEN];
-
-	map = route_map_lookup_by_name(rmap_name);
 
 	for (ALL_LIST_ELEMENTS(bgp->peer, node, nnode, peer)) {
 
@@ -5197,8 +4984,7 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 		FOREACH_AFI_SAFI (afi, safi) {
 			/* process in/out/import/export/default-orig
 			 * route-maps */
-			bgp_route_map_process_peer(rmap_name, map, peer, afi,
-						   safi, route_update);
+			bgp_route_map_process_peer(rmap_name, peer, afi, safi, route_update);
 		}
 	}
 
@@ -5206,23 +4992,17 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 	update_group_policy_update(bgp, BGP_POLICY_ROUTE_MAP, rmap_name,
 				   route_update, 0);
 
-	/* update peer-group config (template) */
-	bgp_route_map_update_peer_group(rmap_name, map, bgp);
-
 	/* For network route-map updates, in every family. */
 	FOREACH_AFI_SAFI (afi, safi)
-		bgp_route_map_process_statics(bgp, rmap_name, map, afi, safi, route_update);
+		bgp_route_map_process_statics(bgp, rmap_name, afi, safi, route_update);
 
 	FOREACH_AFI_SAFI (afi, safi) {
 		/* For table route-map updates. */
 		if (!bgp_fibupd_safi(safi))
 			continue;
 
-		if (bgp->table_map[afi][safi].name
-		    && (strcmp(rmap_name, bgp->table_map[afi][safi].name)
-			== 0)) {
-			route_map_binding_resolve(&bgp->table_map[afi][safi].map, map);
-
+		if (bgp->table_map[afi][safi].name &&
+		    (strcmp(rmap_name, bgp->table_map[afi][safi].name) == 0)) {
 			if (BGP_DEBUG(zebra, ZEBRA))
 				zlog_debug(
 					"Processing route_map %s(%s:%s) update on table map",
@@ -5241,12 +5021,8 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 
 			matched = false;
 
-			/* Update suppress map pointer. */
-			if (aggregate->suppress_map_name
-			    && strmatch(aggregate->suppress_map_name,
-					rmap_name)) {
-				route_map_binding_resolve(&aggregate->suppress_map, map);
-
+			if (aggregate->suppress_map.name &&
+			    strmatch(aggregate->suppress_map.name, rmap_name)) {
 				bgp_aggregate_toggle_suppressed(
 					aggregate, bgp, bgp_dest_get_prefix(bn),
 					afi, safi, false);
@@ -5254,12 +5030,8 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 				matched = true;
 			}
 
-			if (aggregate->rmap.name
-			    && strmatch(rmap_name, aggregate->rmap.name)) {
-				route_map_binding_resolve(&aggregate->rmap.map, map);
-
+			if (aggregate->rmap.name && strmatch(rmap_name, aggregate->rmap.name))
 				matched = true;
-			}
 
 			if (matched && route_update) {
 				const struct prefix *bn_p =
@@ -5294,8 +5066,6 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 				    || (strcmp(rmap_name, red->rmap.name) != 0))
 					continue;
 
-				route_map_binding_resolve(&red->rmap.map, map);
-
 				if (!route_update)
 					continue;
 
@@ -5310,20 +5080,12 @@ static void bgp_route_map_process_update(struct bgp *bgp, const char *rmap_name,
 			}
 		}
 
-	/* the route-map of the SID export of a family */
-	for (afi = AFI_IP; afi < AFI_MAX; afi++)
-		if (bgp->srv6_unicast[afi].rmap_name &&
-		    strmatch(rmap_name, bgp->srv6_unicast[afi].rmap_name))
-			route_map_binding_resolve(&bgp->srv6_unicast[afi].rmap, map);
-
 	/* for type5 command route-maps */
 	FOREACH_AFI_SAFI (afi, safi) {
 		if (!bgp->adv_cmd_rmap[afi][safi].name
 		    || strcmp(rmap_name, bgp->adv_cmd_rmap[afi][safi].name)
 			       != 0)
 			continue;
-
-		route_map_binding_resolve(&bgp->adv_cmd_rmap[afi][safi].map, map);
 
 		if (BGP_DEBUG(zebra, ZEBRA))
 			zlog_debug(
@@ -5392,64 +5154,11 @@ void bgp_route_map_init(void)
 {
 	/* mgmtd owns the route-maps: no commands for them */
 	route_map_init_new(true);
+	routemap_clauses_daemon_set(ROUTEMAP_DAEMON_BGPD);
 
 	route_map_add_hook(bgp_route_map_add);
 	route_map_delete_hook(bgp_route_map_delete);
 	route_map_event_hook(bgp_route_map_event);
-
-	route_map_match_interface_hook(generic_match_add);
-	route_map_no_match_interface_hook(generic_match_delete);
-
-	route_map_match_ip_address_hook(generic_match_add);
-	route_map_no_match_ip_address_hook(generic_match_delete);
-
-	route_map_match_ip_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_hook(generic_match_delete);
-
-	route_map_match_ipv6_next_hop_hook(generic_match_add);
-	route_map_no_match_ipv6_next_hop_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_prefix_list_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ip_next_hop_type_hook(generic_match_add);
-	route_map_no_match_ip_next_hop_type_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_hook(generic_match_add);
-	route_map_no_match_ipv6_address_hook(generic_match_delete);
-
-	route_map_match_ipv6_address_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_address_prefix_list_hook(generic_match_delete);
-
-	route_map_match_ipv6_next_hop_type_hook(generic_match_add);
-	route_map_no_match_ipv6_next_hop_type_hook(generic_match_delete);
-
-	route_map_match_ipv6_next_hop_prefix_list_hook(generic_match_add);
-	route_map_no_match_ipv6_next_hop_prefix_list_hook(generic_match_delete);
-
-	route_map_match_metric_hook(generic_match_add);
-	route_map_no_match_metric_hook(generic_match_delete);
-
-	route_map_match_tag_hook(generic_match_add);
-	route_map_no_match_tag_hook(generic_match_delete);
-
-	route_map_set_srte_color_hook(generic_set_add);
-	route_map_no_set_srte_color_hook(generic_set_delete);
-
-	route_map_set_ip_nexthop_hook(generic_set_add);
-	route_map_no_set_ip_nexthop_hook(generic_set_delete);
-
-	route_map_set_ipv6_nexthop_local_hook(generic_set_add);
-	route_map_no_set_ipv6_nexthop_local_hook(generic_set_delete);
-
-	route_map_set_metric_hook(generic_set_add);
-	route_map_no_set_metric_hook(generic_set_delete);
-
-	route_map_set_tag_hook(generic_set_add);
-	route_map_no_set_tag_hook(generic_set_delete);
 
 	route_map_install_match(&route_match_peer_cmd);
 	route_map_install_match(&route_match_src_peer_cmd);

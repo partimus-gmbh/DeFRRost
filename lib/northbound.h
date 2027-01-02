@@ -782,15 +782,27 @@ struct frr_yang_module_info {
 
 	/*
 	 * The schema paths of nodes of other modules (NULL-terminated, NULL:
-	 * none) whose change also runs validate_candidate: the nodes this
-	 * module's rules read beside its own, such as the vrf leaf of the
-	 * l3vpn entry that frr-bgp augments, which names the VRF of the
-	 * tenant's BGP. A change of such a node, or one that goes with a
+	 * none) whose change also runs validate_candidate and apply_ahead: the
+	 * nodes this module's rules read beside its own, such as the vrf leaf
+	 * of the l3vpn entry that frr-bgp augments, which names the VRF of the
+	 * tenant's BGP, or the operands of a route-map's clause. A change of such a node, or one that goes with a
 	 * deleted ancestor, counts as a change of this module. A path names
 	 * the node with everything below it: a change of a descendant counts
 	 * too.
 	 */
 	const char *const *validate_on;
+
+	/*
+	 * Build what the module configures from tree, the configuration as the
+	 * transaction leaves it. Called once in the apply phase, before the
+	 * first configuration callback of any module, when the transaction
+	 * changes at least one node of this module. So whoever is called by
+	 * the transaction finds the module's objects as they will be. Runs
+	 * with ignore_cfg_cbs set too: a module that builds everything here
+	 * has no other callback. It cannot fail, what it cannot build is
+	 * refused by validate_candidate.
+	 */
+	void (*apply_ahead)(const struct nb_config_cbs *changes, const struct lyd_node *tree);
 
 	/* Northbound callbacks. */
 	struct {

@@ -823,9 +823,8 @@ static enum bgp_cfg_result name_set(struct peer *peer, size_t fam, const struct 
 
 	switch (name_rows[i].kind) {
 	case NAME_ROUTE_MAP:
-		/* the library holds the map */
 		return bgp_neighbor_af_route_map_set(peer, afi, safi, name_rows[i].direct, name,
-						     route_map_lookup_by_name(name), out);
+						     out);
 	case NAME_PREFIX_LIST:
 		return bgp_neighbor_af_prefix_list_set(peer, afi, safi, name_rows[i].direct, name,
 						       out);
@@ -836,8 +835,7 @@ static enum bgp_cfg_result name_set(struct peer *peer, size_t fam, const struct 
 		return bgp_neighbor_af_filter_list_set(peer, afi, safi, name_rows[i].direct, name,
 						       out);
 	case NAME_UNSUPPRESS_MAP:
-		return bgp_neighbor_af_unsuppress_map_set(peer, afi, safi, name,
-							  route_map_lookup_by_name(name), out);
+		return bgp_neighbor_af_unsuppress_map_set(peer, afi, safi, name, out);
 	}
 	return BGP_CFG_OK;
 }
@@ -888,10 +886,11 @@ static bool cond_adv_differs(const struct peer *peer, size_t fam, const struct a
 	const struct bgp_filter *filter =
 		&peer->filter[bgp_model_fam(fam)->afi][bgp_model_fam(fam)->safi];
 
-	if (!want->cond_amap || !filter->advmap.aname)
-		return want->cond_amap != filter->advmap.aname;
-	return strcmp(want->cond_amap, filter->advmap.aname) != 0 || !filter->advmap.cname ||
-	       !want->cond_cmap || strcmp(want->cond_cmap, filter->advmap.cname) != 0 ||
+	if (!want->cond_amap || !filter->advmap.amap.name)
+		return want->cond_amap != filter->advmap.amap.name;
+	return strcmp(want->cond_amap, filter->advmap.amap.name) != 0 ||
+	       !filter->advmap.cmap.name || !want->cond_cmap ||
+	       strcmp(want->cond_cmap, filter->advmap.cmap.name) != 0 ||
 	       filter->advmap.condition != want->cond_exist;
 }
 
@@ -1433,11 +1432,7 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 		if (want->cond_amap && cond_adv_differs(peer, fam, want))
 			applied(address, fam, COND_AMAP,
 				bgp_neighbor_af_advertise_map_set(peer, afi, safi, want->cond_amap,
-								  route_map_lookup_by_name(
-									  want->cond_amap),
 								  want->cond_cmap,
-								  route_map_lookup_by_name(
-									  want->cond_cmap),
 								  want->cond_exist, &out),
 				&out);
 	}
@@ -1452,11 +1447,8 @@ static void family_apply(struct peer *peer, const char *address, size_t fam,
 		 */
 		if (want->originate && originate_differs(peer, fam, want))
 			value_call(address, fam, ORIGINATE,
-				   bgp_neighbor_af_default_originate_set(
-					   peer, afi, safi, want->originate_map,
-					   want->originate_map
-						   ? route_map_lookup_by_name(want->originate_map)
-						   : NULL));
+				   bgp_neighbor_af_default_originate_set(peer, afi, safi,
+									 want->originate_map));
 		/* a change of the values replaces the configuration (bgp_peer_damp_enable()) */
 		if (want->damp && damp_differs(peer, fam, want))
 			value_call(address, fam, DAMP_ON,

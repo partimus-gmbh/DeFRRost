@@ -17,10 +17,9 @@
  * processes as backends of the policy modules.
  *
  * "A daemon applies a clause" means: the daemon installs the row's rule
- * command and, for a clause of frr-route-map, registers the hook through
- * which the library hands the clause to it (rmap_match_set_hook). A
- * daemon that loads the module and does neither takes the clause and
- * applies nothing; such a daemon is not in the row.
+ * command, and its route-map init says which daemon the process is
+ * (routemap_clauses_daemon_set()). A daemon that holds a map with a clause
+ * of another one never matches the entry: such a daemon is not in the row.
  *
  * The rows are checked against the schema and the lookups
  * (tests/lib/test_routemap_clauses.c), against what a daemon registers in
@@ -85,37 +84,6 @@ enum routemap_list_type {
 	ROUTEMAP_LIST_TYPE_MAC,
 };
 
-/*
- * The hook of rmap_match_set_hook through which lib/routemap_northbound.c
- * hands a clause of frr-route-map to the daemon; NONE for the clauses of
- * an augment, whose callbacks are the daemon's own.
- */
-enum routemap_clause_hook {
-	ROUTEMAP_HOOK_NONE = 0,
-	ROUTEMAP_HOOK_MATCH_INTERFACE,
-	ROUTEMAP_HOOK_MATCH_IP_ADDRESS,
-	ROUTEMAP_HOOK_MATCH_IP_ADDRESS_PREFIX_LIST,
-	ROUTEMAP_HOOK_MATCH_IP_NEXT_HOP,
-	ROUTEMAP_HOOK_MATCH_IP_NEXT_HOP_PREFIX_LIST,
-	ROUTEMAP_HOOK_MATCH_IP_NEXT_HOP_TYPE,
-	ROUTEMAP_HOOK_MATCH_IPV6_ADDRESS,
-	ROUTEMAP_HOOK_MATCH_IPV6_ADDRESS_PREFIX_LIST,
-	ROUTEMAP_HOOK_MATCH_IPV6_NEXT_HOP,
-	ROUTEMAP_HOOK_MATCH_IPV6_NEXT_HOP_PREFIX_LIST,
-	ROUTEMAP_HOOK_MATCH_IPV6_NEXT_HOP_TYPE,
-	ROUTEMAP_HOOK_MATCH_METRIC,
-	ROUTEMAP_HOOK_MATCH_TAG,
-	ROUTEMAP_HOOK_SET_IP_NEXTHOP,
-	ROUTEMAP_HOOK_SET_IPV6_NEXTHOP_LOCAL,
-	ROUTEMAP_HOOK_SET_METRIC,
-	ROUTEMAP_HOOK_SET_MIN_METRIC,
-	ROUTEMAP_HOOK_SET_MAX_METRIC,
-	ROUTEMAP_HOOK_SET_TAG,
-	ROUTEMAP_HOOK_SET_SRTE_COLOR,
-	/* the first value that is not a hook */
-	ROUTEMAP_HOOK_END,
-};
-
 /* The daemon installs the rule only with a loadable module (bgpd -M rpki). */
 #define ROUTEMAP_CLAUSE_F_MODULE 0x01
 /* The daemon installs the rule only when built with --enable-scripting. */
@@ -171,8 +139,6 @@ struct routemap_clause {
 	/* the named object its value names, and that object's type */
 	enum routemap_list_kind list;
 	enum routemap_list_type list_type;
-	/* the hook of a clause of frr-route-map */
-	enum routemap_clause_hook hook;
 	/* ROUTEMAP_CLAUSE_F_* */
 	unsigned int flags;
 	/*
@@ -182,8 +148,7 @@ struct routemap_clause {
 	 * Groups apart by a blank, every group is required; the
 	 * alternatives of a group apart by '|', one of them is enough; a
 	 * group that starts with '?' is optional. Every clause has at least
-	 * one required group: a clause without a value installs nothing
-	 * (lib/routemap_northbound.c, the create callbacks). A boolean
+	 * one required group: a clause without a value installs nothing. A boolean
 	 * operand is a value only when true: false means nothing to any
 	 * daemon, and a permit entry whose only clause is a false match
 	 * would match every route.
@@ -423,25 +388,30 @@ extern const size_t routemap_processes_count;
 extern const struct routemap_process *routemap_process_find(const char *name);
 
 /*
- * The runtime check of a clause in the process (the checks that need a
- * daemon's runtime), for the VALIDATE event of the library's callbacks:
- * - the process applies row: a required operand of the row's identity has
- *   a configuration callback in this process (its module is loaded with
- *   callbacks), and for a clause of frr-route-map, whose callbacks are
- *   the library's, the process registered the row's hook. The name of the
- *   row's rule decides nothing here: another module's identity can install
- *   a rule of the same name (frr-ospf-route-map and frr-ospf6-route-map,
- *   "metric-type");
- * - and then the rule of row must be installed (rpki and aspa without
- *   bgpd -M rpki, script without scripting, a hook without its rule).
- * False with the reason in errmsg when the process applies row and has
- * not installed its rule. A clause the process does not apply passes:
- * it is accepted and ignored there.
+ * This process is daemon (one ROUTEMAP_DAEMON_* bit), 0 for none of them: it
+ * applies the rows of that daemon. From the daemon's route-map init, where it
+ * installs its rule commands.
+ */
+extern void routemap_clauses_daemon_set(unsigned int daemon);
+/* Whether the process applies row, false for a NULL row. */
+extern bool routemap_clause_applied_here(const struct routemap_clause *row);
+/*
+ * The runtime check of a clause in the process: false with the reason in
+ * errmsg when the process applies row and has not installed its rule (rpki
+ * and aspa without bgpd -M rpki, script without scripting). A clause the
+ * process does not apply passes: it is accepted, and its entry never matches
+ * there.
  */
 extern bool routemap_clause_runtime_ok(const struct routemap_clause *row, char *errmsg,
 				       size_t errmsg_len);
-/* Whether the process applies row (the first condition above). */
-extern bool routemap_clause_applied_here(const struct routemap_clause *row);
+/*
+ * The text that the rule of row compiles, from clause, the match-condition or
+ * set-action entry of the tree: a copy for routemap_clause_text_free(), NULL
+ * for a rule without one. False for a clause that lacks an operand.
+ */
+extern bool routemap_clause_text(const struct routemap_clause *row, const struct lyd_node *clause,
+				 char **text);
+extern void routemap_clause_text_free(char **text);
 
 /* A finding of a check: the row it is about (NULL: none) and what does not hold. */
 typedef void (*routemap_clause_report_fn)(const struct routemap_clause *row, const char *finding,
@@ -450,10 +420,8 @@ typedef void (*routemap_clause_report_fn)(const struct routemap_clause *row, con
 /*
  * In a process in which daemon (one ROUTEMAP_DAEMON_* bit) has run its
  * route-map init: every row of the daemon has its rule command installed
- * (a row with ROUTEMAP_CLAUSE_F_MODULE or _F_SCRIPTING may lack it) and,
- * for a clause of frr-route-map, its hook registered; a hook of a row
- * that is not the daemon's is not registered (the library would hand the
- * clause to a rule the daemon may not have). The number of findings.
+ * (a row with ROUTEMAP_CLAUSE_F_MODULE or _F_SCRIPTING may lack it). The
+ * number of findings.
  */
 extern unsigned int routemap_clauses_check_rows(unsigned int daemon,
 						routemap_clause_report_fn report, void *arg);

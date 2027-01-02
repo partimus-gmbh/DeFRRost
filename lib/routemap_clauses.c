@@ -6,17 +6,11 @@
 /*
  * The inventory of the route-map clauses, see routemap_clauses.h. Each row
  * follows the source:
- * - the rule of a clause of frr-route-map: the name its callback in
- *   lib/routemap_northbound.c hands to the hook;
- * - the rule of a clause of an augment: the name its callback hands to
- *   route_map_add_match()/route_map_add_set() (bgpd/bgp_routemap_nb_config.c,
- *   ospfd/ospf_routemap_nb_config.c, ospf6d/ospf6_routemap_nb_config.c,
- *   pimd/pim_routemap.c, zebra/zebra_routemap_nb_config.c);
- * - the daemons: those whose route-map init installs the rule and, for a
- *   clause of frr-route-map, registers the hook (bgp_route_map_init(),
+ * - the rule: the name of the rule command that bgp_route_map_init(),
  *   zebra_route_map_init(), ospf_route_map_init(), ospf6_routemap_init(),
- *   isis_route_map_init(), pim_route_map_init()). pimd registers no hook of `match interface` (it has no rule
- *   "interface") and does not apply that clause.
+ *   isis_route_map_init() or pim_route_map_init() installs for the clause;
+ * - the daemons: those whose route-map init installs the rule. pimd has no
+ *   rule "interface" and does not apply that clause.
  * - the operands, the leaves of the row's case in the schema; the rank and
  *   attribute of a set (the order in which the sets of one entry run, the
  *   merging extended-community sets read in route_set_ecommunity()); the flag
@@ -25,11 +19,14 @@
 
 #include <zebra.h>
 
+#include "memory.h"
 #include "northbound.h"
 #include "printfrr.h"
 #include "routemap.h"
 #include "routemap_clauses.h"
 #include "yang.h"
+
+DEFINE_MTYPE_STATIC(LIB, ROUTEMAP_TEXT, "Route map clause text");
 
 #define MOD_RM	  "frr-route-map"
 #define MOD_BGP	  "frr-bgp-route-map"
@@ -51,7 +48,6 @@
 #define L_ACCESS(t) .list = ROUTEMAP_LIST_ACCESS, .list_type = ROUTEMAP_LIST_TYPE_##t
 #define L_PREFIX(t) .list = ROUTEMAP_LIST_PREFIX, .list_type = ROUTEMAP_LIST_TYPE_##t
 #define L_BGP(k)    .list = ROUTEMAP_LIST_##k
-#define HOOK(h)	    .hook = ROUTEMAP_HOOK_##h
 #define OPS(o)	    .operands = o
 #define RANK(r, a)  .rank = ROUTEMAP_RANK_##r, .attribute = a
 #define F_RIB	    ROUTEMAP_CLAUSE_F_RIB_SET
@@ -66,65 +62,65 @@
 
 /* clang-format off */
 const struct routemap_clause routemap_clauses[] = {
-	/* frr-route-map: handed to the daemon by the hooks of lib/routemap_northbound.c */
+	/* frr-route-map */
 	{ MOD_RM, "interface", CL_MATCH, "interface",
-	  D_BGP | D_ZEBRA | D_OSPF | D_OSPF6, HOOK(MATCH_INTERFACE),
+	  D_BGP | D_ZEBRA | D_OSPF | D_OSPF6,
 	  OPS("interface") },
 	{ MOD_RM, "ipv4-address-list", CL_MATCH, "ip address",
-	  D_BGP | D_ZEBRA | D_OSPF | D_ISIS, L_ACCESS(IPV4), HOOK(MATCH_IP_ADDRESS),
+	  D_BGP | D_ZEBRA | D_OSPF | D_ISIS, L_ACCESS(IPV4),
 	  OPS("list-name") },
 	{ MOD_RM, "ipv4-prefix-list", CL_MATCH, "ip address prefix-list",
 	  D_BGP | D_ZEBRA | D_OSPF | D_ISIS, L_PREFIX(IPV4),
-	  HOOK(MATCH_IP_ADDRESS_PREFIX_LIST), OPS("list-name") },
+	  OPS("list-name") },
 	{ MOD_RM, "ipv4-next-hop-list", CL_MATCH, "ip next-hop",
-	  D_BGP | D_ZEBRA | D_OSPF, L_ACCESS(IPV4), HOOK(MATCH_IP_NEXT_HOP),
+	  D_BGP | D_ZEBRA | D_OSPF, L_ACCESS(IPV4),
 	  OPS("list-name") },
 	{ MOD_RM, "ipv4-next-hop-prefix-list", CL_MATCH, "ip next-hop prefix-list",
-	  D_BGP | D_ZEBRA | D_OSPF, L_PREFIX(IPV4), HOOK(MATCH_IP_NEXT_HOP_PREFIX_LIST),
+	  D_BGP | D_ZEBRA | D_OSPF, L_PREFIX(IPV4),
 	  OPS("list-name") },
 	{ MOD_RM, "ipv4-next-hop-type", CL_MATCH, "ip next-hop type",
-	  D_BGP | D_ZEBRA | D_OSPF, HOOK(MATCH_IP_NEXT_HOP_TYPE),
+	  D_BGP | D_ZEBRA | D_OSPF,
 	  OPS("ipv4-next-hop-type") },
 	{ MOD_RM, "ipv6-address-list", CL_MATCH, "ipv6 address",
-	  D_BGP | D_ZEBRA | D_ISIS, L_ACCESS(IPV6), HOOK(MATCH_IPV6_ADDRESS),
+	  D_BGP | D_ZEBRA | D_ISIS, L_ACCESS(IPV6),
 	  OPS("list-name") },
 	{ MOD_RM, "ipv6-prefix-list", CL_MATCH, "ipv6 address prefix-list",
 	  D_BGP | D_ZEBRA | D_OSPF6 | D_ISIS, L_PREFIX(IPV6),
-	  HOOK(MATCH_IPV6_ADDRESS_PREFIX_LIST), OPS("list-name") },
+	  OPS("list-name") },
 	{ MOD_RM, "ipv6-next-hop-list", CL_MATCH, "ipv6 next-hop",
-	  D_BGP, L_ACCESS(IPV6), HOOK(MATCH_IPV6_NEXT_HOP), OPS("list-name") },
+	  D_BGP, L_ACCESS(IPV6), OPS("list-name") },
 	{ MOD_RM, "ipv6-next-hop-prefix-list", CL_MATCH, "ipv6 next-hop prefix-list",
-	  D_BGP, L_PREFIX(IPV6), HOOK(MATCH_IPV6_NEXT_HOP_PREFIX_LIST), OPS("list-name") },
+	  D_BGP, L_PREFIX(IPV6), OPS("list-name") },
 	{ MOD_RM, "ipv6-next-hop-type", CL_MATCH, "ipv6 next-hop type",
-	  D_BGP | D_ZEBRA, HOOK(MATCH_IPV6_NEXT_HOP_TYPE), OPS("ipv6-next-hop-type") },
+	  D_BGP | D_ZEBRA, OPS("ipv6-next-hop-type") },
 	{ MOD_RM, "match-metric", CL_MATCH, "metric",
-	  D_BGP, HOOK(MATCH_METRIC), OPS("metric") },
+	  D_BGP, OPS("metric") },
 	{ MOD_RM, "match-tag", CL_MATCH, "tag",
-	  D_BGP | D_ZEBRA | D_OSPF | D_OSPF6 | D_ISIS, HOOK(MATCH_TAG),
+	  D_BGP | D_ZEBRA | D_OSPF | D_OSPF6 | D_ISIS,
 	  OPS("tag") },
 	{ MOD_RM, "ipv4-next-hop", CL_SET, "ip next-hop",
-	  D_BGP, HOOK(SET_IP_NEXTHOP), OPS("ipv4-address"), RANK(REPLACE, "next-hop"),
+	  D_BGP, OPS("ipv4-address"), RANK(REPLACE, "next-hop"),
 	  .flags = F_RIB },
 	{ MOD_RM, "ipv6-next-hop", CL_SET, "ipv6 next-hop local",
-	  D_BGP, HOOK(SET_IPV6_NEXTHOP_LOCAL), OPS("ipv6-address"),
+	  D_BGP, OPS("ipv6-address"),
 	  RANK(REPLACE, "ipv6-next-hop-local"), .flags = F_RIB },
 	{ MOD_RM, "set-metric", CL_SET, "metric",
-	  D_BGP | D_OSPF | D_OSPF6 | D_ISIS, HOOK(SET_METRIC),
+	  D_BGP | D_OSPF | D_OSPF6 | D_ISIS,
 	  OPS("value|add-metric|subtract-metric|use-round-trip-time|add-round-trip-time|"
 	      "subtract-round-trip-time|use-igp|use-aigp"),
 	  RANK(REPLACE, "metric"), .flags = F_RIB },
 	/* set-metric cuts its value to the bounds: they are set before it */
-	{ MOD_RM, "set-min-metric", CL_SET, "min-metric", D_OSPF, HOOK(SET_MIN_METRIC),
+	{ MOD_RM, "set-min-metric", CL_SET, "min-metric", D_OSPF,
 	  OPS("min-metric"), RANK(BOUND, "metric") },
-	{ MOD_RM, "set-max-metric", CL_SET, "max-metric", D_OSPF, HOOK(SET_MAX_METRIC),
+	{ MOD_RM, "set-max-metric", CL_SET, "max-metric", D_OSPF,
 	  OPS("max-metric"), RANK(BOUND, "metric") },
 	{ MOD_RM, "set-tag", CL_SET, "tag",
-	  D_BGP | D_OSPF | D_OSPF6, HOOK(SET_TAG), OPS("tag"),
+	  D_BGP | D_OSPF | D_OSPF6, OPS("tag"),
 	  RANK(REPLACE, "tag"), .flags = F_RIB },
-	{ MOD_RM, "set-sr-te-color", CL_SET, "sr-te color", D_BGP, HOOK(SET_SRTE_COLOR),
+	{ MOD_RM, "set-sr-te-color", CL_SET, "sr-te color", D_BGP,
 	  OPS("policy"), RANK(REPLACE, "sr-te-color") },
 
-	/* frr-bgp-route-map: bgpd/bgp_routemap_nb_config.c */
+	/* frr-bgp-route-map */
 	{ MOD_BGP, "match-alias", CL_MATCH, "alias", D_BGP, L_BGP(COMMUNITY_ALIAS),
 	  OPS("alias") },
 	{ MOD_BGP, "match-vpn-dataplane", CL_MATCH, "vpn dataplane", D_BGP,
@@ -284,11 +280,11 @@ const struct routemap_clause routemap_clauses[] = {
 	{ MOD_BGP, "set-l3vpn-nexthop-encapsulation", CL_SET, "l3vpn next-hop encapsulation",
 	  D_BGP, OPS("l3vpn-nexthop-encapsulation"), RANK(REPLACE, "l3vpn-encapsulation") },
 
-	/* frr-ospf-route-map: ospfd and ospf6d load it, both register its leaf */
+	/* frr-ospf-route-map, of ospfd and ospf6d */
 	{ MOD_OSPF, "metric-type", CL_SET, "metric-type", D_OSPF | D_OSPF6, OPS("metric-type"),
 	  RANK(REPLACE, "metric-type") },
 
-	/* frr-ospf6-route-map: ospf6d/ospf6_routemap_nb_config.c */
+	/* frr-ospf6-route-map */
 	{ MOD_OSPF6, "forwarding-address", CL_SET, "forwarding-address", D_OSPF6,
 	  OPS("ipv6-address"), RANK(REPLACE, "forwarding-address") },
 	{ MOD_OSPF6, "metric-type", CL_SET, "metric-type", D_OSPF6, OPS("metric-type"),
@@ -316,7 +312,7 @@ const struct routemap_clause routemap_clauses[] = {
 	{ MOD_PIM, "multicast-source-interface", CL_MATCH, "multicast-source-interface", D_PIM,
 	  OPS("multicast-source-interface") },
 
-	/* frr-zebra-route-map: zebra/zebra_routemap_nb_config.c */
+	/* frr-zebra-route-map */
 	{ MOD_ZEBRA, "ipv4-prefix-length", CL_MATCH, "ip address prefix-len", D_ZEBRA,
 	  OPS("ipv4-prefix-length") },
 	{ MOD_ZEBRA, "ipv4-next-hop-prefix-length", CL_MATCH, "ip next-hop prefix-len", D_ZEBRA,
@@ -856,61 +852,6 @@ const struct routemap_process *routemap_process_find(const char *name)
 	return NULL;
 }
 
-/* Whether the process registered hook with the library. */
-static bool clause_hook_registered(enum routemap_clause_hook hook)
-{
-	const struct route_map_match_set_hooks *h = &rmap_match_set_hook;
-
-	switch (hook) {
-	case ROUTEMAP_HOOK_MATCH_INTERFACE:
-		return h->match_interface != NULL;
-	case ROUTEMAP_HOOK_MATCH_IP_ADDRESS:
-		return h->match_ip_address != NULL;
-	case ROUTEMAP_HOOK_MATCH_IP_ADDRESS_PREFIX_LIST:
-		return h->match_ip_address_prefix_list != NULL;
-	case ROUTEMAP_HOOK_MATCH_IP_NEXT_HOP:
-		return h->match_ip_next_hop != NULL;
-	case ROUTEMAP_HOOK_MATCH_IP_NEXT_HOP_PREFIX_LIST:
-		return h->match_ip_next_hop_prefix_list != NULL;
-	case ROUTEMAP_HOOK_MATCH_IP_NEXT_HOP_TYPE:
-		return h->match_ip_next_hop_type != NULL;
-	case ROUTEMAP_HOOK_MATCH_IPV6_ADDRESS:
-		return h->match_ipv6_address != NULL;
-	case ROUTEMAP_HOOK_MATCH_IPV6_ADDRESS_PREFIX_LIST:
-		return h->match_ipv6_address_prefix_list != NULL;
-	case ROUTEMAP_HOOK_MATCH_IPV6_NEXT_HOP:
-		return h->match_ipv6_next_hop != NULL;
-	case ROUTEMAP_HOOK_MATCH_IPV6_NEXT_HOP_PREFIX_LIST:
-		return h->match_ipv6_next_hop_prefix_list != NULL;
-	case ROUTEMAP_HOOK_MATCH_IPV6_NEXT_HOP_TYPE:
-		return h->match_ipv6_next_hop_type != NULL;
-	case ROUTEMAP_HOOK_MATCH_METRIC:
-		return h->match_metric != NULL;
-	case ROUTEMAP_HOOK_MATCH_TAG:
-		return h->match_tag != NULL;
-	case ROUTEMAP_HOOK_SET_IP_NEXTHOP:
-		return h->set_ip_nexthop != NULL;
-	case ROUTEMAP_HOOK_SET_IPV6_NEXTHOP_LOCAL:
-		return h->set_ipv6_nexthop_local != NULL;
-	case ROUTEMAP_HOOK_SET_METRIC:
-		return h->set_metric != NULL;
-	case ROUTEMAP_HOOK_SET_MIN_METRIC:
-		return h->set_min_metric != NULL;
-	case ROUTEMAP_HOOK_SET_MAX_METRIC:
-		return h->set_max_metric != NULL;
-	case ROUTEMAP_HOOK_SET_TAG:
-		return h->set_tag != NULL;
-	case ROUTEMAP_HOOK_SET_SRTE_COLOR:
-		return h->set_srte_color != NULL;
-	case ROUTEMAP_HOOK_NONE:
-	case ROUTEMAP_HOOK_END:
-		break;
-	}
-	return false;
-}
-
-/* One finding: the text made from fmt, handed to report. */
-PRINTFRR(4, 5)
 static void clause_finding(routemap_clause_report_fn report, void *arg,
 			   const struct routemap_clause *row, const char *fmt, ...)
 {
@@ -928,26 +869,12 @@ unsigned int routemap_clauses_check_rows(unsigned int daemon, routemap_clause_re
 {
 	const struct routemap_clause *row;
 	unsigned int findings = 0;
-	bool mine, registered;
+	bool mine;
 	size_t i;
 
 	for (i = 0; i < routemap_clauses_count; i++) {
 		row = &routemap_clauses[i];
 		mine = CHECK_FLAG(row->daemons, daemon);
-		if (row->hook != ROUTEMAP_HOOK_NONE) {
-			registered = clause_hook_registered(row->hook);
-			if (mine && !registered) {
-				clause_finding(report, arg, row, "%s registers no hook for it",
-					       routemap_daemon_name(daemon));
-				findings++;
-			} else if (!mine && registered) {
-				clause_finding(report, arg, row,
-					       "%s registers its hook, the row is not of %s",
-					       routemap_daemon_name(daemon),
-					       routemap_daemon_name(daemon));
-				findings++;
-			}
-		}
 		if (!mine ||
 		    CHECK_FLAG(row->flags, ROUTEMAP_CLAUSE_F_MODULE | ROUTEMAP_CLAUSE_F_SCRIPTING))
 			continue;
@@ -1028,48 +955,148 @@ unsigned int routemap_clauses_check_dependencies(unsigned int daemon,
 	return findings;
 }
 
-/*
- * Whether the operand at path (an alternative of row's operands) has a
- * configuration callback in this process: its schema node is loaded,
- * its module is not loaded without callbacks, and it has its own modify or
- * create callback.
- */
-static bool clause_operand_has_cb(const struct routemap_clause *row, const char *path)
-{
-	char xpath[XPATH_MAXLEN];
-	struct nb_node *nb_node;
+/* the daemon this process is, 0 for none */
+static unsigned int process_daemon;
 
-	snprintfrr(xpath, sizeof(xpath), "/frr-route-map:lib/route-map/entry/%s/%s:%s",
-		   row->kind == ROUTEMAP_CLAUSE_SET ? "set-action/rmap-set-action"
-						    : "match-condition/rmap-match-condition",
-		   row->module, path);
-	nb_node = nb_node_find(xpath);
-	return nb_node && !CHECK_FLAG(nb_node->flags, F_NB_NODE_IGNORE_CFG_CBS) &&
-	       (nb_node->cbs.modify || nb_node->cbs.create);
+void routemap_clauses_daemon_set(unsigned int daemon)
+{
+	process_daemon = daemon;
 }
 
 bool routemap_clause_applied_here(const struct routemap_clause *row)
 {
-	const char *groups, *alts;
-	char group[256], alt[128];
-	bool optional;
+	return row && CHECK_FLAG(row->daemons, process_daemon);
+}
 
-	if (!row)
+/*
+ * The operands whose text is not their value alone: what stands before and
+ * behind it. A leaf without a value (an empty one, a boolean that is true)
+ * has the text of before, or none.
+ */
+static const struct {
+	const char *leaf;
+	const char *before;
+	bool value;
+	const char *behind;
+} clause_texts[] = {
+	{ "add-metric", "+", true, "" },
+	{ "subtract-metric", "-", true, "" },
+	{ "use-round-trip-time", "rtt" },
+	{ "add-round-trip-time", "+rtt" },
+	{ "subtract-round-trip-time", "-rtt" },
+	{ "use-igp", "igp" },
+	{ "use-aigp", "aigp" },
+	{ "peer-local", "local" },
+	{ "evpn-default-route" },
+	{ "extcommunity-none", "none" },
+	{ "community-none", "none" },
+	{ "large-community-none", "none" },
+	{ "preference" },
+	{ "atomic-aggregate" },
+	{ "last-as", "last-as ", true, "" },
+	{ "comm-list-name-add", "", true, " add" },
+	{ "comm-list-name-delete", "", true, " delete" },
+	{ "comm-list-name-replace", "", true, " replace" },
+};
+
+/* The text of the operand node, NULL for one without a text. */
+static char *clause_operand_text(const struct lyd_node *node)
+{
+	const char *leaf = node->schema->name;
+	size_t i;
+
+	for (i = 0; i < array_size(clause_texts); i++) {
+		if (strcmp(leaf, clause_texts[i].leaf))
+			continue;
+		if (clause_texts[i].value)
+			return asprintfrr(MTYPE_ROUTEMAP_TEXT, "%s%s%s", clause_texts[i].before,
+					  yang_dnode_get_string(node, NULL),
+					  clause_texts[i].behind);
+		if (!clause_texts[i].before)
+			return NULL;
+		return XSTRDUP(MTYPE_ROUTEMAP_TEXT, clause_texts[i].before);
+	}
+	return XSTRDUP(MTYPE_ROUTEMAP_TEXT, yang_dnode_get_string(node, NULL));
+}
+
+/* The clauses of a community list: how it matches stands behind its name. */
+static char *clause_comm_list_text(const struct lyd_node *clause)
+{
+	void *node = (void *)clause;
+	const char *how = "";
+
+	if (routemap_clause_dnode_has("comm-list/comm-list-name-exact-match", node))
+		how = " exact-match";
+	else if (routemap_clause_dnode_has("comm-list/comm-list-name-any", node))
+		how = " any";
+	return asprintfrr(MTYPE_ROUTEMAP_TEXT, "%s%s",
+			  yang_dnode_get_string(routemap_clause_dnode_find(clause,
+									   "comm-list/comm-list-name"),
+						NULL),
+			  how);
+}
+
+static char *clause_bandwidth_text(const struct lyd_node *clause)
+{
+	const char *type =
+		yang_dnode_get_string(routemap_clause_dnode_find(clause, "extcommunity-lb/lb-type"),
+				      NULL);
+	const struct lyd_node *bandwidth = routemap_clause_dnode_find(clause,
+								      "extcommunity-lb/bandwidth");
+	const char *value = "num-multipaths";
+
+	if (!strcmp(type, "explicit-bandwidth"))
+		value = bandwidth ? yang_dnode_get_string(bandwidth, NULL) : "";
+	else if (!strcmp(type, "cumulative-bandwidth"))
+		value = "cumulative";
+	return asprintfrr(MTYPE_ROUTEMAP_TEXT, "%s%s", value,
+			  routemap_clause_dnode_has("extcommunity-lb/two-octet-as-specific",
+						    (void *)clause)
+				  ? " non-transitive"
+				  : "");
+}
+
+bool routemap_clause_text(const struct routemap_clause *row, const struct lyd_node *clause,
+			  char **text)
+{
+	const char *groups = row->operands, *alts;
+	char group[256], alt[128], *operand, *joined;
+	bool optional, found;
+
+	*text = NULL;
+	if (!routemap_clause_operands_present(row, routemap_clause_dnode_has, (void *)clause, NULL,
+					      0))
 		return false;
-	/* the library's callback of a clause of frr-route-map hands it on by the hook */
-	if (row->hook != ROUTEMAP_HOOK_NONE && !clause_hook_registered(row->hook))
-		return false;
-	/* the identity itself: one of its operands has a callback here */
-	groups = row->operands ? row->operands : "";
+	if (routemap_clause_operand_known(row, "comm-list/comm-list-name")) {
+		*text = clause_comm_list_text(clause);
+		return true;
+	}
+	if (routemap_clause_operand_known(row, "extcommunity-lb/lb-type")) {
+		*text = clause_bandwidth_text(clause);
+		return true;
+	}
 	while (operand_group_next(&groups, group, sizeof(group), &optional)) {
 		if (optional)
 			continue;
 		alts = group;
-		while (operand_alt_next(&alts, alt, sizeof(alt)))
-			if (clause_operand_has_cb(row, alt))
-				return true;
+		found = false;
+		while (!found && operand_alt_next(&alts, alt, sizeof(alt)))
+			found = routemap_clause_dnode_has(alt, (void *)clause);
+		operand = clause_operand_text(routemap_clause_dnode_find(clause, alt));
+		if (*text && operand) {
+			joined = asprintfrr(MTYPE_ROUTEMAP_TEXT, "%s %s", *text, operand);
+			XFREE(MTYPE_ROUTEMAP_TEXT, *text);
+			XFREE(MTYPE_ROUTEMAP_TEXT, operand);
+			*text = joined;
+		} else if (operand)
+			*text = operand;
 	}
-	return false;
+	return true;
+}
+
+void routemap_clause_text_free(char **text)
+{
+	XFREE(MTYPE_ROUTEMAP_TEXT, *text);
 }
 
 bool routemap_clause_runtime_ok(const struct routemap_clause *row, char *errmsg, size_t errmsg_len)

@@ -50,6 +50,7 @@
 #include "bgpd/bgp_attr.h"
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_path.h"
+#include "bgpd/bgp_vpn_cfg.h"
 #include "bgpd/bgp_vpn_export.h"
 
 extern void __wrap_vpn_leak_to_vrf_withdraw_all(struct bgp *to_bgp, afi_t afi);
@@ -128,6 +129,16 @@ extern void __wrap_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd
 				       const struct prefix_rd *new_rd);
 extern void __real_vpn_leak_rd_changed(afi_t afi, const struct prefix_rd *old_rd,
 				       const struct prefix_rd *new_rd);
+/*
+ * The cases bind route-maps to the leak policy by hand, their trees name none:
+ * a commit leaves such a map where it is.
+ */
+extern unsigned int __wrap_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
+						const struct bgp_vpn_policy_want *want,
+						bool note_missing, struct bgp_cfg_out *out);
+extern unsigned int __real_bgp_vpn_policy_apply(struct bgp *bgp, afi_t afi,
+						const struct bgp_vpn_policy_want *want,
+						bool note_missing, struct bgp_cfg_out *out);
 /* asked once for each tree the program commits */
 extern int __wrap_bgp_model_instance_rules(const struct nb_config *candidate,
 					   const struct nb_config_cbs *changes, char *errmsg,

@@ -789,7 +789,7 @@ static void walk_due(const char *when, int state)
 	static const char *const vpn_rt[] = { "65001:9" };
 	const struct vpn_policy *policy = &red->vpn_policy[AFI_IP];
 	const struct ecommunity *rt = policy->rtlist[BGP_VPN_POLICY_DIR_FROMVPN];
-	const char *map = policy->rmap_name[BGP_VPN_POLICY_DIR_FROMVPN];
+	const char *map = policy->rmap[BGP_VPN_POLICY_DIR_FROMVPN].name;
 
 	probe_due(when, "RED's import list being another",
 		  !names_are(policy->import_vrf, walk_by_name(state) ? "BLUE" : NULL), false);

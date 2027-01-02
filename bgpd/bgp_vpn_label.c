@@ -493,12 +493,14 @@ static const char *bgp_vpn_label_export_wait(struct bgp *bgp, afi_t afi)
 	if (!bgp_get_default())
 		return "defaultInstance";
 	if (!policy->rtlist[BGP_VPN_POLICY_DIR_TOVPN] &&
-	    (!policy->rmap[BGP_VPN_POLICY_DIR_TOVPN] ||
-	     !bgp_route_map_has_extcommunity_rt(policy->rmap[BGP_VPN_POLICY_DIR_TOVPN])))
+	    (!bgp_rmap_map(&policy->rmap[BGP_VPN_POLICY_DIR_TOVPN]) ||
+	     !bgp_route_map_has_extcommunity_rt(
+		     bgp_rmap_map(&policy->rmap[BGP_VPN_POLICY_DIR_TOVPN]))))
 		return "routeTarget";
 	if (!CHECK_FLAG(policy->flags, BGP_VPN_POLICY_TOVPN_RD_SET))
 		return "routeDistinguisher";
-	if (policy->rmap_name[BGP_VPN_POLICY_DIR_TOVPN] && !policy->rmap[BGP_VPN_POLICY_DIR_TOVPN])
+	if (policy->rmap[BGP_VPN_POLICY_DIR_TOVPN].name &&
+	    !bgp_rmap_map(&policy->rmap[BGP_VPN_POLICY_DIR_TOVPN]))
 		return "routeMap";
 	if (bgp_vpn_label_manual(policy) && !bgp_vpn_label_is_reserved(policy))
 		return "labelRegistration";

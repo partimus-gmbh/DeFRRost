@@ -2232,13 +2232,14 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 	/*
 	 * route map handling
 	 */
-	if (from_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]) {
+	if (bgp_rmap_map(&from_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN])) {
 		struct bgp_path_info info;
 		struct peer *peer = path_vrf->peer ? path_vrf->peer : to_bgp->peer_self;
 
 		prep_for_rmap_apply(&info, (*rmap_bpi)->extra, path_vrf->net, path_vrf, peer, NULL,
 				    static_attr);
-		ret = vpn_leak_map_apply(from_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN],
+		ret = vpn_leak_map_apply(bgp_rmap_map(&from_bgp->vpn_policy[afi]
+							       .rmap[BGP_VPN_POLICY_DIR_TOVPN]),
 					 p, &info, static_attr, &given);
 		if (RMAP_DENYMATCH == ret) {
 			bgp_attr_flush(static_attr); /* free any added parts */
@@ -2247,7 +2248,7 @@ static void vpn_export_outcome(struct bgp *to_bgp, struct bgp *from_bgp,
 					   __func__, from_bgp->name_pretty,
 					   from_bgp->vpn_policy[afi]
 						   .rmap[BGP_VPN_POLICY_DIR_TOVPN]
-						   ->name);
+						   .name);
 			return;
 		}
 	}
@@ -3230,11 +3231,12 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 	 * route map handling
 	 */
 	q->nexthop_self_flag = 1;
-	if (to_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN]) {
+	if (bgp_rmap_map(&to_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN])) {
 		q->rmap_bpi.extra = &q->rmap_extra;
 		prep_for_rmap_apply(&q->rmap_bpi, &q->rmap_extra, path_vpn->net, path_vpn, from,
 				    NULL, attr);
-		ret = vpn_leak_map_apply(to_bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN],
+		ret = vpn_leak_map_apply(bgp_rmap_map(&to_bgp->vpn_policy[afi]
+							       .rmap[BGP_VPN_POLICY_DIR_FROMVPN]),
 					 p, &q->rmap_bpi, attr, &given);
 		q->mapped = ret == RMAP_PERMITMATCH;
 		if (ret == RMAP_DENYMATCH) {
@@ -3244,7 +3246,7 @@ static enum vrf_import_answer vrf_import_ask(struct bgp *to_bgp, struct bgp *fro
 					   __func__, to_bgp->name_pretty,
 					   to_bgp->vpn_policy[afi]
 						   .rmap[BGP_VPN_POLICY_DIR_FROMVPN]
-						   ->name);
+						   .name);
 			return VRF_IMPORT_REFUSED;
 		}
 		/* others are told this router, or the next hop that the map gave */
@@ -3869,14 +3871,17 @@ bool bgp_vpn_map_reads(const struct route_map *map, enum bgp_vpn_map_input input
 static bool vpn_leak_export_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input)
 {
 	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
-	       bgp_vpn_map_reads(bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN], input) &&
+	       bgp_vpn_map_reads(bgp_rmap_map(&bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN]),
+				 input) &&
 	       vpn_leak_to_vpn_active(bgp, afi, NULL, false);
 }
 
 bool vpn_leak_import_reads(struct bgp *bgp, afi_t afi, enum bgp_vpn_map_input input)
 {
 	return !CHECK_FLAG(bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS) &&
-	       bgp_vpn_map_reads(bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN], input) &&
+	       bgp_vpn_map_reads(bgp_rmap_map(
+					 &bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN]),
+				 input) &&
 	       vpn_leak_from_vpn_active(bgp, afi, NULL);
 }
 
@@ -4125,7 +4130,6 @@ static void vpn_policy_routemap_update(struct bgp *bgp, const char *rmap_name)
 {
 	int debug = BGP_DEBUG(vpn, VPN_LEAK_RMAP_EVENT);
 	afi_t afi;
-	struct route_map *rmap;
 
 	if (bgp->inst_type != BGP_INSTANCE_TYPE_DEFAULT
 	    && bgp->inst_type != BGP_INSTANCE_TYPE_VRF) {
@@ -4133,15 +4137,9 @@ static void vpn_policy_routemap_update(struct bgp *bgp, const char *rmap_name)
 		return;
 	}
 
-	rmap = route_map_lookup_by_name(rmap_name); /* NULL if deleted */
-
 	for (afi = 0; afi < AFI_MAX; ++afi) {
-
-		if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_TOVPN]
-			&& !strcmp(rmap_name,
-			       bgp->vpn_policy[afi]
-				       .rmap_name[BGP_VPN_POLICY_DIR_TOVPN])) {
-
+		if (bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN].name &&
+		    !strcmp(rmap_name, bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN].name)) {
 			if (debug)
 				zlog_debug(
 					"%s: rmap \"%s\" matches vrf-policy tovpn for as %d afi %s",
@@ -4154,10 +4152,6 @@ static void vpn_policy_routemap_update(struct bgp *bgp, const char *rmap_name)
 				zlog_debug("%s: after vpn_leak_prechange",
 					   __func__);
 
-			/* in case of definition/deletion */
-			bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_TOVPN] =
-				rmap;
-
 			vpn_leak_postchange(BGP_VPN_POLICY_DIR_TOVPN, afi,
 					    bgp_get_default(), bgp);
 
@@ -4166,11 +4160,8 @@ static void vpn_policy_routemap_update(struct bgp *bgp, const char *rmap_name)
 					   __func__);
 		}
 
-		if (bgp->vpn_policy[afi].rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]
-			&& !strcmp(rmap_name,
-				bgp->vpn_policy[afi]
-				.rmap_name[BGP_VPN_POLICY_DIR_FROMVPN]))  {
-
+		if (bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].name &&
+		    !strcmp(rmap_name, bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN].name)) {
 			if (debug) {
 				zlog_debug("%s: rmap \"%s\" matches vrf-policy fromvpn for as %d afi %s",
 					__func__, rmap_name, bgp->as,
@@ -4179,10 +4170,6 @@ static void vpn_policy_routemap_update(struct bgp *bgp, const char *rmap_name)
 
 			vpn_leak_prechange(BGP_VPN_POLICY_DIR_FROMVPN, afi,
 					   bgp_get_default(), bgp);
-
-			/* in case of definition/deletion */
-			bgp->vpn_policy[afi].rmap[BGP_VPN_POLICY_DIR_FROMVPN] =
-					rmap;
 
 			vpn_leak_postchange(BGP_VPN_POLICY_DIR_FROMVPN, afi,
 					    bgp_get_default(), bgp);

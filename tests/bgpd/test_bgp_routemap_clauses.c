@@ -3,8 +3,7 @@
  * The rows of bgpd in the inventory of the route-map clauses
  * (lib/routemap_clauses.c) against what
  * bgpd's route-map init registers in its own process:
- * - every row of bgpd has its rule installed and, for a clause of
- *   frr-route-map, its hook registered; no hook of another row is;
+ * - every row of bgpd has its rule installed;
  * - every rule bgpd installs is the rule of a row of bgpd;
  * - every set clause whose value names an object declares the dependency
  *   in its rule (func_get_dependency), so that a change of the object
@@ -16,8 +15,7 @@
  *   kind: the map depends on it after the set rule is added;
  * - every match clause of bgpd whose value names an object
  *   registers the dependency under the event of the object's kind, when
- *   the northbound callbacks of frr-route-map and frr-bgp-route-map apply
- *   it (the value written to the first operand of the row);
+ *   the map is built from the configuration (the value written to the first operand of the row);
  * - set evpn gateway-ip leaves exactly the overlay index the attribute
  *   names, counted by its memory type;
  * - the label matches of EVPN read the field they name on the routes that
@@ -95,8 +93,7 @@ static void print_finding(const struct routemap_clause *row, const char *finding
 
 /*
  * A value of each set clause of bgpd that names an object, in the form
- * the northbound callback hands to the rule (bgp_routemap_nb_config.c),
- * the object named "L".
+ * the rule gets it (routemap_clause_text()), the object named "L".
  */
 static const struct {
 	const char *identity;
@@ -1426,11 +1423,10 @@ static void other_family_cases(void)
 	bool matched;
 
 	family_lists();
-	any->acl = access_list_get(AFI_L2VPN, "MACS");
 	any->type = FILTER_PERMIT;
 	any->seq = 5;
 	any->u.zfilter.prefix.family = AF_ETHERNET;
-	access_list_filter_add(any->acl, any);
+	policy_object_edit(&access_list_get(AFI_L2VPN, "MACS")->obj, NULL, any);
 
 	label_path_init(&lp, UNICAST);
 	wrong = family_check(&lp.path);
@@ -1563,15 +1559,13 @@ static void nothing_to_compare_cases(void)
 	bool ok = true;
 	unsigned int i;
 
-	bgp_clist = community_list_init();
 	for (i = 0; i < array_size(lists); i++) {
 		value = (struct community_list_value){
 			.seq = 5,
 			.direct = COMMUNITY_PERMIT,
 			.regex = ".*",
 		};
-		community_list_replace(bgp_clist, lists[i].master, "ALL", lists[i].style, &value,
-				       1);
+		community_list_replace(lists[i].master, "ALL", lists[i].style, &value, 1);
 		label_path_init(&lp, UNICAST);
 		if (answer_about(lists[i].rule, "ALL any", FAMILY_ROUTE4, false, &lp) !=
 		    RMAP_NOMATCH) {
@@ -1687,7 +1681,7 @@ static void rd_cases(void)
 /* match alias reads the aliases, not the communities that have none */
 static void alias_cases(void)
 {
-	struct community_alias made = { .community = "65001:1", .alias = "made" };
+	static const struct community_alias_value made = { "made", "65001:1" };
 	struct community *com;
 	struct label_path lp;
 
@@ -1698,7 +1692,7 @@ static void alias_cases(void)
 
 	check("bgpd: match alias is false for the text of a community without an alias",
 	      answer_about("alias", "65001:2", FAMILY_ROUTE4, false, &lp) == RMAP_NOMATCH);
-	bgp_ca_community_insert(&made);
+	bgp_community_aliases_replace(&made, 1);
 	check("bgpd: match alias takes the alias of a community",
 	      answer_about("alias", "made", FAMILY_ROUTE4, false, &lp) == RMAP_MATCH);
 	check("bgpd: match alias is false for the text of a community that has an alias",
@@ -1736,7 +1730,7 @@ int main(void)
 	bgp_attr_init();
 	bgp_route_map_init();
 
-	check("bgpd: every row of bgpd has its rule and hook, no other row has its hook",
+	check("bgpd: every row of bgpd has its rule",
 	      routemap_clauses_check_rows(ROUTEMAP_DAEMON_BGPD, print_finding, NULL) == 0);
 	check("bgpd: every rule bgpd installs is the rule of a row of bgpd",
 	      routemap_clauses_check_rules(ROUTEMAP_DAEMON_BGPD, print_finding, NULL) == 0);

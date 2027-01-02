@@ -1270,9 +1270,9 @@ static void table_map_and_answers(bool denied, bool had)
 
 	/* a name without a route map denies every route */
 	if (denied)
-		map->name = XSTRDUP(MTYPE_TMP, "absent");
+		bgp_rmap_bind(map, "absent");
 	bgp_zebra_announce_actual(dest, &path, &blue);
-	XFREE(MTYPE_TMP, map->name);
+	bgp_rmap_bind(map, NULL);
 
 	due("zebra got the route", told.adds == 1, !denied);
 	due("zebra lost the route", told.deletes == 1, denied);

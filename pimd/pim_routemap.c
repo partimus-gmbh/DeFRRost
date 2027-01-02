@@ -11,6 +11,7 @@
 #include "if.h"
 #include "vty.h"
 #include "routemap.h"
+#include "routemap_clauses.h"
 #include "lib/command.h"
 #include "lib/northbound_cli.h"
 #include "pimd/pim_addr.h"
@@ -31,55 +32,10 @@
 #define MULTICAST_INTERFACE	   "multicast-interface"
 #define MULTICAST_SOURCE_INTERFACE "multicast-source-interface"
 
-DEFINE_MTYPE_STATIC(PIMD, PIM_ACL_REF, "PIM filter name");
-
-DECLARE_DLIST(pim_filter_refs, struct pim_filter_ref, itm);
-static struct pim_filter_refs_head refs[1] = { INIT_DLIST(refs[0]) };
-
-void pim_filter_ref_init(struct pim_filter_ref *ref)
-{
-	memset(ref, 0, sizeof(*ref));
-	pim_filter_refs_add_tail(refs, ref);
-}
-
 void pim_filter_ref_fini(struct pim_filter_ref *ref)
 {
-	pim_filter_refs_del(refs, ref);
-
-	XFREE(MTYPE_PIM_ACL_REF, ref->alistname);
-	XFREE(MTYPE_PIM_ACL_REF, ref->rmapname);
-}
-
-void pim_filter_ref_set_rmap(struct pim_filter_ref *ref, const char *rmapname)
-{
-	XFREE(MTYPE_PIM_ACL_REF, ref->rmapname);
-	ref->rmap = NULL;
-
-	if (rmapname) {
-		ref->rmapname = XSTRDUP(MTYPE_PIM_ACL_REF, rmapname);
-		ref->rmap = route_map_lookup_by_name(ref->rmapname);
-	}
-}
-
-void pim_filter_ref_set_alist(struct pim_filter_ref *ref, const char *alistname)
-{
-	XFREE(MTYPE_PIM_ACL_REF, ref->alistname);
-	ref->alist = NULL;
-
-	if (alistname) {
-		ref->alistname = XSTRDUP(MTYPE_PIM_ACL_REF, alistname);
-		ref->alist = access_list_lookup(PIM_AFI, ref->alistname);
-	}
-}
-
-void pim_filter_ref_update(void)
-{
-	struct pim_filter_ref *ref;
-
-	frr_each (pim_filter_refs, refs, ref) {
-		ref->alist = access_list_lookup(PIM_AFI, ref->alistname);
-		ref->rmap = route_map_lookup_by_name(ref->rmapname);
-	}
+	access_list_bind(&ref->alist, PIM_AFI, NULL);
+	route_map_bind(&ref->rmap, NULL);
 }
 
 void pim_sg_to_prefix(const pim_sgaddr *sg, struct prefix_sg *prefix)
@@ -131,12 +87,9 @@ bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *
 		return false;
 #endif
 
-	if (ref->alistname) {
+	if (ref->alist) {
 		enum filter_type result;
 		struct prefix src, dst;
-
-		if (!ref->alist)
-			return false;
 
 		src.family = dst.family = PIM_AF;
 		src.prefixlen = dst.prefixlen = PIM_MAX_BITLEN;
@@ -152,7 +105,7 @@ bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *
 			return false;
 	}
 
-	if (ref->rmapname) {
+	if (ref->rmap) {
 		route_map_result_t result;
 		struct prefix dummy_prefix = { .family = PIM_AF };
 		struct pim_rmap_info info = {
@@ -160,9 +113,6 @@ bool pim_filter_match(const struct pim_filter_ref *ref, const struct prefix_sg *
 			.interface = interface,
 			.source_interface = source_interface,
 		};
-
-		if (!ref->rmap)
-			return false;
 
 		result = route_map_apply(ref->rmap, &dummy_prefix, &info);
 		if (result != RMAP_PERMITMATCH)
@@ -437,13 +387,11 @@ static const struct route_map_rule_cmd route_match_source_interface_cmd = {
 
 static void pim_route_map_add(const char *rmap_name)
 {
-	pim_filter_ref_update();
 	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_ADDED);
 }
 
 static void pim_route_map_delete(const char *rmap_name)
 {
-	pim_filter_ref_update();
 	route_map_notify_dependencies(rmap_name, RMAP_EVENT_MATCH_DELETED);
 }
 
@@ -456,19 +404,17 @@ void pim_route_map_init(void)
 {
 	/* mgmtd owns the route-maps: no commands of its own (FRR_POLICY_BACKEND) */
 	route_map_init_new(true);
+	routemap_clauses_daemon_set(PIM_IPV == 4 ? ROUTEMAP_DAEMON_PIMD : ROUTEMAP_DAEMON_PIM6D);
 
 	route_map_add_hook(pim_route_map_add);
 	route_map_delete_hook(pim_route_map_delete);
 	route_map_event_hook(pim_route_map_event);
 
 	/*
-	 * No hook for `match interface` of frr-route-map: pimd installs no
-	 * rule "interface", so every such clause would fail in APPLY. The
-	 * interface a join or report arrives on is its own clause,
-	 * multicast-interface. Without the hook the common clause is one
-	 * pimd does not apply, as in the other daemons that lack it.
+	 * No rule for `match interface` of frr-route-map, which pimd does not
+	 * apply: the interface a join or report arrives on is its own clause,
+	 * multicast-interface.
 	 */
-
 	route_map_install_match(&route_match_source_cmd);
 	route_map_install_match(&route_match_source_v6_cmd);
 	route_map_install_match(&route_match_group_cmd);
@@ -484,104 +430,4 @@ void pim_route_map_init(void)
 void pim_route_map_terminate(void)
 {
 	route_map_finish();
-}
-
-
-/*
- * Northbound
- */
-
-/*
- * A match clause whose value names a list registers the dependency of the
- * route-map on that list with the event of the list's kind (added, and
- * deleted for its destroy), as lib's and bgpd's list matches do. With
- * RMAP_EVENT_MATCH_ADDED a prefix-list match would register nothing, and
- * an edit of the list would never reach the maps that name it (nor the maps
- * that call those). Clauses that name no list pass the MATCH events.
- */
-static int pim_route_map_match_modify(struct nb_cb_modify_args *args, const char *rulename,
-				      route_map_event_t added, route_map_event_t deleted)
-{
-	struct routemap_hook_context *rhc;
-	const char *addr;
-	int rv;
-
-	if (args->event != NB_EV_APPLY)
-		return NB_OK;
-
-	/* Add configuration. */
-	rhc = nb_running_get_entry(args->dnode, NULL, true);
-	addr = yang_dnode_get_string(args->dnode, NULL);
-
-	/* Set destroy information. */
-	rhc->rhc_mhook = generic_match_delete;
-	rhc->rhc_rule = rulename;
-	rhc->rhc_event = deleted;
-
-	rv = generic_match_add(rhc->rhc_rmi, rhc->rhc_rule, addr, added, args->errmsg,
-			       args->errmsg_len);
-	if (rv != CMD_SUCCESS) {
-		rhc->rhc_mhook = NULL;
-		return NB_ERR_INCONSISTENCY;
-	}
-
-	return NB_OK;
-}
-
-static int pim_route_map_match_item_modify(struct nb_cb_modify_args *args, const char *rulename)
-{
-	return pim_route_map_match_modify(args, rulename, RMAP_EVENT_MATCH_ADDED,
-					  RMAP_EVENT_MATCH_DELETED);
-}
-
-static int pim_route_map_match_plist_modify(struct nb_cb_modify_args *args, const char *rulename)
-{
-	return pim_route_map_match_modify(args, rulename, RMAP_EVENT_PLIST_ADDED,
-					  RMAP_EVENT_PLIST_DELETED);
-}
-
-int pim_route_map_match_source_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_IPV4_SOURCE);
-}
-
-int pim_route_map_match_source_v6_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_IPV6_SOURCE);
-}
-
-int pim_route_map_match_group_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_IPV4_GROUP);
-}
-
-int pim_route_map_match_group_v6_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_IPV6_GROUP);
-}
-
-int pim_route_map_match_interface_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_INTERFACE);
-}
-
-int pim_route_map_match_source_interface_modify(struct nb_cb_modify_args *args)
-{
-	return pim_route_map_match_item_modify(args, MULTICAST_SOURCE_INTERFACE);
-}
-
-int pim_route_map_match_list_name_modify(struct nb_cb_modify_args *args)
-{
-	const char *condition = yang_dnode_get_string(args->dnode, "../../condition");
-
-	if (IS_MATCH_IPV4_MULTICAST_SOURCE_PREFIX_LIST(condition))
-		return pim_route_map_match_plist_modify(args, MULTICAST_IPV4_SOURCE_LIST);
-	else if (IS_MATCH_IPV6_MULTICAST_SOURCE_PREFIX_LIST(condition))
-		return pim_route_map_match_plist_modify(args, MULTICAST_IPV6_SOURCE_LIST);
-	else if (IS_MATCH_IPV4_MULTICAST_GROUP_PREFIX_LIST(condition))
-		return pim_route_map_match_plist_modify(args, MULTICAST_IPV4_GROUP_LIST);
-	else if (IS_MATCH_IPV6_MULTICAST_GROUP_PREFIX_LIST(condition))
-		return pim_route_map_match_plist_modify(args, MULTICAST_IPV6_GROUP_LIST);
-
-	assertf(0, "unknown YANG condition %s", condition);
 }

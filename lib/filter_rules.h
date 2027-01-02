@@ -7,6 +7,7 @@
  * The rules of frr-filter that read the tree only, as functions of a data
  * tree, so that mgmtd and every backend can run them on a whole candidate
  * without the lists of the engine:
+ * - a prefix-list entry: its prefix is of the family of its list;
  * - a prefix-list entry: mask length <= ge, mask length <= le, ge <= le;
  * - an access-list entry: no other entry of its list with the same action
  *   and the same values, every value of the one being a value of the other

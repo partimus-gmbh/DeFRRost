@@ -12,34 +12,27 @@
 #include "queue.h"
 #include "filter.h"
 #include "frregex_real.h"
+#include "policy_hold.h"
+#include "policy_hold_engines.h"
+#include "routemap.h"
 
 #include "bgpd/bgpd.h"
 #include "bgpd/bgp_aspath.h"
 #include "bgpd/bgp_regex.h"
 #include "bgpd/bgp_vty.h"
 
-/* List of AS list. */
-struct as_list_list {
-	struct as_list *head;
-	struct as_list *tail;
+/* Told when a list was made or changed, and when it went. */
+static void (*as_list_added)(char *name);
+static void (*as_list_deleted)(const char *name);
+
+/* The entries of a list that is being made. */
+struct as_filter_chain {
+	struct as_filter *head;
+	struct as_filter *tail;
 };
-
-/* AS path filter master. */
-struct as_list_master {
-	/* List of access_list which name is string. */
-	struct as_list_list str;
-
-	/* Hook function which is executed when new access_list is added. */
-	void (*add_hook)(char *);
-
-	/* Hook function which is executed when access_list is deleted. */
-	void (*delete_hook)(const char *);
-};
-
-
 
 /* Calculate new sequential number. */
-static int64_t bgp_alist_new_seq_get(struct as_list *list)
+static int64_t bgp_alist_new_seq_get(const struct as_filter_chain *list)
 {
 	int64_t maxseq;
 	int64_t newseq;
@@ -58,7 +51,7 @@ static int64_t bgp_alist_new_seq_get(struct as_list *list)
 }
 
 /* Return as-list entry which has same seq number. */
-static struct as_filter *bgp_aslist_seq_check(struct as_list *list, int64_t seq)
+static struct as_filter *bgp_aslist_seq_check(const struct as_filter_chain *list, int64_t seq)
 {
 	struct as_filter *entry;
 
@@ -68,12 +61,6 @@ static struct as_filter *bgp_aslist_seq_check(struct as_list *list, int64_t seq)
 
 	return NULL;
 }
-
-/* as-path access-list 10 permit AS1. */
-
-static struct as_list_master as_list_master = {{NULL, NULL},
-					       NULL,
-					       NULL};
 
 /* Allocate new AS filter. */
 static struct as_filter *as_filter_new(void)
@@ -104,8 +91,7 @@ static struct as_filter *as_filter_make(struct frregex *reg, const char *reg_str
 	return asfilter;
 }
 
-static void as_filter_entry_replace(struct as_list *list,
-				    struct as_filter *replace,
+static void as_filter_entry_replace(struct as_filter_chain *list, struct as_filter *replace,
 				    struct as_filter *entry)
 {
 	if (replace->next) {
@@ -127,12 +113,8 @@ static void as_filter_entry_replace(struct as_list *list,
 	as_filter_free(replace);
 }
 
-/*
- * The filter goes into the list. The caller runs the hook of an added list
- * once the list is complete, so the consumers do not see a list half made.
- */
-static void as_list_filter_add(struct as_list *aslist,
-			       struct as_filter *asfilter)
+/* The filter goes into the entries at its sequence, in the place of one that has it. */
+static void as_list_filter_add(struct as_filter_chain *aslist, struct as_filter *asfilter)
 {
 	struct as_filter *point;
 	struct as_filter *replace;
@@ -173,103 +155,118 @@ static void as_list_filter_add(struct as_list *aslist,
 	}
 }
 
-/* Run the hook of an added list. */
-static void as_list_added(struct as_list *aslist)
+static struct as_list *as_list_of(struct policy_object *obj)
 {
-	if (as_list_master.add_hook)
-		(*as_list_master.add_hook)(aslist->name);
+	return obj ? container_of(obj, struct as_list, obj) : NULL;
 }
 
-/* Lookup as_list from list of as_list by name. */
+static struct policy_object *as_list_object_new(const char *name)
+{
+	struct as_list *aslist = XCALLOC(MTYPE_AS_LIST, sizeof(struct as_list));
+
+	aslist->name = XSTRDUP(MTYPE_AS_STR, name);
+	aslist->obj.name = aslist->name;
+	return &aslist->obj;
+}
+
+static void as_list_object_free(struct policy_object *obj)
+{
+	struct as_list *aslist = as_list_of(obj);
+
+	XFREE(MTYPE_AS_STR, aslist->name);
+	XFREE(MTYPE_AS_LIST, aslist);
+}
+
+static void as_list_entries_exchange(struct policy_object *obj, void *out, void *in)
+{
+	as_list_of(obj)->head = in;
+}
+
+static void as_list_entries_free(struct policy_object *obj, void *part)
+{
+	struct as_filter *filter, *next;
+
+	for (filter = part; filter; filter = next) {
+		next = filter->next;
+		as_filter_free(filter);
+	}
+}
+
+/* The part of a list is all its entries, by the first one. */
+static const struct policy_object_ops as_list_object_ops = {
+	.object_new = as_list_object_new,
+	.object_free = as_list_object_free,
+	.exchange = as_list_entries_exchange,
+	.part_free = as_list_entries_free,
+};
+
 struct as_list *as_list_lookup(const char *name)
 {
-	struct as_list *aslist;
-
-	if (name == NULL)
+	if (!name)
 		return NULL;
-
-	for (aslist = as_list_master.str.head; aslist; aslist = aslist->next)
-		if (strcmp(aslist->name, name) == 0)
-			return aslist;
-	return NULL;
+	return as_list_live(
+		as_list_of(policy_object_find(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_CONFIG, name)));
 }
 
-static struct as_list *as_list_new(void)
+struct as_list *as_list_hold(const char *name)
 {
-	return XCALLOC(MTYPE_AS_LIST, sizeof(struct as_list));
+	return as_list_of(
+		policy_object_hold_name(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_CONFIG, name));
 }
 
-static void as_list_free(struct as_list *aslist)
+void as_list_release(struct as_list *aslist)
 {
-
-	XFREE (MTYPE_AS_STR, aslist->name);
-	XFREE (MTYPE_AS_LIST, aslist);
+	if (aslist)
+		policy_object_release(&aslist->obj);
 }
 
-/* Insert new AS list to list of as_list.  Each as_list is sorted by
-   the name. */
-static struct as_list *as_list_insert(const char *name)
+void as_list_bind(struct as_list **held, const char *name)
 {
-	struct as_list *aslist;
-	struct as_list *point;
-	struct as_list_list *list;
+	struct as_list *old = *held;
 
-	/* Allocate new access_list and copy given name. */
-	aslist = as_list_new();
-	aslist->name = XSTRDUP(MTYPE_AS_STR, name);
-	assert(aslist->name);
-	as_list_list_init(&aslist->exclude_rule);
+	/* name can be the one in old */
+	*held = name && *name ? as_list_hold(name) : NULL;
+	as_list_release(old);
+}
 
-	/* Set access_list to string list. */
-	list = &as_list_master.str;
+/* The list behind aslist in the order of the names, the first one for NULL. */
+static struct as_list *as_list_next(struct as_list *aslist)
+{
+	struct policy_object *obj = aslist ? &aslist->obj : NULL;
 
-	/* Set point to insertion point. */
-	for (point = list->head; point; point = point->next)
-		if (strcmp(point->name, name) >= 0)
-			break;
+	do
+		obj = policy_object_next(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_CONFIG, obj);
+	while (obj && !obj->present);
+	return as_list_of(obj);
+}
 
-	/* In case of this is the first element of master. */
-	if (list->head == NULL) {
-		list->head = list->tail = aslist;
-		return aslist;
+/* The daemon is told what became of the list name. */
+static void as_list_hook_run(const char *name)
+{
+	struct as_list *aslist = as_list_lookup(name);
+
+	if (aslist && as_list_added)
+		as_list_added(aslist->name);
+	else if (!aslist && as_list_deleted)
+		as_list_deleted(name);
+}
+
+static void __attribute__((_CONSTRUCTOR(1000))) as_list_object_setup(void)
+{
+	policy_object_ops_set(POLICY_AS_PATH_LIST, &as_list_object_ops);
+	policy_hold_list_released_set(POLICY_AS_PATH_LIST, as_list_hook_run);
+}
+
+/* In a commit the hold tells the daemon and the route-maps at its end. */
+static void as_list_changed(const char *name)
+{
+	if (policy_hold_active()) {
+		policy_hold_record(POLICY_AS_PATH_LIST, 0, name);
+		return;
 	}
-
-	/* In case of insertion is made at the tail of access_list. */
-	if (point == NULL) {
-		aslist->prev = list->tail;
-		list->tail->next = aslist;
-		list->tail = aslist;
-		return aslist;
-	}
-
-	/* In case of insertion is made at the head of access_list. */
-	if (point == list->head) {
-		aslist->next = list->head;
-		list->head->prev = aslist;
-		list->head = aslist;
-		return aslist;
-	}
-
-	/* Insertion is made at middle of the access_list. */
-	aslist->next = point;
-	aslist->prev = point->prev;
-
-	if (point->prev)
-		point->prev->next = aslist;
-	point->prev = aslist;
-
-	return aslist;
-}
-
-static struct as_list *as_list_get(const char *name)
-{
-	struct as_list *aslist;
-
-	aslist = as_list_lookup(name);
-	if (aslist == NULL)
-		aslist = as_list_insert(name);
-
-	return aslist;
+	as_list_hook_run(name);
+	route_map_notify_dependencies(name, as_list_lookup(name) ? RMAP_EVENT_ASLIST_ADDED
+								 : RMAP_EVENT_ASLIST_DELETED);
 }
 
 static const char *filter_type_str(enum as_filter_type type)
@@ -284,52 +281,13 @@ static const char *filter_type_str(enum as_filter_type type)
 	}
 }
 
-/*
- * The route-map entries that exclude by an AS path list are members of the
- * list from the moment it is made until it goes, whatever its entries do in
- * between. A list that goes hands them to the orphans, where the next list
- * of the name finds them.
- */
+/* Nothing defines the list any more. The object stays for whoever holds it. */
 static void as_list_delete(struct as_list *aslist)
 {
-	struct as_list_list *list;
-	struct as_filter *filter, *next;
-	struct aspath_exclude *ase;
-
-	while ((ase = as_list_list_pop(&aslist->exclude_rule)))
-		as_exclude_set_orphan(ase);
-	as_list_list_fini(&aslist->exclude_rule);
-
-	for (filter = aslist->head; filter; filter = next) {
-		next = filter->next;
-		as_filter_free(filter);
-	}
-
-	list = &as_list_master.str;
-
-	if (aslist->next)
-		aslist->next->prev = aslist->prev;
-	else
-		list->tail = aslist->prev;
-
-	if (aslist->prev)
-		aslist->prev->next = aslist->next;
-	else
-		list->head = aslist->next;
-
-	as_list_free(aslist);
-}
-
-/* The route-map entries that waited for a list of this name become its members. */
-static void as_list_adopt_orphans(struct as_list *aslist)
-{
-	struct aspath_exclude *ase;
-
-	while ((ase = as_exclude_lookup_orphan(aslist->name))) {
-		as_list_list_add_head(&aslist->exclude_rule, ase);
-		/* set reverse pointer */
-		ase->exclude_aspath_acl = aslist;
-	}
+	policy_object_hold(&aslist->obj);
+	policy_object_edit(&aslist->obj, aslist->head, NULL);
+	policy_object_undefine(&aslist->obj);
+	policy_object_release(&aslist->obj);
 }
 
 static bool as_filter_match(struct as_filter *asfilter, struct aspath *aspath)
@@ -358,16 +316,16 @@ enum as_filter_type as_list_apply(struct as_list *aslist, void *object)
 /* Add hook function. */
 void as_list_add_hook(void (*func)(char *))
 {
-	as_list_master.add_hook = func;
+	as_list_added = func;
 }
 
 /* Delete hook function. */
 void as_list_delete_hook(void (*func)(const char *))
 {
-	as_list_master.delete_hook = func;
+	as_list_deleted = func;
 }
 
-static bool as_list_dup_check(struct as_list *aslist, struct as_filter *new)
+static bool as_list_dup_check(const struct as_filter_chain *aslist, const struct as_filter *new)
 {
 	struct as_filter *asfilter;
 
@@ -394,7 +352,8 @@ enum bgp_cfg_result bgp_as_path_list_replace(const char *name,
 					     const struct bgp_as_path_entry *entries, size_t count,
 					     struct bgp_cfg_out *out)
 {
-	struct as_filter *asfilter, *next;
+	struct as_filter_chain entered = {};
+	struct as_filter *asfilter;
 	struct as_list *aslist;
 	int64_t seq;
 	size_t i;
@@ -403,23 +362,10 @@ enum bgp_cfg_result bgp_as_path_list_replace(const char *name,
 		if (bgp_as_path_regex_check(entries[i].regstr, out) != BGP_CFG_OK)
 			return BGP_CFG_REFUSED;
 
-	aslist = as_list_lookup(name);
 	if (!count) {
-		if (aslist)
+		if (as_list_lookup(name))
 			return bgp_as_path_list_unset(name, out);
 		return BGP_CFG_OK;
-	}
-
-	if (aslist) {
-		/* the entries go, the list and its members stay */
-		for (asfilter = aslist->head; asfilter; asfilter = next) {
-			next = asfilter->next;
-			as_filter_free(asfilter);
-		}
-		aslist->head = aslist->tail = NULL;
-	} else {
-		aslist = as_list_get(name);
-		as_list_adopt_orphans(aslist);
 	}
 
 	for (i = 0; i < count; i++) {
@@ -427,14 +373,17 @@ enum bgp_cfg_result bgp_as_path_list_replace(const char *name,
 					  entries[i].type);
 		seq = entries[i].seq;
 		if (seq == ASPATH_SEQ_NUMBER_AUTO)
-			seq = bgp_alist_new_seq_get(aslist);
+			seq = bgp_alist_new_seq_get(&entered);
 		asfilter->seq = seq;
-		if (as_list_dup_check(aslist, asfilter))
+		if (as_list_dup_check(&entered, asfilter))
 			as_filter_free(asfilter);
 		else
-			as_list_filter_add(aslist, asfilter);
+			as_list_filter_add(&entered, asfilter);
 	}
-	as_list_added(aslist);
+	aslist = as_list_of(
+		policy_object_define(POLICY_AS_PATH_LIST, 0, POLICY_SPACE_CONFIG, name));
+	policy_object_edit(&aslist->obj, aslist->head, entered.head);
+	as_list_changed(name);
 
 	return BGP_CFG_OK;
 }
@@ -450,10 +399,7 @@ enum bgp_cfg_result bgp_as_path_list_unset(const char *name, struct bgp_cfg_out 
 	}
 
 	as_list_delete(aslist);
-
-	/* Run hook function. */
-	if (as_list_master.delete_hook)
-		(*as_list_master.delete_hook)(name);
+	as_list_changed(name);
 
 	return BGP_CFG_OK;
 }
@@ -493,7 +439,7 @@ static void as_list_show_all(struct vty *vty, json_object *json)
 {
 	struct as_list *aslist;
 
-	for (aslist = as_list_master.str.head; aslist; aslist = aslist->next)
+	for (aslist = as_list_next(NULL); aslist; aslist = as_list_next(aslist))
 		as_list_show(vty, aslist, json);
 }
 
@@ -569,7 +515,7 @@ int bgp_as_path_lists_text(struct vty *vty)
 	struct as_filter *asfilter;
 	int write = 0;
 
-	for (aslist = as_list_master.str.head; aslist; aslist = aslist->next)
+	for (aslist = as_list_next(NULL); aslist; aslist = as_list_next(aslist))
 		for (asfilter = aslist->head; asfilter;
 		     asfilter = asfilter->next) {
 			vty_out(vty,
@@ -588,7 +534,7 @@ static void bgp_aspath_filter_cmd_completion(vector comps,
 {
 	struct as_list *aslist;
 
-	for (aslist = as_list_master.str.head; aslist; aslist = aslist->next)
+	for (aslist = as_list_next(NULL); aslist; aslist = as_list_next(aslist))
 		vector_set(comps, XSTRDUP(MTYPE_COMPLETION, aslist->name));
 }
 
@@ -611,13 +557,7 @@ void bgp_filter_init(void)
 void bgp_filter_reset(void)
 {
 	struct as_list *aslist;
-	struct as_list *next;
 
-	for (aslist = as_list_master.str.head; aslist; aslist = next) {
-		next = aslist->next;
+	while ((aslist = as_list_next(NULL)))
 		as_list_delete(aslist);
-	}
-
-	assert(as_list_master.str.head == NULL);
-	assert(as_list_master.str.tail == NULL);
 }
