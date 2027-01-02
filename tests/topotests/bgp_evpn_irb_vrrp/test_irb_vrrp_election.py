@@ -290,29 +290,26 @@ def set_router_id(data, router_id):
 
 
 def test_reload_of_vrrpd_names_its_sets():
-    """A reload of vrrpd alone whose file changes a vrrp set fails and
-    names mgmtd and frr-services, as preview and as reload: mgmtd holds the
-    sets, so that reload would apply none of it. A file that changes only
-    a part of frr-services vrrpd does not take (the BGP of an l3vpn)
-    previews as a reload of vrrpd without a change."""
+    """A reload of vrrpd alone is refused, as preview and as reload,
+    whatever the file changes: vrrpd takes configuration from mgmtd, and a
+    reload replaces mgmtd's share of the file whole. Nothing changes."""
     tgen = _tgen()
     gw1 = tgen.gears["gw1"]
-    fname = running_file(gw1, lambda d: set_priority(d, PRIORITY["gw1"] - 10))
-    try:
-        for mode in ("test", "reload"):
-            cmd = "%s --%s %s --daemon vrrpd" % (RELOAD, mode, fname)
-            status, out, err = gw1.net.cmd_status(cmd, warn=False)
-            assert status == 1, (cmd, out, err)
-            assert "mgmtd" in err and "frr-services" in err, (cmd, err)
-    finally:
-        os.unlink(fname)
-    expect(check_vrrpd_set, gw1, "priority", PRIORITY["gw1"])
-
-    fname = running_file(gw1, lambda d: set_router_id(d, "10.10.10.99"))
-    try:
-        gw1.cmd_raises("%s --test %s --daemon vrrpd" % (RELOAD, fname))
-    finally:
-        os.unlink(fname)
+    for change in (
+        lambda d: set_priority(d, PRIORITY["gw1"] - 10),
+        lambda d: set_router_id(d, "10.10.10.99"),
+    ):
+        fname = running_file(gw1, change)
+        try:
+            for mode in ("test", "reload"):
+                cmd = "%s --%s %s --daemon vrrpd" % (RELOAD, mode, fname)
+                status, out, err = gw1.net.cmd_status(cmd, warn=False)
+                assert status == 1, (cmd, out, err)
+                assert "--daemon vrrpd is refused" in err, (cmd, err)
+                assert "without --daemon" in err, (cmd, err)
+        finally:
+            os.unlink(fname)
+        expect(check_vrrpd_set, gw1, "priority", PRIORITY["gw1"])
 
 
 def test_classic_and_services_edits_in_turn():
