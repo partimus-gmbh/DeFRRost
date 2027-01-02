@@ -950,6 +950,8 @@ struct dp_port {
 	const struct ipaddr *bare;
 	/* it lets the overlay's broadcast out */
 	bool open;
+	/* what an earlier run left waits there for what this one has still to hear */
+	bool held;
 };
 
 struct dp_ctx {
@@ -1618,6 +1620,31 @@ static bool es_one_answer(const struct zevpn_dp_es *es)
 }
 
 /*
+ * This run knows what the port of the active segment may do, however long the start of the
+ * node still lasts: one session of bgpd has said for each EVI there who forwards, and named
+ * the other nodes. A drop that was left says that there was one, so without any something is
+ * still to come, and so it is while a drop is there for a node that bgpd did not name in this
+ * run: that one can be the forwarder. And an EVI can be missing until the configuration is
+ * complete.
+ */
+static bool es_settled(const struct dp_ctx *ctx, const struct zevpn_dp_es *es,
+		       const struct zevpn_rows_facts *rows)
+{
+	if (!ctx->view->loop->configured_since || !es_tells_peers(es) || !es_peers(es) ||
+	    !es->role.said_all)
+		return false;
+	for (unsigned int i = 0; i < rows->vtep_count; i++) {
+		const struct zevpn_rows_vtep *vtep = &rows->vteps[i];
+
+		if (!vtep->peer && vtep->drop &&
+		    !heard_find(ctx->view->loop, ctx->view->facts, es,
+				&ctx->view->indexes->idx[vtep->index].vtep))
+			return false;
+	}
+	return true;
+}
+
+/*
  * es NULL: the device is the port of no segment, or nobody knows yet of which. An
  * all-active one that tells no broadcast apart forwards for all.
  */
@@ -1645,7 +1672,8 @@ static void rows_facts(struct dp_rows_facts *f, const struct dp_ctx *ctx, const 
 	rows->vtep_count = darr_len(f->vteps);
 
 	rows->segment = es;
-	rows->start_over = ctx->view->loop->start_over && !dp_dev_unknown(dev);
+	rows->start_over = !dp_dev_unknown(dev) &&
+			   (ctx->view->loop->start_over || (active && es_settled(ctx, es, rows)));
 	rows->left = dp_dev_unknown(dev) || (known && (known->old_drop || known->old_closed));
 	rows->closed = es && es->closed;
 	rows->forwards = !active || es->role.role == ZEVPN_ROLE_DF;
@@ -1803,6 +1831,7 @@ static void ctx_ports(struct dp_ctx *ctx)
 		port->bridge = es ? dev_bridge(dev->dev) : IFINDEX_INTERNAL;
 		port->bare = es ? port_bare(es, &f.facts) : NULL;
 		port->open = port_open(&f.facts);
+		port->held = f.facts.left && !f.facts.start_over;
 		port_decide(port, ctx, dev, es, &f.facts);
 		port->leaks = port_leaks(port, &f.facts);
 		for (unsigned int w = 0; w < ZEVPN_ROWS_INDEX_WORDS; w++) {
@@ -1924,22 +1953,17 @@ static enum dp_fate clear_fate(const struct dp_ctx *ctx, const struct dp_dev *de
 }
 
 /* A drop of the port's rows that is not wanted, or has another content. */
-static enum dp_fate drop_fate(const struct dp_ctx *ctx, const struct dp_port *port,
-			      const struct zebra_tc_seen *seen, enum zebra_tc_vlan_place place,
-			      bool all)
+static enum dp_fate drop_fate(const struct dp_port *port, const struct zebra_tc_seen *seen,
+			      enum zebra_tc_vlan_place place, bool all)
 {
 	bool del = all ? port->rows.del[place].all : port->rows.del[place].tagged;
-	const struct zevpn_dp_evidence_dev *known;
 
 	/* nobody knows what a changed one does. In chain 0 it can be the last trace of a closed port */
 	if (!seen_of_row(seen))
 		return place == ZEBRA_TC_VLANS_CHAIN || del ? DP_GOES : DP_START;
 	if (port->rows.path_goes)
 		return DP_GOES;
-	known = zevpn_dp_evidence_find(ctx->view->evidence, port->ifindex);
-	return !ctx->view->loop->start_over && known && (known->old_drop || known->old_closed)
-		       ? DP_START
-		       : DP_STOPS;
+	return port->held ? DP_START : DP_STOPS;
 }
 
 /*
@@ -1981,7 +2005,7 @@ static enum dp_fate seen_fate(const struct dp_ctx *ctx, const struct zebra_tc_lo
 		if (unknown && seen_of_row(seen))
 			return DP_NOT_KNOWN;
 		if (port && !seen_misplaced(look, seen))
-			return drop_fate(ctx, port, seen, place, all);
+			return drop_fate(port, seen, place, all);
 	}
 
 	/* what nobody will want in this place, or what does harm there now */

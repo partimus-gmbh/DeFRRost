@@ -106,7 +106,10 @@ struct zevpn_rows_facts {
 
 	/* the port is that of a segment of the configuration */
 	bool segment;
-	/* what an earlier run left is no more waited for */
+	/*
+	 * The wish of what an earlier run left is known: the start of the node is over,
+	 * or this run has heard all it needs for this port
+	 */
 	bool start_over;
 	/*
 	 * Rows an earlier run left can stand at the port, and their wish may not
