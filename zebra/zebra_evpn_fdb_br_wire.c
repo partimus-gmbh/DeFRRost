@@ -22,6 +22,7 @@
 #include "zebra/zebra_evpn_fdb_wire.h"
 #include "zebra/zebra_evpn_mac.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_neigh_wire.h"
 #include "zebra/zebra_l2.h"
 #include "zebra/zebra_l2_bridge_if.h"
 #include "zebra/zebra_ns.h"
@@ -675,6 +676,7 @@ void zfdb_br_kick_vlan(const struct interface *br_if, vlanid_t vlan)
 
 	if (table && key.incarnation)
 		zfdb_table_kick_vni(table, key.ifindex, key.incarnation, key.vlan);
+	zneigh_kick_vlan(br_if, vlan);
 }
 
 void zfdb_br_kick_bridge(const struct interface *br_if)
@@ -684,6 +686,7 @@ void zfdb_br_kick_bridge(const struct interface *br_if)
 
 	if (table && key.incarnation)
 		zfdb_table_kick_device(table, key.ifindex, key.incarnation);
+	zneigh_kick_bridge(br_if);
 }
 
 /* Where zebra has the MAC as one of this node, or that it has it otherwise */
@@ -765,6 +768,7 @@ static void kick_all_of(const struct zevpn_binding *binding, void *arg)
 		return;
 	if (macs)
 		hash_iterate(macs, kick_known, (void *)binding);
+	zneigh_kick_instance(binding);
 	/* copies of rows stand at the new key that nobody has told of */
 	if (binding->kind != ZEVPN_INST_L2)
 		return;

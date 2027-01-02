@@ -62,6 +62,7 @@ from irb_receive_common import (
     check_peer,
     check_refused,
     check_vrf_route,
+    fdb_rows,
     inject,
     l3vni,
     link_mac,
@@ -84,14 +85,15 @@ def test_peer_irb_routes_kept_by_bgp():
         expect(check_type2, leaf2, leaf1, vni, routes[vni])
 
 
-def test_remote_mac_echo_logged_with_its_vlan():
-    """The kernel echoes a remote MAC that zebra installed, and zebra logs
-    the echo with the access VLAN of the MAC's VNI. The leaves have one
-    VXLAN device for all VNIs, where that VLAN is the VNI's and not the
-    device's. VNI 5030 is carried on VLAN 30 for this test, so a VNI logged
-    as the VLAN fails too: every echo on leaf2 of leaf1's MAC in VNI 5030
-    has VLAN 30, every echo of leaf1's unique MAC of bridge domain 100 has
-    VLAN 100. Both leaves declare bridge domain bd5030 for the test."""
+def test_remote_mac_told_with_its_vlan():
+    """zebra sets the bridge's entry of a remote MAC in the access VLAN of
+    the MAC's VNI, logs it with that VLAN, and takes the kernel's word about
+    the entry for that VLAN: an entry that somebody deletes is there again.
+    The leaves have one VXLAN device for all VNIs, where that VLAN is the
+    VNI's and not the device's. VNI 5030 is carried on VLAN 30 for this
+    test, so a VNI taken for the VLAN fails too: on leaf2, leaf1's MAC in
+    VNI 5030 has VLAN 30 alone, leaf1's unique MAC of bridge domain 100 has
+    VLAN 100 alone. Both leaves declare bridge domain bd5030 for the test."""
     tgen = _tgen()
     leaf1, leaf2 = tgen.gears["leaf1"], tgen.gears["leaf2"]
     vni, vid, mac30 = 5030, 30, "02:be:ef:00:01:1e"
@@ -115,13 +117,16 @@ def test_remote_mac_echo_logged_with_its_vlan():
 
     def check():
         with open(os.path.join(leaf2.gearlogdir, "zebra.log")) as f:
-            got = re.findall(r"dpAdd remote MAC (\S+) VID (\d+)", f.read())
+            got = re.findall(r"bridge row of MAC (\S+) VLAN (\d+) on", f.read())
         for mac, v in want.items():
             vids = sorted({g[1] for g in got if g[0] == mac})
             if not vids:
-                return "no echo of %s yet" % mac
+                return "no entry of %s set yet" % mac
             if vids != [v]:
-                return "echoes of %s with VLANs %s, expected only %s" % (mac, vids, v)
+                return "%s set in VLANs %s, expected only %s" % (mac, vids, v)
+            vids = [str(e["vlan"]) for e in fdb_rows(leaf2, mac) if "vlan" in e]
+            if vids != [v]:
+                return "the kernel has %s in VLANs %s, expected %s" % (mac, vids, v)
         return None
 
     try:
@@ -138,6 +143,9 @@ def test_remote_mac_echo_logged_with_its_vlan():
         leaf1.cmd_raises(
             "bridge fdb add %s dev leaf1-eth1 master static vlan %d" % (mac30, vid)
         )
+        expect(check)
+        for mac, v in want.items():
+            leaf2.cmd_raises("bridge fdb del %s dev vxlan0 master vlan %s" % (mac, v))
         expect(check)
     finally:
         for leaf in (leaf1, leaf2):

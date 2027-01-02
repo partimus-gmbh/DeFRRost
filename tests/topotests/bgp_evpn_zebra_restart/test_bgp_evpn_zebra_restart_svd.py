@@ -13,11 +13,9 @@ those of test_bgp_evpn_zebra_restart.py. The rows of the VXLAN device name their
 VNI here, and the L3 next hop has a second row on that device, which all L3VNIs
 share.
 
-- bgpd is back before the grace ends: the rows of 10.0.0.9 go with its end. The
-  shared row stays: zebra never takes one in, and no route uses it.
-- A bridge domain is declared after the grace: its rows of 10.0.0.9 stay, since
-  the read of one VNI does not find them on such a device. They go when bgpd
-  connects again and zebra reads everything.
+- bgpd is back before the grace ends: the rows of 10.0.0.9 stay until its end,
+  then they go. The shared row stays: it is on no SVI, and no route uses it.
+- A bridge domain is declared after the grace: its rows of 10.0.0.9 go.
 
 What r2 announces stays in each case.
 """
@@ -27,7 +25,6 @@ import sys
 
 import pytest
 from lib import topotest
-from lib.evpn import evpn_zebra_replay_barrier
 from lib.mgmt_edit import edit_ok
 from lib.topogen import Topogen
 
@@ -43,7 +40,6 @@ from test_bgp_evpn_zebra_restart import (
     LIVE,
     SERVICES,
     ZERO,
-    check_taken_in,
     check_grace_over,
     expect,
     fdb_rows,
@@ -184,6 +180,11 @@ def check_rows_gone(router, vni):
     )
 
 
+def check_neighbor_gone(router, vni):
+    row = rows_of(router, DEAD, vni).get("neighbor")
+    return "a neighbor row of %s, VNI %d: %s" % (DEAD, vni, row) if row else None
+
+
 def write_dead_mac(router, vni, mac):
     for form in ("dst %s src_vni %d self" % (DEAD, vni), "vlan %d master" % vni):
         router.cmd_raises(
@@ -191,9 +192,10 @@ def write_dead_mac(router, vni, mac):
         )
 
 
-def write_dead_rows(router, vni):
+def write_dead_rows(router, vni, zebra_runs=False):
     """The rows zebra would have written for the VTEP DEAD, its host of vni
-    included, each of the form of the row LIVE has."""
+    included, each of the form of the row LIVE has. While zebra runs a neighbor
+    row with its marks goes at once if nobody has the address."""
     mac, address = host(vni, DEAD)
     router.cmd_raises(
         "bridge fdb append %s dev vxlan0 dst %s src_vni %d self permanent"
@@ -205,7 +207,11 @@ def write_dead_rows(router, vni):
         write_dead_mac(router, L3VNI, DEAD_RMAC)
         write_dead_neigh(router, "vlan%d" % L3VNI, DEAD, DEAD_RMAC)
         write_dead_neigh(router, "vxlan0", DEAD, DEAD_RMAC)
-    assert check_all_rows(router, DEAD, vni) is None
+    if zebra_runs:
+        expect(check_neighbor_gone, router, vni)
+        assert set(rows_of(router, DEAD, vni)) == kinds(vni) - {"neighbor"}
+    else:
+        assert check_all_rows(router, DEAD, vni) is None
 
 
 def check_live_known(router, vni):
@@ -241,13 +247,12 @@ def test_converged(tgen):
 
 def test_bridge_domain_declared_after_the_grace(tgen):
     """The grace is over with bgpd back. Then bd200 is declared, and vxlan0 has
-    rows of 10.0.0.9 for its VNI. The read of that VNI alone does not find them.
-    bgpd connects again: the read of everything does, and its end removes them."""
+    rows of 10.0.0.9 for its VNI: they go."""
     r1 = tgen.gears["r1"]
     restart(r1, 3)
     expect(check_grace_over, r1)
     expect(check_live_known, r1, 100)
-    write_dead_rows(r1, 200)
+    write_dead_rows(r1, 200, zebra_runs=True)
     vpls = SERVICES + "/vpls[name='bd200']"
     edit_ok(
         r1,
@@ -264,28 +269,20 @@ def test_bridge_domain_declared_after_the_grace(tgen):
         },
     )
     expect(check_live_known, r1, 200)
-    result = evpn_zebra_replay_barrier(r1, vni=200)
-    assert result is None, result
-    stay = {"MAC", "bridge MAC", "neighbor"}
-    rows = set(rows_of(r1, DEAD, 200))
-    assert stay <= rows, "the read of one VNI took in %s" % sorted(stay - rows)
-
-    r1.net.killRouterDaemons(["bgpd"])
-    traditional.start(r1, "bgpd")
-    expect(check_live_known, r1, 200)
     expect(check_rows_gone, r1, 200, count=20)
     assert check_all_rows(r1, LIVE, 200) is None
 
 
 def test_bgpd_back_within_the_grace(tgen):
-    """bgpd is back long before the grace ends. zebra has taken the rows of
-    10.0.0.9 in, nobody says them again, and the end of the grace removes
-    them, but for the shared next hop. What r2 announces stays."""
+    """bgpd is back long before the grace ends. Nobody says the rows of
+    10.0.0.9 again: they stay until the end of the grace, which removes them,
+    but for the shared next hop. What r2 announces stays."""
     r1 = tgen.gears["r1"]
     restart(r1, 30, vni=100)
-    expect(check_taken_in, r1, DEAD, 100)
     expect(check_live_known, r1, 100)
+    result = check_all_rows(r1, DEAD, 100)
     assert check_grace_over(r1), "the grace ended before bgpd was back"
+    assert result is None, result
     expect(check_grace_over, r1)
     assert SHARED in rows_of(r1, DEAD, 100), "the shared next hop went with the grace"
     expect(check_rows_gone, r1, 100, count=20)

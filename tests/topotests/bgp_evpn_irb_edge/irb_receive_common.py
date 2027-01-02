@@ -1016,10 +1016,10 @@ def fdb_rows(leaf, mac):
     return [e for e in out if e.get("mac") == mac]
 
 
-def gr_reads(leaf, mac):
-    """The lines of leaf's zebra.log for a static kernel entry of mac that
-    zebra read in graceful restart while it had the MAC already."""
-    cmd = "grep 'EVPN-GR: Remote sticky MAC %s .* exists' %s/zebra.log || true" % (
+def fdb_writes(leaf, mac):
+    """The lines of leaf's zebra.log for an entry of mac in the bridge that
+    zebra had the kernel set."""
+    cmd = "grep 'bridge row of MAC %s VLAN' %s/zebra.log || true" % (
         mac,
         leaf.gearlogdir,
     )

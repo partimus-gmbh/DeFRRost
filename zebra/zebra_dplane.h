@@ -20,6 +20,7 @@
 #include "zebra/zebra_mpls.h"
 #include "zebra/zebra_evpn_fdb.h"
 #include "zebra/zebra_evpn_fdb_br.h"
+#include "zebra/zebra_evpn_neigh_row.h"
 #include "zebra/zebra_nhg.h"
 #include "zebra/zebra_tc_ident.h"
 #include "zebra/ge_netlink.h"
@@ -248,6 +249,9 @@ enum dplane_op_e {
 
 	/* the bridge's row of a MAC is to be as wished */
 	DPLANE_OP_FDB_BR_SET,
+
+	/* the neighbor row of an address on an SVI is to be as wished */
+	DPLANE_OP_NEIGH_SET,
 };
 
 /* Operational status of Bridge Ports */
@@ -941,21 +945,20 @@ dplane_ctx_neigh_get_link_ip(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_neigh_get_flags(const struct zebra_dplane_ctx *ctx);
 uint16_t dplane_ctx_neigh_get_state(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_neigh_get_update_flags(const struct zebra_dplane_ctx *ctx);
-bool dplane_ctx_neigh_get_is_own(const struct zebra_dplane_ctx *ctx);
+/* The row a message has told of, with whose it is */
+const struct zneigh_row *dplane_ctx_neigh_get_row(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_neigh_get_is_router(const struct zebra_dplane_ctx *ctx);
 bool dplane_ctx_neigh_get_local_inactive(const struct zebra_dplane_ctx *ctx);
 void dplane_ctx_neigh_set_ipaddr(struct zebra_dplane_ctx *ctx, struct ipaddr *ip);
 void dplane_ctx_neigh_set_mac(struct zebra_dplane_ctx *ctx, const struct ethaddr *mac);
-bool dplane_ctx_neigh_get_dp_static(const struct zebra_dplane_ctx *ctx);
 int dplane_ctx_neigh_get_l2_len(const struct zebra_dplane_ctx *ctx);
 uint16_t dplane_ctx_neigh_get_ndm_state(const struct zebra_dplane_ctx *ctx);
 uint32_t dplane_ctx_neigh_get_ndm_family(const struct zebra_dplane_ctx *ctx);
 union sockunion dplane_ctx_neigh_get_link_layer_ipv4(const struct zebra_dplane_ctx *ctx);
 
-void dplane_ctx_neigh_set_is_own(struct zebra_dplane_ctx *ctx, bool is_own);
+void dplane_ctx_neigh_set_row(struct zebra_dplane_ctx *ctx, const struct zneigh_row *row);
 void dplane_ctx_neigh_set_is_router(struct zebra_dplane_ctx *ctx, bool is_router);
 void dplane_ctx_neigh_set_local_inactive(struct zebra_dplane_ctx *ctx, bool local_inactive);
-void dplane_ctx_neigh_set_dp_static(struct zebra_dplane_ctx *ctx, bool dp_static);
 void dplane_ctx_neigh_set_l2_len(struct zebra_dplane_ctx *ctx, int l2_len);
 void dplane_ctx_neigh_set_ndm_state(struct zebra_dplane_ctx *ctx, uint16_t ndm_state);	 //__u16
 void dplane_ctx_neigh_set_ndm_family(struct zebra_dplane_ctx *ctx, uint32_t ndm_family); //__u8
@@ -1337,6 +1340,25 @@ struct zebra_dplane_ctx *dplane_tagged_fdb_br_ctx(const struct zfdb_key *key,
 void dplane_fdb_br_told_init(struct zebra_dplane_ctx *ctx, const struct zfdb_key *key,
 			     const struct zfdb_br_told *told);
 struct dplane_fdb_br *dplane_ctx_get_fdb_br(struct zebra_dplane_ctx *ctx);
+
+/*
+ * The neighbor row of an address on an SVI and what it is to be, in the same
+ * way: zneigh_next() says how. It is on no row of a MAC and names none, so it
+ * and the operations on those pass each other. No provider but the kernel's
+ * does anything with it.
+ */
+struct dplane_neigh_set {
+	struct zfdb_key key;
+	struct zneigh_wish wish;
+	/* not known from the start: it stays so if nobody asked the kernel */
+	struct zfdb_dev_result result;
+};
+
+/* A tagged request for it, as dplane_tagged_fdb_dev_ctx() */
+struct zebra_dplane_ctx *dplane_tagged_neigh_set_ctx(const struct zfdb_key *key,
+						     const struct zneigh_wish *wish,
+						     uint8_t tag_class, uint32_t tag_id);
+struct dplane_neigh_set *dplane_ctx_get_neigh_set(struct zebra_dplane_ctx *ctx);
 
 /*
  * Enqueue EVPN-MH FDB (L2) nexthop / nexthop-group operations for the

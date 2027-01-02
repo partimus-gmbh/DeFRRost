@@ -254,11 +254,11 @@ def host_sends(tgen, kind, x4, x6):
 
 def neigh_events(leaf, ips):
     """zebra's log lines of a kernel neighbor update for one of ips, a
-    local learn or the kernel's echo of zebra's own entry."""
+    local learn, the end of an entry or the kernel's echo of zebra's own."""
     log = leaf.run("cat %s/zebra.log" % leaf.gearlogdir)
     out = []
     for line in log.splitlines():
-        m = re.search(r"Add/Update neighbor (\S+) MAC", line)
+        m = re.search(r"neighbor (\S+) on \S+, L2-VNI \d+: MAC", line)
         if m and m.group(1) in ips:
             out.append(line)
     return out
@@ -506,7 +506,9 @@ def test_irb_mac_learn_keeps_immutable_binding():
             for line in zebra_log(leaf2)[since:]
             for ip in (h4, h6)
             if re.search(
-                r"(Del neighbor|Send MACIP Del .* IP) %s " % re.escape(ip), line
+                r"neighbor {0} on .* gone|neighbor row of {0} on \d+: (?!remote)"
+                r"|Send MACIP Del .* IP {0} ".format(re.escape(ip)),
+                line,
             )
         ]
         assert not gone, "leaf2 dropped the binding on the way: %s" % gone

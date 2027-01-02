@@ -248,14 +248,15 @@ extern void zebra_evpn_rcv_owner_taking(struct zebra_evpn *zevpn, const struct e
 					const struct ipaddr *ip);
 
 /*
- * A local neighbor of ip with mac the kernel learned on ifp: true if it
- * must not be learned, and then the kernel's binding is replaced by the
- * owner's (zebra_evpn_neigh_kernel_restore()). n is zebra's entry for ip,
- * NULL if there is none.
+ * A local neighbor of ip with mac the kernel learned: true if it must not be
+ * learned, and then the kernel's row with the MAC goes, for the owner's if
+ * there is one. n is zebra's entry for ip, NULL if there is none.
  */
-extern bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct interface *ifp,
-					       struct zebra_neigh *n, const struct ipaddr *ip,
-					       const struct ethaddr *mac);
+extern bool zebra_evpn_rcv_local_neigh_refused(struct zebra_evpn *zevpn, struct zebra_neigh *n,
+					       const struct ipaddr *ip, const struct ethaddr *mac);
+/* The same question alone: nothing is counted and no row goes */
+extern bool zebra_evpn_rcv_local_neigh_refusal(struct zebra_evpn *zevpn, struct zebra_neigh *n,
+					       const struct ipaddr *ip, const struct ethaddr *mac);
 
 /*
  * Whether a peer route or remote MAC is static, the one rule for the

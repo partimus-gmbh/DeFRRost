@@ -58,13 +58,6 @@ struct zebra_neigh {
 	/* Underlying interface. */
 	ifindex_t ifindex;
 
-	/*
-	 * Of a remote neighbor: the interface zebra has it on in the kernel,
-	 * IFINDEX_INTERNAL where it has not written it. What the bridge or the
-	 * SVI has of the same address then is somebody else's.
-	 */
-	ifindex_t written_to;
-
 	struct zebra_evpn *zevpn;
 
 	/* Refcnt - Only used by SVD neighs currently */
@@ -167,9 +160,6 @@ struct zebra_neigh {
 	time_t uptime;
 	/* used for ageing out the PEER_ACTIVE flag */
 	struct event *hold_timer;
-
-	/* of an L2VNI, read from the kernel at a graceful start: nobody has said it yet */
-	bool restored;
 };
 
 static inline bool zebra_neigh_cmp(const struct zebra_neigh *n1, const struct zebra_neigh *n2)
@@ -251,9 +241,9 @@ static inline void zebra_evpn_neigh_stop_hold_timer(struct zebra_neigh *n)
 }
 
 void zebra_evpn_sync_neigh_static_chg(struct zebra_neigh *n, bool old_n_static, bool new_n_static,
-				      bool defer_n_dp, const char *caller);
+				      const char *caller);
 
-static inline bool zebra_evpn_neigh_clear_sync_info(struct zebra_neigh *n)
+static inline void zebra_evpn_neigh_clear_sync_info(struct zebra_neigh *n)
 {
 	bool old_n_static = false;
 	bool new_n_static = false;
@@ -267,15 +257,9 @@ static inline bool zebra_evpn_neigh_clear_sync_info(struct zebra_neigh *n)
 		UNSET_FLAG(n->flags, ZEBRA_NEIGH_ALL_PEER_FLAGS | ZEBRA_NEIGH_ES_PEER_ROUTER);
 		new_n_static = zebra_evpn_neigh_is_static(n);
 		if (old_n_static != new_n_static)
-			zebra_evpn_sync_neigh_static_chg(n, old_n_static, new_n_static,
-							 true /*defer_dp)*/, __func__);
+			zebra_evpn_sync_neigh_static_chg(n, old_n_static, new_n_static, __func__);
 	}
 	zebra_evpn_neigh_stop_hold_timer(n);
-
-	/* if the neigh static flag changed inform that a dp
-	 * re-install maybe needed
-	 */
-	return old_n_static != new_n_static;
 }
 
 int remote_neigh_count(struct zebra_mac *zmac);
@@ -319,18 +303,6 @@ void zebra_evpn_neigh_dad_release(struct zebra_evpn *zevpn, struct zebra_neigh *
  * the policy's.
  */
 void zebra_evpn_neigh_dad_policy(struct zebra_evpn *zevpn, struct zebra_neigh *n, bool old_freeze);
-int zebra_evpn_rem_neigh_install(struct zebra_evpn *zevpn,
-				 struct zebra_neigh *n, bool was_static);
-/*
- * The kernel has a binding of ip on ifp that zebra did not take: give the
- * kernel the owner's back. n, zebra's entry for ip (NULL: none), decides:
- * a peer's entry and an ES peer's synced one are installed again, any
- * other binding goes from the kernel.
- */
-void zebra_evpn_neigh_kernel_restore(struct zebra_evpn *zevpn, struct interface *ifp,
-				     struct zebra_neigh *n, const struct ipaddr *ip);
-void zebra_evpn_install_neigh_hash(struct zebra_evpn *zevpn, struct zebra_neigh *n);
-int zebra_evpn_neigh_uninstall(struct zebra_evpn *zevpn, struct zebra_neigh *n);
 void zebra_evpn_neigh_release_mac(struct zebra_evpn *zevpn, struct zebra_mac *mac);
 /*
  * Tell BGP the local neighbor n, with its sequence number and its MAC's
@@ -366,14 +338,9 @@ void zebra_evpn_process_neigh_on_local_mac_change(struct zebra_evpn *zevpn,
 						  bool es_change);
 void zebra_evpn_process_neigh_on_remote_mac_del(struct zebra_evpn *zevpn,
 						struct zebra_mac *zmac);
-int zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn,
-				  struct interface *ifp,
-				  const struct ipaddr *ip,
-				  const struct ethaddr *macaddr, bool is_router,
-				  bool local_inactive, bool dp_static);
-int zebra_evpn_remote_neigh_update(struct zebra_evpn *zevpn, struct interface *ifp,
+void zebra_evpn_local_neigh_update(struct zebra_evpn *zevpn, struct interface *ifp,
 				   const struct ipaddr *ip, const struct ethaddr *macaddr,
-				   uint16_t state, bool is_router);
+				   bool is_router, bool local_inactive);
 void zebra_evpn_send_neigh_to_client(struct zebra_evpn *zevpn);
 void zebra_evpn_clear_dup_neigh_hash(struct zebra_evpn *zevpn, struct zebra_neigh *n);
 void zebra_evpn_print_neigh(const struct zebra_neigh *n, void *ctxt, json_object *json);

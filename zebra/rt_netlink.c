@@ -4426,6 +4426,22 @@ ssize_t netlink_macfdb_update_ctx(struct zebra_dplane_ctx *ctx, void *data, size
 #define NUD_LOCAL_ACTIVE                                                 \
 	(NUD_PERMANENT | NUD_NOARP | NUD_REACHABLE)
 
+/* The neighbor row that a message of the kernel shows */
+static struct zneigh_row netlink_neigh_row(const struct ndmsg *ndm, struct rtattr *const *tb)
+{
+	const struct ethaddr *mac = NULL;
+	uint8_t protocol = RTPROT_UNSPEC;
+	uint32_t ext_flags = 0;
+
+	if (tb[NDA_LLADDR] && RTA_PAYLOAD(tb[NDA_LLADDR]) == ETH_ALEN)
+		mac = RTA_DATA(tb[NDA_LLADDR]);
+	if (tb[NDA_PROTOCOL])
+		protocol = *(uint8_t *)RTA_DATA(tb[NDA_PROTOCOL]);
+	if (tb[NDA_EXT_FLAGS])
+		ext_flags = *(uint32_t *)RTA_DATA(tb[NDA_EXT_FLAGS]);
+	return zneigh_row(protocol, ndm->ndm_flags, ext_flags, ndm->ndm_state, mac);
+}
+
 static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 {
 	struct ndmsg *ndm;
@@ -4434,11 +4450,10 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 	struct ipaddr ip;
 	char buf[ETHER_ADDR_STRLEN];
 	int mac_present = 0;
-	bool is_own;
+	struct zneigh_row row;
 	bool is_router;
 	bool local_inactive;
 	uint32_t ext_flags = 0;
-	bool dp_static = false;
 	int l2_len = 0;
 	enum dplane_op_e op;
 	uint8_t rtprot = RTPROT_UNSPEC;
@@ -4525,18 +4540,14 @@ static int netlink_ipneigh_change(struct nlmsghdr *h, int len)
 		if (tb[NDA_PROTOCOL])
 			rtprot = *(__u8 *)RTA_DATA(tb[NDA_PROTOCOL]);
 
-		is_own = !!(ndm->ndm_flags & NTF_EXT_LEARNED) && rtprot == RTPROT_ZEBRA;
+		row = netlink_neigh_row(ndm, tb);
 		is_router = !!(ndm->ndm_flags & NTF_ROUTER);
 
-		if (tb[NDA_EXT_FLAGS]) {
+		if (tb[NDA_EXT_FLAGS])
 			ext_flags = *(uint32_t *)RTA_DATA(tb[NDA_EXT_FLAGS]);
-			if (ext_flags & NTF_E_MH_PEER_SYNC)
-				dp_static = true;
-		}
 
-		dplane_ctx_neigh_set_is_own(ctx, is_own);
+		dplane_ctx_neigh_set_row(ctx, &row);
 		dplane_ctx_neigh_set_is_router(ctx, is_router);
-		dplane_ctx_neigh_set_dp_static(ctx, dp_static);
 
 		if (IS_ZEBRA_DEBUG_KERNEL)
 			zlog_debug("Rx %s family %s IF %u IP %pIA MAC %s state 0x%x flags 0x%x ext_flags 0x%x, proto %u",
@@ -5132,7 +5143,7 @@ enum netlink_msg_status netlink_put_nh_fdb_update_msg(struct nl_batch *bth,
 	return netlink_batch_add_msg(bth, ctx, netlink_fdb_nh_msg_encode, false);
 }
 
-/* A message about one row in an FDB */
+/* A message about one row in an FDB, or about a neighbor */
 union fdb_buf {
 	struct nlmsghdr n;
 	char data[NLMSG_ALIGN(256)];
@@ -5374,6 +5385,62 @@ ssize_t netlink_fdb_br_say_encode(const struct dplane_fdb_br *br, const struct z
 	return NLMSG_ALIGN(n->nlmsg_len);
 }
 
+/*
+ * The neighbor row of an address. The kernel reads the header of a question
+ * strictly: it has no type and no state. A put without the extended flags
+ * takes the mark of a synchronized row off.
+ */
+static size_t netlink_neigh_set_encode(const struct dplane_neigh_set *set, enum zfdb_dev_msg msg,
+				       const struct zneigh_write *row, union fdb_buf *req)
+{
+	struct ndmsg *ndm = NLMSG_DATA(&req->n);
+	const struct ipaddr *ip = &set->key.ip;
+
+	memset(req, 0, sizeof(*req));
+	req->n.nlmsg_len = NLMSG_LENGTH(sizeof(*ndm));
+	req->n.nlmsg_flags = NLM_F_REQUEST;
+	ndm->ndm_family = ipaddr_family(ip);
+	ndm->ndm_ifindex = set->key.ifindex;
+	if (!nl_attr_put(&req->n, sizeof(*req), NDA_DST, &ip->ip.addr, IPADDRSZ(ip)))
+		return 0;
+	if (msg == ZFDB_DEV_MSG_LOOK || msg == ZFDB_DEV_MSG_DELETE) {
+		req->n.nlmsg_type = msg == ZFDB_DEV_MSG_LOOK ? RTM_GETNEIGH : RTM_DELNEIGH;
+		return req->n.nlmsg_len;
+	}
+
+	req->n.nlmsg_type = RTM_NEWNEIGH;
+	req->n.nlmsg_flags |= NLM_F_CREATE |
+			      (msg == ZFDB_DEV_MSG_CREATE ? NLM_F_EXCL : NLM_F_REPLACE);
+	ndm->ndm_type = RTN_UNICAST;
+	ndm->ndm_state = row->state;
+	ndm->ndm_flags = (row->learned ? NTF_EXT_LEARNED : 0) | (row->router ? NTF_ROUTER : 0);
+	if (!nl_attr_put8(&req->n, sizeof(*req), NDA_PROTOCOL, RTPROT_ZEBRA) ||
+	    !nl_attr_put(&req->n, sizeof(*req), NDA_LLADDR, &row->mac, ETH_ALEN))
+		return 0;
+	if (row->synced && !nl_attr_put32(&req->n, sizeof(*req), NDA_EXT_FLAGS, NTF_E_MH_PEER_SYNC))
+		return 0;
+	return req->n.nlmsg_len;
+}
+
+/* The row that answers a look at key, false if it cannot be read */
+static bool netlink_neigh_set_row(struct nlmsghdr *h, const struct zfdb_key *key,
+				  struct zneigh_row *found)
+{
+	int len = h->nlmsg_len - NLMSG_LENGTH(sizeof(struct ndmsg));
+	const struct ndmsg *ndm = NLMSG_DATA(h);
+	struct rtattr *tb[NDA_MAX + 1];
+
+	if (h->nlmsg_type != RTM_NEWNEIGH || len < 0)
+		return false;
+	netlink_parse_rtattr(tb, NDA_MAX, NDA_RTA(ndm), len);
+	if (ndm->ndm_family != ipaddr_family(&key->ip) || ndm->ndm_ifindex != key->ifindex ||
+	    !tb[NDA_DST] || RTA_PAYLOAD(tb[NDA_DST]) != (size_t)IPADDRSZ(&key->ip) ||
+	    memcmp(RTA_DATA(tb[NDA_DST]), &key->ip.ip.addr, IPADDRSZ(&key->ip)))
+		return false;
+	*found = netlink_neigh_row(ndm, tb);
+	return true;
+}
+
 /* The most operations that go to the kernel together */
 #define FDB_TOGETHER 64
 
@@ -5383,9 +5450,13 @@ struct fdb_run {
 	union {
 		struct dplane_fdb_dev *dev;
 		struct dplane_fdb_br *br;
+		struct dplane_neigh_set *neigh;
 	};
-	/* of a device's row, that of a bridge's is in its context */
-	struct zfdb_dev_operation op;
+	/* of a device's row and of a neighbor, that of a bridge's row is in its context */
+	union {
+		struct zfdb_dev_operation op;
+		struct zneigh_operation neigh_op;
+	};
 	/* enum zfdb_dev_msg or enum zfdb_br_msg, 0: it has its end */
 	int msg;
 	/* the number of the next message, reserved with the context */
@@ -5395,11 +5466,12 @@ struct fdb_run {
 	union {
 		struct zfdb_dev_row dev_row;
 		struct zfdb_br_row br_row;
+		struct zneigh_row neigh_row;
 		bool br_vxlan;
 	};
 };
 
-/* What differs between the rows of a VXLAN device and those of a bridge */
+/* What differs between the rows of a VXLAN device, those of a bridge and neighbors */
 struct fdb_run_kind {
 	/* the message reads: its answer is a row or a device, and it is no write */
 	bool (*reads)(int msg);
@@ -5547,6 +5619,66 @@ static void fdb_br_end(struct fdb_run *run)
 		};
 }
 
+static void neigh_begin(struct fdb_run *run, struct zebra_dplane_ctx *ctx)
+{
+	run->neigh = dplane_ctx_get_neigh_set(ctx);
+	run->neigh_op = (struct zneigh_operation){ .wish = run->neigh->wish };
+	if (dplane_ctx_is_skip_kernel(ctx))
+		run->neigh_op.result.outcome = ZFDB_DEV_NO_KERNEL;
+	else
+		run->msg = zneigh_next(&run->neigh_op, NULL);
+}
+
+static size_t neigh_encode(const struct fdb_run *run, union fdb_buf *req)
+{
+	return netlink_neigh_set_encode(run->neigh, run->msg, &run->neigh_op.write, req);
+}
+
+static bool neigh_row(struct fdb_run *run, struct nlmsghdr *h)
+{
+	return netlink_neigh_set_row(h, &run->neigh->key, &run->neigh_row);
+}
+
+static void neigh_log(const struct fdb_run *run, const char *said)
+{
+	static const char *const names[] = {
+		[ZFDB_DEV_MSG_LOOK] = "look",
+		[ZFDB_DEV_MSG_CREATE] = "create",
+		[ZFDB_DEV_MSG_PUT] = "put",
+		[ZFDB_DEV_MSG_DELETE] = "delete",
+	};
+	const struct zneigh_write *put = &run->neigh_op.write;
+	const struct zfdb_key *key = &run->neigh->key;
+
+	if (run->msg == ZFDB_DEV_MSG_CREATE || run->msg == ZFDB_DEV_MSG_PUT)
+		zlog_debug("Tx IF %u IP %pIA neighbor row, seq %u, %s MAC %pEA state 0x%x%s%s%s: %s",
+			   key->ifindex, &key->ip, run->seq, names[run->msg], &put->mac,
+			   put->state, put->learned ? " extern_learn" : "",
+			   put->synced ? " peer_sync" : "", put->router ? " router" : "", said);
+	else
+		zlog_debug("Tx IF %u IP %pIA neighbor row, seq %u, %s: %s", key->ifindex, &key->ip,
+			   run->seq, names[run->msg], said);
+}
+
+static void neigh_next(struct fdb_run *run)
+{
+	const struct zneigh_answer answer = {
+		.kind = run->said,
+		.err = run->err,
+		.row = run->neigh_row,
+	};
+
+	run->msg = zneigh_next(&run->neigh_op, &answer);
+}
+
+static void neigh_end(struct fdb_run *run)
+{
+	run->neigh->result = run->neigh_op.result;
+	/* there is no socket */
+	if (run->msg != ZFDB_DEV_MSG_END)
+		run->neigh->result.outcome = ZFDB_DEV_NOT_KNOWN;
+}
+
 static const struct fdb_run_kind fdb_run_dev = {
 	.reads = fdb_dev_reads,
 	.begin = fdb_dev_begin,
@@ -5566,6 +5698,24 @@ static const struct fdb_run_kind fdb_run_br = {
 	.next = fdb_br_next,
 	.end = fdb_br_end,
 };
+
+static const struct fdb_run_kind fdb_run_neigh = {
+	.reads = fdb_dev_reads,
+	.begin = neigh_begin,
+	.encode = neigh_encode,
+	.row = neigh_row,
+	.log = neigh_log,
+	.next = neigh_next,
+	.end = neigh_end,
+};
+
+/* The kind of the operation of a context */
+static const struct fdb_run_kind *fdb_run_kind_of(const struct zebra_dplane_ctx *ctx)
+{
+	if (dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET)
+		return &fdb_run_br;
+	return dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET ? &fdb_run_neigh : &fdb_run_dev;
+}
 
 static_assert((int)ZFDB_DEV_MSG_END == 0 && (int)ZFDB_BR_MSG_END == 0, "a run has ended at 0");
 
@@ -5675,9 +5825,7 @@ void kernel_fdb_set(struct dplane_ctx_list_head *ctxs)
 			struct fdb_run *run = &runs[n];
 
 			*run = (struct fdb_run){
-				.kind = dplane_ctx_get_op(ctx) == DPLANE_OP_FDB_BR_SET
-						? &fdb_run_br
-						: &fdb_run_dev,
+				.kind = fdb_run_kind_of(ctx),
 				.seq = dplane_ctx_get_ns(ctx)->seq,
 			};
 			run->kind->begin(run, ctx);

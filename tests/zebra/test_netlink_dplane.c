@@ -50,6 +50,7 @@
 #include "zebra/zebra_dplane.h"
 #include "zebra/zebra_evpn_adapter.h"
 #include "zebra/zebra_evpn_device.h"
+#include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_ns.h"
 #include "zebra/zebra_router.h"
 #include "zebra/zebra_tc.h"
@@ -6026,6 +6027,364 @@ static void fib_br_words(void)
 }
 
 /* A provider in front of the kernel, and one behind it that counts what passes. */
+/* ---- the neighbor row of an address on an SVI ---- */
+
+struct neigh_word {
+	int err;
+	/* the kernel shows this row in place of an error, no MAC for one it resolves */
+	bool row;
+	uint8_t protocol;
+	uint8_t flags;
+	uint32_t ext_flags;
+	uint16_t state;
+	uint8_t mac;
+	/* the answer is about the address behind the one that was asked for */
+	bool other;
+};
+
+static const struct neigh_word *neigh_words;
+static int neigh_nwords, neigh_nasked;
+/* what was sent, in words */
+static char neigh_asked[512];
+
+static struct ethaddr neigh_mac(uint8_t mac)
+{
+	return (struct ethaddr){ { 2, 0, 0, 0, 0, mac } };
+}
+
+static struct zfdb_key neigh_key(const char *address)
+{
+	struct ipaddr ip = {};
+
+	assert(!str2ipaddr(address, &ip));
+	return zneigh_key(7, 3, &ip);
+}
+
+static union row_msg neigh_row_msg(const struct neigh_word *word, const struct ipaddr *ip)
+{
+	union row_msg msg = { .n.nlmsg_len = NLMSG_LENGTH(sizeof(struct ndmsg)) };
+	const struct ethaddr mac = neigh_mac(word->mac);
+	struct ndmsg *ndm = NLMSG_DATA(&msg.n);
+
+	ndm->ndm_family = ipaddr_family(ip);
+	ndm->ndm_ifindex = 7;
+	ndm->ndm_type = RTN_UNICAST;
+	ndm->ndm_state = word->state;
+	ndm->ndm_flags = word->flags;
+	nl_attr_put(&msg.n, sizeof(msg), NDA_DST, &ip->ip.addr, IPADDRSZ(ip));
+	if (word->mac)
+		nl_attr_put(&msg.n, sizeof(msg), NDA_LLADDR, &mac, ETH_ALEN);
+	if (word->protocol)
+		nl_attr_put8(&msg.n, sizeof(msg), NDA_PROTOCOL, word->protocol);
+	if (word->ext_flags)
+		nl_attr_put32(&msg.n, sizeof(msg), NDA_EXT_FLAGS, word->ext_flags);
+	return msg;
+}
+
+/* The message in words. What the kernel would refuse, or has no words here, is none */
+static struct ipaddr neigh_note(const struct nlmsghdr *h)
+{
+	const struct ndmsg *ndm = NLMSG_DATA(h);
+	bool write = h->nlmsg_type == RTM_NEWNEIGH;
+	uint16_t how = h->nlmsg_flags & ~(NLM_F_REQUEST | NLM_F_ACK);
+	size_t used = strlen(neigh_asked);
+	struct rtattr *tb[NDA_MAX + 1];
+	struct ipaddr ip = {};
+
+	netlink_parse_rtattr(tb, NDA_MAX,
+			     (struct rtattr *)((char *)ndm + NLMSG_ALIGN(sizeof(*ndm))),
+			     h->nlmsg_len - NLMSG_LENGTH(sizeof(*ndm)));
+	assert(ndm->ndm_ifindex == 7 && !ndm->ndm_pad1 && !ndm->ndm_pad2 && tb[NDA_DST]);
+	ip.ipa_type = ndm->ndm_family == AF_INET ? IPADDR_V4 : IPADDR_V6;
+	assert(RTA_PAYLOAD(tb[NDA_DST]) == (size_t)IPADDRSZ(&ip));
+	memcpy(&ip.ip.addr, RTA_DATA(tb[NDA_DST]), IPADDRSZ(&ip));
+	for (int i = 0; i <= NDA_MAX; i++)
+		assert(!tb[i] || i == NDA_DST ||
+		       (write && (i == NDA_LLADDR || i == NDA_PROTOCOL || i == NDA_EXT_FLAGS)));
+
+	used += snprintfrr(neigh_asked + used, sizeof(neigh_asked) - used, "%s%s %pIA",
+			   used ? ", " : "",
+			   !write ? (h->nlmsg_type == RTM_GETNEIGH ? "look" : "delete")
+			   : how == (NLM_F_CREATE | NLM_F_EXCL)	   ? "create"
+			   : how == (NLM_F_CREATE | NLM_F_REPLACE) ? "put"
+								   : "?",
+			   &ip);
+	if (!write) {
+		assert(!how && !ndm->ndm_type && !ndm->ndm_state && !ndm->ndm_flags);
+		return ip;
+	}
+	assert(ndm->ndm_type == RTN_UNICAST && tb[NDA_LLADDR] && tb[NDA_PROTOCOL]);
+	assert(*(uint8_t *)RTA_DATA(tb[NDA_PROTOCOL]) == RTPROT_ZEBRA);
+	assert(!(ndm->ndm_flags & ~(NTF_EXT_LEARNED | NTF_ROUTER)));
+	assert(!tb[NDA_EXT_FLAGS] ||
+	       *(uint32_t *)RTA_DATA(tb[NDA_EXT_FLAGS]) == NTF_E_MH_PEER_SYNC);
+	snprintfrr(neigh_asked + used, sizeof(neigh_asked) - used, " %x %s%s%s%s",
+		   ((uint8_t *)RTA_DATA(tb[NDA_LLADDR]))[5],
+		   ndm->ndm_state == NUD_NOARP	     ? "noarp"
+		   : ndm->ndm_state == NUD_REACHABLE ? "reachable"
+		   : ndm->ndm_state == NUD_STALE     ? "stale"
+						     : "?",
+		   ndm->ndm_flags & NTF_EXT_LEARNED ? " learned" : "",
+		   tb[NDA_EXT_FLAGS] ? " synced" : "",
+		   ndm->ndm_flags & NTF_ROUTER ? " router" : "");
+	return ip;
+}
+
+static void neigh_kernel(struct fake_sock *f, const struct nlmsghdr *h)
+{
+	const struct ndmsg *ndm = NLMSG_DATA(h);
+	const struct neigh_word *word;
+	union row_msg msg;
+	struct ipaddr ip;
+
+	if ((h->nlmsg_type != RTM_GETNEIGH && h->nlmsg_type != RTM_NEWNEIGH &&
+	     h->nlmsg_type != RTM_DELNEIGH) ||
+	    ndm->ndm_family == AF_BRIDGE || (h->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP) {
+		fk_default(f, h);
+		return;
+	}
+	assert(neigh_nasked < neigh_nwords);
+	word = &neigh_words[neigh_nasked++];
+	ip = neigh_note(h);
+	if (word->row) {
+		if (word->other)
+			ip.ipaddr_v4.s_addr ^= htonl(1);
+		msg = neigh_row_msg(word, &ip);
+		fk_reply(f, RTM_NEWNEIGH, 0, h->nlmsg_seq, NLMSG_DATA(&msg.n),
+			 msg.n.nlmsg_len - NLMSG_HDRLEN);
+	} else if (word->err != FDB_SILENT) {
+		fk_error(f, h, h->nlmsg_seq, -word->err);
+	}
+}
+
+static void neigh_reset(const struct neigh_word *words, int n)
+{
+	fk_clear(neigh_kernel);
+	neigh_words = words;
+	neigh_nwords = n;
+	neigh_nasked = 0;
+	neigh_asked[0] = '\0';
+}
+
+static void neigh_send(const char *address, const struct zneigh_wish *wish, uint32_t id)
+{
+	const struct zfdb_key key = neigh_key(address);
+	struct zebra_dplane_ctx *ctx = dplane_tagged_neigh_set_ctx(&key, wish, 1, id);
+
+	assert(ctx);
+	dplane_tagged_enqueue(&ctx);
+}
+
+static struct zfdb_dev_result neigh_answer(struct zebra_dplane_ctx *ctx, uint32_t id)
+{
+	const struct dplane_neigh_set *set;
+
+	assert(dplane_ctx_get_op(ctx) == DPLANE_OP_NEIGH_SET);
+	assert(dplane_ctx_get_tag_class(ctx) == 1 && dplane_ctx_get_tag_id(ctx) == id);
+	set = dplane_ctx_get_neigh_set(ctx);
+	assert(set->key.incarnation == 3 && set->key.ifindex == 7);
+	assert((dplane_ctx_get_status(ctx) == ZEBRA_DPLANE_REQUEST_FAILURE) ==
+	       zfdb_dev_failed(set->result.outcome));
+	return set->result;
+}
+
+#define NEIGH_ROW(p, f, e, s, m)                                                                  \
+	{ .row = true, .protocol = (p), .flags = (f), .ext_flags = (e), .state = (s), .mac = (m) }
+#define NEIGH_REMOTE(m)	   NEIGH_ROW(RTPROT_ZEBRA, NTF_EXT_LEARNED, 0, NUD_NOARP, m)
+#define NEIGH_SYNCED(s, m) NEIGH_ROW(RTPROT_ZEBRA, 0, NTF_E_MH_PEER_SYNC, s, m)
+
+/* What each message carries, and that the row of an answer is read right */
+static void neigh_messages(void)
+{
+	const struct zneigh_wish remote = { .want = ZNEIGH_WANT_REMOTE, .mac = neigh_mac(0xa) };
+	const struct zneigh_wish router = { .want = ZNEIGH_WANT_REMOTE,
+					    .router = true,
+					    .mac = neigh_mac(0xa) };
+	const struct zneigh_wish sync = { .want = ZNEIGH_WANT_SYNC, .mac = neigh_mac(0xa) };
+	const struct zneigh_wish none = {}, kernel = { .want = ZNEIGH_WANT_KERNEL };
+	const struct {
+		const struct zneigh_wish *wish;
+		const char *address;
+		struct neigh_word words[4];
+		const char *asked;
+		enum zfdb_dev_outcome outcome;
+		int err;
+	} lines[] = {
+		{ &remote, "10.0.0.8", { { 0 } }, "create 10.0.0.8 a noarp learned", ZFDB_DEV_STANDS },
+		{ &router,
+		  "2001:db8::8",
+		  { { 0 } },
+		  "create 2001:db8::8 a noarp learned router",
+		  ZFDB_DEV_STANDS },
+		{ &sync,
+		  "2001:db8::8",
+		  { { 0 } },
+		  "create 2001:db8::8 a stale synced",
+		  ZFDB_DEV_STANDS },
+		{ &remote,
+		  "10.0.0.8",
+		  { { EEXIST }, NEIGH_REMOTE(0xa) },
+		  "create 10.0.0.8 a noarp learned, look 10.0.0.8",
+		  ZFDB_DEV_STANDS },
+		/* the kernel resolves it: a row without a MAC */
+		{ &remote,
+		  "10.0.0.8",
+		  { { EEXIST }, NEIGH_ROW(0, 0, 0, NUD_INCOMPLETE, 0), { 0 } },
+		  "create 10.0.0.8 a noarp learned, look 10.0.0.8, put 10.0.0.8 a noarp learned",
+		  ZFDB_DEV_STANDS },
+		{ &sync,
+		  "10.0.0.8",
+		  { { EEXIST }, NEIGH_ROW(0, 0, 0, NUD_REACHABLE, 0xa), { 0 } },
+		  "create 10.0.0.8 a stale synced, look 10.0.0.8, put 10.0.0.8 a reachable synced",
+		  ZFDB_DEV_STANDS },
+		{ &sync,
+		  "10.0.0.8",
+		  { { EEXIST }, NEIGH_SYNCED(NUD_PROBE, 0xa) },
+		  "create 10.0.0.8 a stale synced, look 10.0.0.8",
+		  ZFDB_DEV_STANDS },
+		{ &remote,
+		  "2001:db8::8",
+		  { { EINVAL }, { ENOENT } },
+		  "create 2001:db8::8 a noarp learned, look 2001:db8::8",
+		  ZFDB_DEV_REFUSED,
+		  EINVAL },
+		{ &remote,
+		  "10.0.0.8",
+		  { { EEXIST }, NEIGH_SYNCED(NUD_STALE, 0xb), { ENOBUFS }, { 0 } },
+		  "create 10.0.0.8 a noarp learned, look 10.0.0.8, put 10.0.0.8 a noarp learned, delete 10.0.0.8",
+		  ZFDB_DEV_REFUSED,
+		  ENOBUFS },
+		{ &none,
+		  "10.0.0.8",
+		  { NEIGH_REMOTE(0xb), { 0 } },
+		  "look 10.0.0.8, delete 10.0.0.8",
+		  ZFDB_DEV_NO_ROW },
+		{ &none, "10.0.0.8", { { ENOENT } }, "look 10.0.0.8", ZFDB_DEV_NO_ROW },
+		/* the mark of another program, and a protocol that stayed */
+		{ &none,
+		  "10.0.0.8",
+		  { NEIGH_ROW(RTPROT_STATIC, NTF_EXT_LEARNED, 0, NUD_NOARP, 0xb) },
+		  "look 10.0.0.8",
+		  ZFDB_DEV_LEFT },
+		{ &kernel,
+		  "10.0.0.8",
+		  { NEIGH_ROW(RTPROT_STATIC, 0, NTF_E_MH_PEER_SYNC, NUD_STALE, 0xb) },
+		  "look 10.0.0.8",
+		  ZFDB_DEV_LEFT },
+		{ &none,
+		  "10.0.0.8",
+		  { NEIGH_ROW(RTPROT_ZEBRA, 0, 0, NUD_STALE, 0xb) },
+		  "look 10.0.0.8",
+		  ZFDB_DEV_LEFT },
+		{ &kernel,
+		  "10.0.0.8",
+		  { NEIGH_SYNCED(NUD_DELAY, 0xb), { 0 } },
+		  "look 10.0.0.8, put 10.0.0.8 b stale",
+		  ZFDB_DEV_LEFT },
+		{ &none,
+		  "10.0.0.8",
+		  { { .row = true, .state = NUD_STALE, .mac = 0xb, .other = true } },
+		  "look 10.0.0.8",
+		  ZFDB_DEV_NOT_KNOWN,
+		  EBADMSG },
+	};
+	const struct zfdb_key key = neigh_key("10.0.0.8");
+	struct zebra_dplane_ctx *r[1];
+	struct zfdb_dev_result result;
+	int n;
+
+	assert(!dplane_tagged_neigh_set_ctx(&key, &remote, 0, 1));
+	for (size_t i = 0; i < array_size(lines); i++) {
+		n = 1;
+		for (const char *at = lines[i].asked; (at = strstr(at, ", ")); at++)
+			n++;
+		neigh_reset(lines[i].words, n);
+		neigh_send(lines[i].address, lines[i].wish, 9);
+		take_results(r, 1);
+		result = neigh_answer(r[0], 9);
+		free_results(r, 1);
+		if (strcmp(neigh_asked, lines[i].asked) || result.outcome != lines[i].outcome ||
+		    result.err != lines[i].err) {
+			printf("line %zu: %s: outcome %d error %d\n", i, neigh_asked,
+			       result.outcome, result.err);
+			assert(!"the messages are other ones");
+		}
+	}
+}
+
+/* Several go together, a second one for an address begins behind the first */
+static void neigh_together(void)
+{
+	static const struct neigh_word words[] = {
+		{ 0 }, { EEXIST }, NEIGH_REMOTE(0xa), { ENOENT }
+	};
+	const struct zneigh_wish remote = { .want = ZNEIGH_WANT_REMOTE, .mac = neigh_mac(0xa) };
+	const struct zneigh_wish none = {};
+	/* the first one is the gate's */
+	struct zebra_dplane_ctx *r[4];
+
+	neigh_reset(words, array_size(words));
+	gate_hold();
+	neigh_send("10.0.0.8", &remote, 1);
+	neigh_send("2001:db8::8", &remote, 2);
+	neigh_send("10.0.0.8", &none, 3);
+	gate_open();
+	take_results(r, 4);
+	assert(!strcmp(neigh_asked, "create 10.0.0.8 a noarp learned, "
+				    "create 2001:db8::8 a noarp learned, look 2001:db8::8, "
+				    "look 10.0.0.8"));
+	assert(neigh_answer(r[1], 1).outcome == ZFDB_DEV_STANDS);
+	assert(neigh_answer(r[2], 2).outcome == ZFDB_DEV_STANDS);
+	assert(neigh_answer(r[3], 3).outcome == ZFDB_DEV_NO_ROW);
+	free_results(r, 4);
+}
+
+/* Whose the row of a message is */
+static void neigh_rows_heard(void)
+{
+	static const struct {
+		struct neigh_word word;
+		enum zneigh_whose whose;
+		bool synced;
+	} rows[] = {
+		{ NEIGH_ROW(0, 0, 0, NUD_REACHABLE, 0xa), ZNEIGH_HOSTS },
+		{ NEIGH_REMOTE(0xa), ZNEIGH_REMOTE },
+		{ NEIGH_ROW(RTPROT_ZEBRA, NTF_EXT_LEARNED, NTF_E_MH_PEER_SYNC, NUD_NOARP, 0xa),
+		  ZNEIGH_REMOTE, true },
+		{ NEIGH_ROW(RTPROT_BGP, NTF_EXT_LEARNED, 0, NUD_NOARP, 0xa), ZNEIGH_HOSTS },
+		{ NEIGH_SYNCED(NUD_STALE, 0xa), ZNEIGH_SYNC, true },
+		{ NEIGH_ROW(RTPROT_BGP, 0, NTF_E_MH_PEER_SYNC, NUD_STALE, 0xa), ZNEIGH_HOSTS,
+		  true },
+		{ NEIGH_ROW(RTPROT_ZEBRA, 0, 0, NUD_STALE, 0xa), ZNEIGH_HOSTS },
+		{ NEIGH_ROW(RTPROT_ZEBRA, NTF_EXT_LEARNED, 0, NUD_FAILED, 0xa), ZNEIGH_NOBODYS },
+		{ NEIGH_ROW(0, 0, 0, NUD_INCOMPLETE, 0), ZNEIGH_NOBODYS },
+	};
+	const struct zfdb_key keys[] = { neigh_key("10.0.0.8"), neigh_key("2001:db8::8") };
+	const struct ethaddr mac = neigh_mac(0xa);
+	struct zebra_evpn_mh_info mh = {};
+	struct zebra_dplane_ctx *r[1];
+	struct zneigh_row row;
+	union row_msg msg;
+
+	fk_clear(fk_default);
+	/* the parser asks how the segments are set up */
+	zrouter.mh_info = &mh;
+	for (size_t i = 0; i < array_size(rows) * array_size(keys); i++) {
+		size_t at = i / array_size(keys);
+
+		msg = neigh_row_msg(&rows[at].word, &keys[i % array_size(keys)].ip);
+		msg.n.nlmsg_type = RTM_NEWNEIGH;
+		assert(!netlink_neigh_change(&msg.n));
+		take_results(r, 1);
+		row = *dplane_ctx_neigh_get_row(r[0]);
+		free_results(r, 1);
+		assert(row.whose == rows[at].whose && row.synced == rows[at].synced &&
+		       row.state == rows[at].word.state);
+		assert(row.whose == ZNEIGH_NOBODYS || !memcmp(&row.mac, &mac, ETH_ALEN));
+	}
+	zrouter.mh_info = NULL;
+}
+
 static enum {
 	FRONT_PASS,
 	FRONT_SKIP,
@@ -6191,6 +6550,25 @@ static void fdb_dev_other_providers(void)
 }
 
 /* What is done is answered in its own pass, also when each pass is a slow one. */
+/* A provider in front of the kernel's skips it or fails, one behind it sees nothing */
+static void neigh_other_providers(void)
+{
+	const struct zneigh_wish remote = { .want = ZNEIGH_WANT_REMOTE, .mac = neigh_mac(0xa) };
+	struct zebra_dplane_ctx *r[1];
+
+	other_providers();
+	for (front = FRONT_SKIP; front <= FRONT_FAIL; front++) {
+		neigh_reset(NULL, 0);
+		neigh_send("10.0.0.8", &remote, 4);
+		take_results(r, 1);
+		assert(dplane_ctx_get_neigh_set(r[0])->result.outcome ==
+		       (front == FRONT_SKIP ? ZFDB_DEV_NO_KERNEL : ZFDB_DEV_NOT_KNOWN));
+		free_results(r, 1);
+		assert(!neigh_nasked);
+	}
+	front = FRONT_PASS;
+}
+
 static void slow_passes_answer(void)
 {
 	static const struct fdb_word taken[] = { { 0 } };
@@ -6636,9 +7014,13 @@ static const struct {
 	{ "fdb_dev_rows_heard", fdb_dev_rows_heard },
 	{ "fdb_br_rows_heard", fdb_br_rows_heard },
 	{ "fib_br_words", fib_br_words },
+	{ "neigh_messages", neigh_messages },
+	{ "neigh_together", neigh_together },
+	{ "neigh_rows_heard", neigh_rows_heard },
 	{ "port_vlans_other_providers", port_vlans_other_providers },
 	{ "tc_own_other_providers", tc_own_other_providers },
 	{ "fdb_dev_other_providers", fdb_dev_other_providers },
+	{ "neigh_other_providers", neigh_other_providers },
 	{ "slow_passes_answer", slow_passes_answer },
 	{ "fdb_dev_skipped_order", fdb_dev_skipped_order },
 	{ "fdb_br_other_providers", fdb_br_other_providers },

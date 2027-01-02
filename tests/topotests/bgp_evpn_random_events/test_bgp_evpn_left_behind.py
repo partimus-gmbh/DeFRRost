@@ -18,6 +18,18 @@ pytestmark = [pytest.mark.bgpd, pytest.mark.staticd]
 
 # name -> (seed that chooses the leaf, events, the lines that must not differ)
 CASES = {
+    # zebra starts, and the L3VNIs end before a route asks for a next hop
+    "next_hops_of_an_earlier_zebra": (
+        16,
+        [
+            ("restart", "zebra", 0.2, 0),
+            ("vxlan", "green", None, 0),
+            ("session", "own", "down", 2),
+            ("vxlan", 3, "up", 1),
+            ("vxlan", 3, "down", 1),
+        ],
+        r"kernel next hop .*installed by zebra: zebra has none",
+    ),
     "networks_of_a_tenant_without_its_device": (
         16,
         [("vrf", "blue", False, 1)],

@@ -446,6 +446,7 @@ static bool dev_to_group(const struct zfdb_entry *entry, uint32_t group)
 }
 
 static const struct zfdb_kind dev_kind = {
+	.is_key = zfdb_key_of_station,
 	.make = dev_make,
 	.free = dev_free,
 	.step = dev_step,

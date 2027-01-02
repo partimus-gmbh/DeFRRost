@@ -58,9 +58,9 @@ extern void kernel_read_tc_qdisc(struct zebra_dplane_ctx *ctx);
 extern void kernel_read_tc_filters(struct zebra_dplane_ctx *ctx);
 extern void kernel_tc_own(struct zebra_dplane_ctx *ctx);
 /*
- * The operations on rows of MACs of the contexts, which are all
- * DPLANE_OP_FDB_DEV_SET or all DPLANE_OP_FDB_BR_SET. No two of them may touch
- * one row: they go together.
+ * The operations on rows of the contexts, which are all DPLANE_OP_FDB_DEV_SET,
+ * all DPLANE_OP_FDB_BR_SET or all DPLANE_OP_NEIGH_SET. No two of them may
+ * touch one row: they go together.
  */
 extern void kernel_fdb_set(struct dplane_ctx_list_head *ctxs);
 extern void kernel_read_intf_speed(struct zebra_dplane_ctx *ctx);
