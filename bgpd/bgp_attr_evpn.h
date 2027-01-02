@@ -58,6 +58,12 @@ extern char *ecom_mac2str(char *ecom_mac);
 extern void bgp_add_routermac_ecom(struct attr *attr, struct ethaddr *routermac);
 extern bool bgp_attr_rmac(struct attr *attr, struct ethaddr *rmac);
 /*
+ * Make gateway the overlay index of an IP prefix route in place of the one it has.
+ * The route has no router MAC then: its overlay index is the one or the other
+ * (RFC 9136 Table 1). The address zero is no overlay index and leaves the MAC.
+ */
+extern void bgp_attr_evpn_gateway_set(struct attr *attr, const struct ipaddr *gateway);
+/*
  * The encapsulations a route names in its Encapsulation extended communities
  * (RFC 8365 5.1.3), the one meaning for all who ask. named: at least one.
  * vxlan: VXLAN is among them. Tunnel type 0 is reserved and names nothing, and

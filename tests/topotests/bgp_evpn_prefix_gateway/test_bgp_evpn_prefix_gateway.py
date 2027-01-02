@@ -177,7 +177,7 @@ class Leaves:
         process.stdin.flush()
 
     def announce(self, leaf, routes, kind="ibgp", **attrs):
-        "Leaf announces routes, attrs replace what an UPDATE of it has."
+        "Leaf announces routes, attrs replace what an UPDATE of it has, rmac=None: no MAC."
         line = {
             "rd": VTEP[leaf],
             "vtep": VTEP[leaf],
@@ -186,6 +186,8 @@ class Leaves:
             "routes": routes,
         }
         line.update(attrs)
+        if line["rmac"] is None:
+            del line["rmac"]
         # an UPDATE has 4096 octets at most
         for start in range(0, len(routes), 50):
             self._send(kind, dict(line, routes=routes[start : start + 50]))
@@ -896,6 +898,41 @@ def test_mode_changes(fabric, level, other):
         if other:
             edits.append(_mode_edit("tenant", None))
         edits_ok(r1, edits)
+
+
+@pytest.mark.parametrize("mode", ["strict", "extended", "disabled", None])
+def test_mode_and_a_prefix_without_a_router_mac(fabric, mode):
+    """RFC 9136 Table 1: a route with a gateway IP has no Router's MAC. It is used as one
+    that has one beside the gateway, which 3.2 ignores: strict, extended and unset
+    install both, disabled none. A route without either has no way to its VTEP."""
+    r1 = get_topogen().gears["r1"]
+    leaves = fabric("r1")
+    gateways = ("10.99.0.75", "2001:db8:99::75")
+    # {gateway: (without a Router's MAC, with one)}
+    nets = {
+        gateways[0]: ("100.75.0.0/24", "100.75.1.0/24"),
+        gateways[1]: ("2001:db8:7500::/64", "2001:db8:7501::/64"),
+    }
+    direct = {"rmac": "100.75.2.0/24", "none": "100.75.3.0/24"}
+    edits_ok(r1, [_mode_edit("domain", mode)])
+    try:
+        leaves.announce("a", [host(gateway) for gateway in gateways])
+        for gateway, (without, beside) in nets.items():
+            leaves.announce("c", [prefix(without, gateway)], rmac=None)
+            leaves.announce("c", [prefix(beside, gateway)])
+        leaves.announce("c", [prefix(direct["none"])], rmac=None)
+        # the last one: with it the others have been read
+        leaves.announce("c", [prefix(direct["rmac"])])
+        wanted = {
+            net: [] if mode == "disabled" else over_l3vni("a")
+            for pair in nets.values()
+            for net in pair
+        }
+        wanted[direct["rmac"]] = over_l3vni("c")
+        wanted[direct["none"]] = []
+        _expect_settled(r1, wanted, "mode {}".format(mode), hold=3)
+    finally:
+        edits_ok(r1, [_mode_edit("domain", "strict")])
 
 
 def test_mode_extended_follows_the_host_route(fabric):

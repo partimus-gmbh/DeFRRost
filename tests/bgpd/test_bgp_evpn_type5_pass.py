@@ -154,7 +154,8 @@ CHECKS += [
     for deferred in ("", ", paths deferred")
 ]
 CHECKS += [
-    "%s: a route gives up the gateway IP that its source came with" % mode
+    "%s: a route gives up the %s that its source came with" % (mode, what)
+    for what in ("gateway IP", "router MAC")
     for mode in MODES
 ]
 CHECKS += [

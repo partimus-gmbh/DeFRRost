@@ -594,6 +594,150 @@ static void gateway_ip_cases(void)
 	route_map_delete(map);
 }
 
+/* A list of extended communities: a route target if rt, a router MAC if rmac. */
+static struct ecommunity *communities(bool rt, bool rmac)
+{
+	struct ecommunity_val val = { .val = { ECOMMUNITY_ENCODE_EVPN,
+					       ECOMMUNITY_EVPN_SUBTYPE_ROUTERMAC, 0x02, 0, 0, 0, 0,
+					       1 } };
+	struct ecommunity *ecom = rt ? ecommunity_str2com("65000:1", ECOMMUNITY_ROUTE_TARGET, 0)
+				     : ecommunity_new();
+
+	if (rmac)
+		ecommunity_add_val(ecom, &val, true, true);
+	return ecom;
+}
+
+/* The router MAC of attr is mac, NULL for none, in its communities as beside them. */
+static bool router_mac_is(struct attr *attr, const char *mac)
+{
+	struct ethaddr due = {}, said = {};
+
+	if (mac)
+		assert(prefix_str2mac(mac, &due));
+	return bgp_attr_rmac(attr, &said) == !!mac && !memcmp(&said, &due, sizeof(due)) &&
+	       !memcmp(bgp_attr_get_rmac(attr), &due, sizeof(due));
+}
+
+/* attr has ecom and says so by its flag, NULL for no community at all. */
+static bool communities_are(const struct attr *attr, struct ecommunity *ecom)
+{
+	const struct ecommunity *have = bgp_attr_get_ecommunity(attr);
+	bool ok = !!CHECK_FLAG(attr->flag, ATTR_FLAG_BIT(BGP_ATTR_EXT_COMMUNITIES)) == !!have &&
+		  (ecom ? have && ecommunity_cmp(have, ecom) : !have);
+
+	if (ecom)
+		ecommunity_free(&ecom);
+	return ok;
+}
+
+/*
+ * RFC 9136 Table 1: the overlay index of an IP prefix route is its gateway IP or its router
+ * MAC. The clause that gives a route the one takes the other from it.
+ */
+static void gateway_ip_router_mac_cases(void)
+{
+	static const struct {
+		const char *what, *clause, *gateway, *prefix;
+		uint8_t length;
+	} families[] = {
+		{ "IPv4", "evpn gateway-ip ipv4", "192.0.2.10", "10.1.0.0", 24 },
+		{ "IPv6", "evpn gateway-ip ipv6", "2001:db8::10", "2001:db8:1::", 64 },
+	};
+	static const char *const none[] = { "0.0.0.0", "::" };
+	const char *mac = "02:00:00:00:00:01", *other = "02:00:00:00:00:02";
+	struct ethaddr rmac;
+
+	assert(prefix_str2mac(mac, &rmac));
+	for (unsigned int i = 0; i < array_size(families); i++) {
+		struct route_map *map = route_map_get("GATEWAY-AND-MAC");
+		struct route_map_index *index = route_map_index_get(map, RMAP_PERMIT, 10);
+		struct prefix_evpn type5 = {
+			.family = AF_EVPN,
+			.prefixlen = EVPN_ROUTE_PREFIXLEN,
+			.prefix.route_type = BGP_EVPN_IP_PREFIX_ROUTE,
+			.prefix.prefix_addr.ip_prefix_length = families[i].length,
+		};
+		size_t before = MTYPE_ECOMMUNITY->n_alloc;
+		char name[160];
+		bool ok = true;
+
+		assert(str2ipaddr(families[i].prefix, &type5.prefix.prefix_addr.ip) == 0);
+		assert(route_map_add_set(index, families[i].clause, families[i].gateway) ==
+		       RMAP_COMPILE_SUCCESS);
+
+		/* rt: one that stays, stored: the list is that of an interned attribute */
+		for (int rt = 0; rt <= 1; rt++)
+			for (int stored = 0; stored <= 1; stored++) {
+				struct attr received = {}, attr = {}, *held;
+
+				bgp_attr_set_ecommunity(&received, communities(rt, true));
+				bgp_attr_set_rmac(&received, &rmac);
+				if (!stored) {
+					apply_map(map, (struct prefix *)&type5, &received);
+					ok = ok && router_mac_is(&received, NULL) &&
+					     communities_are(&received,
+							     rt ? communities(true, false) : NULL);
+					bgp_attr_flush(&received);
+					continue;
+				}
+				held = bgp_attr_intern(&received);
+				bgp_attr_dup_into(&attr, held);
+				apply_map(map, (struct prefix *)&type5, &attr);
+				ok = ok && router_mac_is(&attr, NULL) &&
+				     router_mac_is(held, mac) &&
+				     communities_are(&attr, rt ? communities(true, false) : NULL);
+				bgp_attr_flush(&attr);
+				ok = ok && router_mac_is(held, mac);
+				bgp_attr_unintern(&held);
+			}
+		snprintfrr(name, sizeof(name),
+			   "bgpd: set evpn gateway-ip takes the router MAC from a route, %s",
+			   families[i].what);
+		check(name, ok);
+		snprintfrr(name, sizeof(name),
+			   "bgpd: set evpn gateway-ip leaves no list of communities behind, %s",
+			   families[i].what);
+		check(name, MTYPE_ECOMMUNITY->n_alloc == before);
+
+		{
+			struct attr attr = {};
+
+			bgp_attr_set_ecommunity(&attr, communities(true, true));
+			bgp_attr_set_rmac(&attr, &rmac);
+			assert(route_map_add_set(index, "extcommunity evpn rmac", other) ==
+			       RMAP_COMPILE_SUCCESS);
+			apply_map(map, (struct prefix *)&type5, &attr);
+			snprintfrr(name, sizeof(name),
+				   "bgpd: a router MAC that the map sets behind the gateway IP stays, %s",
+				   families[i].what);
+			check(name, router_mac_is(&attr, other) &&
+					    gateway_is(&attr, families[i].gateway));
+			bgp_attr_flush(&attr);
+		}
+		route_map_delete(map);
+
+		/* the address zero is no gateway IP: the route goes by its router MAC */
+		{
+			struct attr attr = {};
+
+			map = route_map_get("GATEWAY-AND-MAC");
+			index = route_map_index_get(map, RMAP_PERMIT, 10);
+			assert(route_map_add_set(index, families[i].clause, none[i]) ==
+			       RMAP_COMPILE_SUCCESS);
+			bgp_attr_set_ecommunity(&attr, communities(true, true));
+			bgp_attr_set_rmac(&attr, &rmac);
+			apply_map(map, (struct prefix *)&type5, &attr);
+			snprintfrr(name, sizeof(name),
+				   "bgpd: a gateway IP of zero leaves the router MAC to the route, %s",
+				   families[i].what);
+			check(name, router_mac_is(&attr, mac));
+			bgp_attr_flush(&attr);
+			route_map_delete(map);
+		}
+	}
+}
+
 /*
  * The EVPN routes that the label clauses tell apart, with the labels of
  * each as its encapsulation codes them: a VNI fills the field, an MPLS
@@ -1604,6 +1748,7 @@ int main(void)
 	runtime_cases();
 	boolean_operand_cases();
 	gateway_ip_cases();
+	gateway_ip_router_mac_cases();
 	label_match_cases();
 	label_set_cases();
 	label_set_elsewhere_case();

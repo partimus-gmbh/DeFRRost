@@ -7,11 +7,13 @@
 The export-route-map of a tenant judges each IP prefix route that the tenant
 originates: those of its own routes, the default route of originate-default-route
 and the subnet of a bridge domain. "set evpn gateway-ip" gives such a route its
-gateway IP, whatever gateway-ip says. See wan_default_common.py for the topology,
-fw1 is FRR as the firewall. No packets here.
+gateway IP, whatever gateway-ip says. A route with a gateway IP has no Router's MAC
+beside it (RFC 9136 Table 1), one without has that of fw1. See wan_default_common.py
+for the topology, fw1 is FRR as the firewall. No packets here.
 """
 
 import os
+import re
 import sys
 import time
 
@@ -48,6 +50,7 @@ STATIC = vrf_xpath("T10", "/frr-static:static-routes")
 BRIDGE_DOMAIN = SERVICES + "/vpls[name='bd100']" + DOMAIN
 SUBNET_FLAG = BRIDGE_DOMAIN + "/advertise-subnet-prefix-route"
 
+L3VNI = 4001
 SUBNET = {"ipv4": "10.0.100.0/24", "ipv6": "2001:db8:100::/64"}
 OTHER = {"ipv4": "10.0.100.99", "ipv6": "2001:db8:100::99"}
 NONE = dict.fromkeys(FAMILIES)
@@ -168,9 +171,17 @@ def fixture_fw1():
 #
 
 
+def _router_mac(path):
+    "The Router's MAC among the extended communities of path, None without one."
+    said = path.get("extendedCommunity", {}).get("string", "")
+    macs = re.findall(r"Rmac:(\S+)", said)
+    assert len(macs) <= 1, "more than one Router's MAC: " + said
+    return macs[0] if macs else None
+
+
 def _routes(since=0):
-    """{family: {prefix: gateway IP}} of fw1's IP prefix routes at the spine, those
-    that it got after the time since."""
+    """{family: {prefix: (gateway IP, Router's MAC)}} of fw1's IP prefix routes at the
+    spine, those that it got after the time since."""
     spine = get_topogen().gears["spine"]
     table = spine.vtysh_cmd(
         "show bgp l2vpn evpn route detail type prefix json", isjson=True
@@ -190,18 +201,30 @@ def _routes(since=0):
                     path["nexthops"][0]["ip"] == VTEP["fw1"]
                     and path["lastUpdate"]["epoch"] > since
                 ):
-                    out[family]["%s/%s" % (address, length)] = path.get("gatewayIP")
+                    out[family]["%s/%s" % (address, length)] = (
+                        path.get("gatewayIP"),
+                        _router_mac(path),
+                    )
     return out
 
 
 def _expect(default=None, subnet=None, since=0):
     """fw1's IP prefix routes at the spine are its default routes, with the gateway IPs
     default ({family: address or None}), and the subnets, with those of subnet. None:
-    there is no such route. since: they came after that time."""
+    there is no such route. A route has either a gateway IP or the Router's MAC of the
+    tenant. since: they came after that time."""
+    fw1 = get_topogen().gears["fw1"]
+    router_mac = fw1.vtysh_cmd("show evpn vni %d json" % L3VNI, isjson=True)[
+        "routerMac"
+    ]
     wanted = {family: {} for family in FAMILIES}
     for prefixes, gateways in ((DEFAULT, default), (SUBNET, subnet)):
         for family in FAMILIES if gateways else ():
-            wanted[family][prefixes[family]] = gateways[family]
+            gateway = gateways[family]
+            wanted[family][prefixes[family]] = (
+                gateway,
+                None if gateway else router_mac,
+            )
     ok, got = topotest.run_and_expect(lambda: _routes(since), wanted, count=60, wait=1)
     assert ok, "fw1's IP prefix routes are %s, not %s" % (got, wanted)
 
