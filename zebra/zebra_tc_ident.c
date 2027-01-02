@@ -36,6 +36,7 @@ static const struct tc_row {
 	{ ZEBRA_TC_ROW_PEER_MARKER, AT_INGRESS, 0, 19, 0x60010000, 1, ZEBRA_TC_KIND_FLOWER,
 	  IPADDR_V6 },
 	{ ZEBRA_TC_ROW_JUMP, AT_EGRESS, 0, 20, 0x60030001, 0, ZEBRA_TC_KIND_FLOWER },
+	{ ZEBRA_TC_ROW_JUMP_MISS, AT_EGRESS, 0, 21, 0x60030001, 0, ZEBRA_TC_KIND_FLOWER },
 	{ ZEBRA_TC_ROW_BIAS_DROP, AT_EGRESS, ZEBRA_TC_CHAIN_DROP, 20, ZEBRA_TC_MARK_OVERLAY,
 	  1u << ZEBRA_TC_MARK_SHIFT, ZEBRA_TC_KIND_FW },
 	{ ZEBRA_TC_ROW_OVERLAY_ACCEPT, AT_EGRESS, ZEBRA_TC_CHAIN_DROP, 21, 0x60030001, 1,
@@ -75,6 +76,8 @@ const char *zebra_tc_row2str(enum zebra_tc_row row)
 		return "peer-marker";
 	case ZEBRA_TC_ROW_JUMP:
 		return "jump";
+	case ZEBRA_TC_ROW_JUMP_MISS:
+		return "jump-miss";
 	case ZEBRA_TC_ROW_BIAS_DROP:
 		return "bias-drop";
 	case ZEBRA_TC_ROW_OVERLAY_ACCEPT:
@@ -141,6 +144,11 @@ static bool own_fill(struct zebra_tc_own *own, const struct tc_row *r, enum tc_f
 		break;
 	case ZEBRA_TC_ROW_JUMP:
 		c->match = ZEBRA_TC_MATCH_GROUP;
+		c->act = ZEBRA_TC_ACT_JUMP;
+		c->chain = ZEBRA_TC_CHAIN_DROP;
+		break;
+	case ZEBRA_TC_ROW_JUMP_MISS:
+		c->match = ZEBRA_TC_MATCH_MISS;
 		c->act = ZEBRA_TC_ACT_JUMP;
 		c->chain = ZEBRA_TC_CHAIN_DROP;
 		break;

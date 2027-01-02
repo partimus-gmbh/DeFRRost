@@ -9,6 +9,7 @@
 
 #include <zebra.h>
 
+#include <linux/gen_stats.h>
 #include <linux/pkt_cls.h>
 #include <linux/pkt_sched.h>
 #include <linux/rtnetlink.h>
@@ -72,6 +73,7 @@ static void make_all(void)
 	static const enum zebra_tc_row plain[] = {
 		ZEBRA_TC_ROW_MARKER,
 		ZEBRA_TC_ROW_JUMP,
+		ZEBRA_TC_ROW_JUMP_MISS,
 		ZEBRA_TC_ROW_NON_DF_DROP,
 		ZEBRA_TC_ROW_CLEAR,
 		ZEBRA_TC_ROW_OVERLAY_TAGGED_DROP,
@@ -113,7 +115,7 @@ static enum zebra_tc_row row_at(struct zebra_tc_key key, enum zebra_tc_kind kind
 
 static void test_table(void)
 {
-	bool ok = darr_len(all) == 12 + 3 * ZEBRA_TC_INDEX_MAX;
+	bool ok = darr_len(all) == 13 + 3 * ZEBRA_TC_INDEX_MAX;
 	struct ipaddr v4 = vtep(false, 1), none = {};
 	enum tc_filter_parent hook;
 	struct zebra_tc_row_id id;
@@ -276,6 +278,23 @@ static void look_begin(enum zebra_tc_place place, ifindex_t ifindex)
 	rd.look = &look;
 }
 
+/* The key for flooded frames in buf becomes the one for the others. */
+static bool miss_asks_not(struct nlmsghdr *h)
+{
+	struct rtattr *opts = TCA_RTA(NLMSG_DATA(h)), *a;
+	int len = TCA_PAYLOAD(h);
+
+	while ((opts->rta_type & NLA_TYPE_MASK) != TCA_OPTIONS)
+		opts = RTA_NEXT(opts, len);
+	len = RTA_PAYLOAD(opts);
+	for (a = RTA_DATA(opts); RTA_OK(a, len); a = RTA_NEXT(a, len))
+		if (a->rta_type == TCA_FLOWER_L2_MISS) {
+			*(uint8_t *)RTA_DATA(a) = 0;
+			return true;
+		}
+	return false;
+}
+
 /* Take the attribute out of the options of the filter in buf. */
 static void options_without(uint16_t type)
 {
@@ -400,6 +419,13 @@ static void answers_own(void)
 	rows = look.vlans ? &look.vlans[ZEBRA_TC_VLANS_OUT] : NULL;
 	ok &= rows && zebra_tc_vlans_has(&rows->other, 100) && zebra_tc_vlans_none(&rows->right);
 	check("answers: a VLAN match reads back with its ID", ok);
+
+	/* the same key asks for what the bridge does not flood */
+	assert(zebra_tc_own_make(&other, ZEBRA_TC_ROW_JUMP_MISS, EGRESS, 0, NULL));
+	ok = fit_of(&other, &other) == ZEBRA_TC_FIT_RIGHT && miss_asks_not(told(&other)) &&
+	     seen_of(&buf.n, EGRESS) &&
+	     zebra_tc_fits(&other, seen_of(&buf.n, EGRESS)) == ZEBRA_TC_FIT_OTHER;
+	check("answers: a filter for what is not flooded is another one", ok);
 
 	ok = true;
 	darr_foreach_p (all, f) {
@@ -613,6 +639,23 @@ static void answers_odd(void)
 	check("answers: the drop of one unicast MAC is a gateway drop, of a group MAC not", ok);
 }
 
+/* What an action has counted, as the kernel tells it: 64 bits only where 32 are too few. */
+static void counted_put(uint64_t frames)
+{
+	const uint32_t low = frames;
+	uint8_t basic[sizeof(uint64_t) + sizeof(low)] = {};
+	struct rtattr *stats = nl_attr_nest(&buf.n, sizeof(buf), TCA_ACT_STATS);
+
+	memcpy(&basic[sizeof(uint64_t)], &low, sizeof(low));
+	nl_attr_put(&buf.n, sizeof(buf), TCA_STATS_BASIC, basic, sizeof(basic));
+	if (frames != low)
+		nl_attr_put64(&buf.n, sizeof(buf), 8 /* TCA_STATS_PKT64 */, frames);
+	nl_attr_nest_end(&buf.n, stats);
+}
+
+/* for the first action of actions(), 0: it tells of none */
+static uint64_t counted;
+
 /*
  * A filter of KIND with the actions, each skbedit with a mark of its own, or
  * gact with a jump when mask is 0.
@@ -650,6 +693,8 @@ static struct nlmsghdr *actions(const char *kind, int act_type, const char *firs
 		} else
 			nl_attr_put(&buf.n, sizeof(buf), TCA_GACT_PARMS, &g, sizeof(g));
 		nl_attr_nest_end(&buf.n, p);
+		if (counted && !i)
+			counted_put(counted);
 		nl_attr_nest_end(&buf.n, a);
 	}
 	nl_attr_nest_end(&buf.n, l);
@@ -682,6 +727,24 @@ static bool several_told(const char *first, const uint32_t *masks, int n,
 
 	return s && s->content.act == ZEBRA_TC_ACT_OTHER && !s->content.chain &&
 	       s->marks == marks && s->content.mark == mark && s->content.mark_mask == mask;
+}
+
+static void test_counted(void)
+{
+	static const uint64_t frames[] = { 0, 1, UINT32_MAX, UINT32_MAX + UINT64_C(1),
+					   UINT64_C(0x500000007) };
+	const uint32_t mask = 0;
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(frames); i++) {
+		const struct zebra_tc_seen *s;
+
+		counted = frames[i];
+		s = seen_of(actions("flower", TCA_FLOWER_ACT, NULL, &mask, 1), INGRESS);
+		ok &= s && s->frames == frames[i];
+	}
+	counted = 0;
+	check("answers: the frames an action counted, also more than 32 bits hold", ok);
 }
 
 static void test_marks_several(void)
@@ -1015,6 +1078,7 @@ int main(void)
 	answers_own();
 	answers_recorded();
 	answers_odd();
+	test_counted();
 	test_marks();
 	test_marks_several();
 	heads_and_others();

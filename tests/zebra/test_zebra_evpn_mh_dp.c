@@ -1663,6 +1663,8 @@ struct scene {
 	struct zevpn_dp_evidence evidence;
 	struct zevpn_dp_loop loop;
 	int64_t now;
+	/* what is known of the kernel's word on flooded frames */
+	enum zebra_tc_miss_row miss;
 };
 
 static struct zebra_tc_look *look_of(struct scene *s, ifindex_t ifindex)
@@ -1823,6 +1825,7 @@ static void view_make(struct seen_by *v, const struct scene *s)
 	v->ess[1] = s->other;
 	v->facts.ess = v->ess;
 	v->facts.es_count = s->other.port ? 2 : 1;
+	v->facts.miss = s->miss;
 	v->pass.began = s->now - 1000;
 	v->pass.ended = s->now;
 	v->pass.looks = v->looks;
@@ -2030,6 +2033,18 @@ static bool plan_lacp(void)
 	return plan_is(&s, "del port lacp-out-of-sync, del port lacp-short-timeout") && ok;
 }
 
+/* What goes out next where every write is wanted. */
+static void next_wanted(struct zevpn_dp_sending *sending, const struct zevpn_dp_facts *facts,
+			struct zevpn_dp_send_next *next)
+{
+	zevpn_dp_sending_next(sending, facts, 2, next);
+	if (next->what != ZEVPN_DP_SEND_ASK)
+		return;
+	sending->asked = sending->at + 1;
+	memset(sending->accepts, 0xff, sizeof(sending->accepts));
+	zevpn_dp_sending_next(sending, facts, 2, next);
+}
+
 /*
  * A row for LACP that was planned for another wish does not go out: an old sign
  * takes the host away from a VLAN that is open by now.
@@ -2053,7 +2068,7 @@ static bool sending_lacp(void)
 		zevpn_dp_sending_begin(&sending, &plan, &facts);
 		if (i & 1)
 			s.devs[ACC - BR].out_of_sync = !s.devs[ACC - BR].out_of_sync;
-		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		next_wanted(&sending, &facts, &next);
 		ok &= next.what == (i & 1 ? ZEVPN_DP_SEND_DONE : ZEVPN_DP_SEND_WRITE) &&
 		      next.withdrawn == !!(i & 1);
 		zevpn_dp_sending_fini(&sending);
@@ -2267,6 +2282,129 @@ static bool plan_start_unwanted(void)
 	return plan_is(&over,
 		       "del port jump, del port bias-drop 1, del port bias-drop 2, del port non-df-drop, " NO_MARKERS) &&
 	       ok;
+}
+
+/*
+ * The jump for what the bridge floods: at a port that needs the one for broadcast, that
+ * needs none, that has left its segment, and in the start. By what is known of the kernel,
+ * with the row not there, as zebra writes it, and with another content.
+ */
+static bool plan_miss(void)
+{
+	static const enum zebra_tc_miss_row known[] = {
+		ZEBRA_TC_MISS_ROW_KEPT,
+		ZEBRA_TC_MISS_ROW_WANTED,
+		ZEBRA_TC_MISS_ROW_GOES,
+	};
+	enum { NEEDED, ALONE, LEFT, START, AT_ALL };
+#define NO_PEERS                                                                                  \
+	"del vx peer-marker 1, del vx peer-marker 2, del vx2 peer-marker 1, del vx2 peer-marker 2"
+#define NO_DROPS "del port bias-drop 1, del port bias-drop 2, del port non-df-drop, "
+	bool ok = true;
+
+	for (unsigned int i = 0; i < array_size(known) * 3 * AT_ALL; i++) {
+		const enum zebra_tc_miss_row miss = known[i % array_size(known)];
+		const unsigned int there = i / array_size(known) % 3;
+		const unsigned int at = i / array_size(known) / 3;
+		const bool goes = there == 2 || (there && miss == ZEBRA_TC_MISS_ROW_GOES);
+		struct scene s = scene_right();
+		const char *want = "";
+
+		s.miss = miss;
+		if (there)
+			show(&s, PORT, ZEBRA_TC_ROW_JUMP_MISS, OUT, 0, 0);
+		if (there == 2)
+			look_of(&s, PORT)->own[darr_len(look_of(&s, PORT)->own) - 1].content.match =
+				ZEBRA_TC_MATCH_ALL;
+		switch (at) {
+		case NEEDED:
+			/* one with another content stands in the way of the put for one pass */
+			if (goes)
+				want = "del port jump-miss";
+			else if (!there && miss == ZEBRA_TC_MISS_ROW_WANTED)
+				want = "put port jump-miss";
+			break;
+		case ALONE:
+			s.es.role.role = ZEVPN_ROLE_DF;
+			s.es.role.peer_count = 0;
+			want = there ? "del port jump, del port jump-miss, " NO_DROPS NO_PEERS
+				     : "del port jump, " NO_DROPS NO_PEERS;
+			break;
+		case LEFT:
+			s.es.port = IFINDEX_INTERNAL;
+			want = there ? "del port jump, del port jump-miss, " NO_DROPS NO_MARKERS
+				     : "del port jump, " NO_DROPS NO_MARKERS;
+			break;
+		case START:
+			s.es.port = IFINDEX_INTERNAL;
+			s.loop.start_over = false;
+			s.looked[PORT - BR] = false;
+			want = goes ? "del port jump-miss" : "";
+			break;
+		}
+		if (plan_is(&s, want))
+			continue;
+		if (fault == FAULT_NONE)
+			printf("  known %u, there %u, at %u\n", miss, there, at);
+		ok = false;
+	}
+	return ok;
+}
+
+/* Whether every device that can have a filter was read, by what went wrong. */
+static bool pass_whole(void)
+{
+	enum { RIGHT, FAILED, NOT_TOLD, ARRIVED, REMADE, NOT_ASKED, QDISCS, WRONGS };
+	bool ok = true;
+
+	for (unsigned int i = 0; i < WRONGS * DEVS; i++) {
+		const ifindex_t ifindex = BR + i % DEVS;
+		const unsigned int wrong = i / DEVS;
+		struct scene s = scene_right();
+		struct seen_by v;
+		bool whole;
+
+		/* one beside the segment is in the list until it was seen without a filter */
+		if (ifindex == ACC) {
+			show(&s, ACC, ZEBRA_TC_ROW_JUMP_MISS, OUT, 0, 0);
+			s.looked[ACC - BR] = false;
+		}
+		if (wrong == FAILED)
+			look_of(&s, ifindex)->error = EIO;
+		if (wrong == NOT_TOLD)
+			look_of(&s, ifindex)->place = ZEBRA_TC_PLACE_UNKNOWN;
+		if (wrong == ARRIVED)
+			s.arrived = ifindex;
+		if (wrong == REMADE)
+			s.remade = ifindex;
+		if (wrong == NOT_ASKED)
+			s.unasked = ifindex;
+		if (wrong == QDISCS)
+			s.evidence.qdiscs = ZEVPN_DP_QDISCS_ASKED;
+		scene_enter(&s);
+		view_make(&v, &s);
+		whole = zevpn_dp_pass_whole(&v.view);
+		/* nothing points to one that came during the pass and is no part of a segment */
+		if (whole != (wrong == RIGHT || (wrong == ARRIVED && ifindex == ACC))) {
+			if (fault == FAULT_NONE)
+				printf("  wrong %u at %s: %s\n", wrong, device_name(ifindex),
+				       whole ? "whole" : "not whole");
+			ok = false;
+		}
+		darr_free(v.evidence.devs);
+		scene_fini(&s);
+	}
+	return ok;
+}
+
+/* The jumps are put behind every drop, and only where the port has none of the rows. */
+static bool plan_miss_last(void)
+{
+	struct scene s = scene_bare();
+
+	s.miss = ZEBRA_TC_MISS_ROW_WANTED;
+	return plan_is(&s,
+		       "put br clear in, put br clear out, put port bias-drop 1, put port bias-drop 2, put port non-df-drop, put port jump, put port jump-miss");
 }
 
 /* No look at the bridge says nothing about its clears: the markers stay as they are. */
@@ -3074,7 +3212,7 @@ static bool outlet_run(unsigned int order)
 			if (moved)
 				left = count = 0;
 			facts = outlet_facts(&o);
-			zevpn_dp_sending_next(&sending, &facts, 2, &next);
+			next_wanted(&sending, &facts, &next);
 			ok = ok && next.what == ZEVPN_DP_SEND_PART &&
 			     next.write.ifindex == ifindex && !next.write.vlans &&
 			     outlet_part_is(next.part, del, &puts[3 - left], count);
@@ -3082,7 +3220,7 @@ static bool outlet_run(unsigned int order)
 			del = 0;
 			left -= count;
 			/* nothing goes out beside it */
-			zevpn_dp_sending_next(&sending, &facts, 2, &next);
+			next_wanted(&sending, &facts, &next);
 			ok = ok && next.what == ZEVPN_DP_SEND_NONE;
 			outlet_happens(&o, order % HAPPENINGS);
 			order /= HAPPENINGS;
@@ -3091,7 +3229,7 @@ static bool outlet_run(unsigned int order)
 			order /= array_size(errors);
 		}
 		facts = outlet_facts(&o);
-		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		next_wanted(&sending, &facts, &next);
 		if (op != ZEVPN_DP_VLANS && (outlet_gone(&o, ifindex) ||
 					     (op == ZEVPN_DP_DELETE && outlet_moved(&o, ifindex))))
 			error = ENODATA;
@@ -3104,7 +3242,7 @@ static bool outlet_run(unsigned int order)
 	if (ok) {
 		struct zevpn_dp_send_next next;
 
-		zevpn_dp_sending_next(&sending, &facts, 2, &next);
+		next_wanted(&sending, &facts, &next);
 		ok = next.what == ZEVPN_DP_SEND_NONE;
 	}
 	zevpn_dp_sending_fini(&sending);
@@ -3123,6 +3261,96 @@ static bool sending_every_order(void)
 			return false;
 		}
 	return true;
+}
+
+/* What goes out for the view, up to a part or the end: the parts and the writes, as a text. */
+static bool turn_sends(struct zevpn_dp_sending *sending, const struct seen_by *v, int64_t now,
+		       char *buf, size_t len)
+{
+	struct zevpn_dp_send_next next;
+	size_t at = strlen(buf);
+
+	for (;;) {
+		zevpn_dp_sending_next(sending, &v->facts, 2, &next);
+		switch (next.what) {
+		case ZEVPN_DP_SEND_NONE:
+			return false;
+		case ZEVPN_DP_SEND_ASK:
+			zevpn_dp_sending_ask(sending, &v->view, now);
+			break;
+		case ZEVPN_DP_SEND_PART:
+			at += snprintfrr(buf + at, len - at, "part");
+			accepts_text(buf + at, len - at, next.part);
+			return true;
+		case ZEVPN_DP_SEND_WRITE:
+			if (next.write.own.key.pref == 21 && !next.write.own.key.chain)
+				snprintfrr(buf + at, len - at, ", jump-miss");
+			at = strlen(buf);
+			break;
+		case ZEVPN_DP_SEND_DONE:
+			break;
+		}
+	}
+}
+
+/*
+ * Five accepts go in three parts, and the jump for flooded frames is behind them. At each
+ * turn the last accept and that jump are wanted or not, in every order: each goes out when
+ * it is wanted at its own turn, whatever was wanted before.
+ */
+static bool sending_asks_in_turn(void)
+{
+	bool ok = true;
+
+	for (unsigned int order = 0; order < 1U << 8; order++) {
+		char text[256] = "", want[256];
+		struct zevpn_dp_sending sending = {};
+		struct zevpn_dp_plan plan;
+		struct scene s = scene_right();
+		bool accept, jump, more = true;
+		struct seen_by v;
+
+		s.miss = ZEBRA_TC_MISS_ROW_WANTED;
+		s.es.role.role = ZEVPN_ROLE_DF;
+		s.es.vlans.port_seen = true;
+		/* the drop for broadcast is not there yet: the accepts go in front of it */
+		darr_setlen(look_of(&s, PORT)->own, 3);
+		for (vlanid_t vid = 10; vid <= 60; vid += 10)
+			zebra_tc_vlans_set(&s.es.vlans.evis, vid);
+		s.es.vlans.answers = s.es.vlans.evis;
+		zebra_tc_vlans_unset(&s.es.vlans.answers, 60);
+		scene_enter(&s);
+		view_make(&v, &s);
+		zevpn_dp_decide(&plan, &v.view, s.now);
+		zevpn_dp_sending_begin(&sending, &plan, &v.facts);
+		darr_free(v.evidence.devs);
+		for (unsigned int turn = 0; more && turn < 5; turn++) {
+			accept = !(order & 1U << turn % 4);
+			jump = !(order & 16U << turn % 4);
+			s.miss = jump ? ZEBRA_TC_MISS_ROW_WANTED : ZEBRA_TC_MISS_ROW_GOES;
+			zebra_tc_vlans_unset(&s.es.vlans.answers, 50);
+			if (accept)
+				zebra_tc_vlans_set(&s.es.vlans.answers, 50);
+			view_make(&v, &s);
+			more = turn_sends(&sending, &v, s.now, text, sizeof(text));
+			darr_free(v.evidence.devs);
+			if (more)
+				zevpn_dp_sending_answered(&sending, 0);
+		}
+		/* the third part is the turn of the fifth accept, and the jump comes behind */
+		accept = !(order & 4);
+		jump = !(order & (accept ? 16U << 3 : 16U << 2));
+		snprintfrr(want, sizeof(want), "part chain +10,20part chain +30,40%s%s",
+			   accept ? "part chain +50" : "", jump ? ", jump-miss" : "");
+		if (!strmatch(text, want)) {
+			if (ok)
+				printf("  order %u, want: %s\n  sent: %s\n", order, want, text);
+			ok = false;
+		}
+		zevpn_dp_sending_fini(&sending);
+		scene_fini(&s);
+	}
+	return ok;
 }
 
 /* ---- the loop ---- */
@@ -5730,6 +5958,9 @@ int main(void)
 	check("index: the qdiscs are not read", index_qdiscs_not_read());
 	check("plan: the filters come in", plan_steps_in());
 	check("plan: what drops by a mark comes before what writes it", plan_drops_first());
+	check("plan: the jump for flooded frames, by what is known of the kernel", plan_miss());
+	check("pass: every device that can have a filter was read", pass_whole());
+	check("plan: the jumps come behind the drops they lead to", plan_miss_last());
 	check("plan: the rows for LACP at a member of the bond", plan_lacp());
 	check("plan: the rows for LACP beside a port whose VLANs are closed", plan_lacp_closed());
 	check("sending: a row for LACP that nobody wants any more", sending_lacp());
@@ -5762,6 +5993,7 @@ int main(void)
 	check("plan: a drop of an index nobody marks with", plan_unmarked_index());
 	check("index: none for the peers of a closed port", closed_no_index());
 	check("sending: parts, their answers and changes in between", sending_every_order());
+	check("sending: each write is asked at its own turn", sending_asks_in_turn());
 	check("loop: every order of eight events", loop_every_order());
 	check("loop: a put that never holds", loop_rival());
 	check("loop: a closed port that somebody opens again and again", loop_rival_closed());

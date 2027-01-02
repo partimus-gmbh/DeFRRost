@@ -584,7 +584,8 @@ static bool takes(const struct mdl_filter *f, const struct mdl_frame *frame, uin
 		return (mark & f->content.fw_mask) == f->key.handle;
 	case ZEBRA_TC_MATCH_VLAN:
 	case ZEBRA_TC_MATCH_MAC:
-		/* the frames have no tag, and no address a filter could know */
+	case ZEBRA_TC_MATCH_MISS:
+		/* the frames have no tag, and no address a filter or the bridge could know */
 		return false;
 	}
 	return false;

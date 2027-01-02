@@ -164,6 +164,7 @@ BuildRequires:  make
 BuildRequires:  ncurses-devel
 BuildRequires:  readline-devel
 BuildRequires:  texinfo
+BuildRequires:  zlib-devel
 BuildRequires:  libyang-devel >= 6.4.13
 # Version requirement don't get reflected down from a BuildRequire
 # to Require, so need to require libyang version as both ways
