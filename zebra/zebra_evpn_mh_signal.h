@@ -65,6 +65,8 @@ struct zevpn_signal_facts {
 	bool lacp;
 	/* one of its links is up */
 	bool link;
+	/* a hold took one down that was up: it comes up again when that hold ends */
+	bool had_link;
 	/* the bond hears a partner on one of them */
 	bool partner;
 };
@@ -78,8 +80,8 @@ struct zevpn_signal {
 	bool given;
 	/*
 	 * The links are down until the node serves the port. That begins at a port with a
-	 * link alone: one that has none and is not held is free, or nobody would ever see
-	 * it come back.
+	 * link alone, or one that had it when something else took it down: one that has none
+	 * and is not held is free, or nobody would ever see it come back.
 	 */
 	bool down;
 	/* for want of an answer with LACP, or by an earlier zebra: LACP is not tried again */
@@ -108,13 +110,26 @@ struct zevpn_signal_wish {
 	int64_t look_at;
 };
 
+/* What holds the links when the segment comes to the port. */
+enum zevpn_signal_hold {
+	ZEVPN_SIGNAL_HOLD_NONE,
+	/*
+	 * This zebra, for the start of the node: it serves nothing yet, so the host is told
+	 * to use another node, and a link that comes up behind the hold has the sign.
+	 */
+	ZEVPN_SIGNAL_HOLD_START,
+	/*
+	 * The zebra before. Whose hold that was it does not say, and nobody can answer on
+	 * such a link. So it counts as the sign, and the links stay down.
+	 */
+	ZEVPN_SIGNAL_HOLD_FOUND,
+};
+
 /*
- * zebra starts, and before any other step. held: a member is down by a hold of the
- * zebra before. Whose hold that was it does not say, and nobody can answer on such a
- * link. So it counts as the sign, and the links stay down until the port is known to
- * need none: the node serves, the others share the VLANs, or the configuration says so.
+ * Before any other step. With a hold the sign is given until the port is known to need
+ * none: the node serves, the others share the VLANs, or the configuration says so.
  */
-extern void zevpn_signal_found(struct zevpn_signal *signal, bool held);
+extern void zevpn_signal_found(struct zevpn_signal *signal, enum zevpn_signal_hold hold);
 
 /* Behind each change of a fact, and at the time that the last wish has named */
 extern struct zevpn_signal_wish zevpn_signal_step(struct zevpn_signal *signal,

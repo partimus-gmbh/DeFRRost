@@ -31,6 +31,8 @@ enum fault {
 	FAULT_UP_AGAIN_WHEN_SILENT,
 	FAULT_DOWN_FOR_GOOD,
 	FAULT_FOUND_IS_FORGOTTEN,
+	FAULT_THE_START_IS_FORGOTTEN,
+	FAULT_HAD_LINK_IS_FORGOTTEN,
 	FAULT_NOT_KNOWN_IS_NO,
 	FAULT_NOT_KNOWN_IS_YES,
 	FAULT_NOT_KNOWN_IS_NOT_SAID,
@@ -82,6 +84,8 @@ static struct zevpn_signal_wish step(struct zevpn_signal *signal, struct zevpn_s
 	/* a sign on a link that is down hides that it is broken, each time it is given */
 	if (fault == FAULT_DOWN_WITHOUT_A_LINK && !facts.lacp)
 		facts.link = true;
+	if (fault == FAULT_HAD_LINK_IS_FORGOTTEN)
+		facts.had_link = false;
 	wish = zevpn_signal_step(signal, &facts, at);
 	if (fault == FAULT_NOT_KNOWN_IS_NOT_SAID)
 		wish.known = true;
@@ -100,9 +104,12 @@ static struct zevpn_signal_wish step(struct zevpn_signal *signal, struct zevpn_s
 	return wish;
 }
 
-static void found(struct zevpn_signal *signal, bool held)
+static void found(struct zevpn_signal *signal, enum zevpn_signal_hold hold)
 {
-	zevpn_signal_found(signal, held && fault != FAULT_FOUND_IS_FORGOTTEN);
+	if ((hold == ZEVPN_SIGNAL_HOLD_FOUND && fault == FAULT_FOUND_IS_FORGOTTEN) ||
+	    (hold == ZEVPN_SIGNAL_HOLD_START && fault == FAULT_THE_START_IS_FORGOTTEN))
+		hold = ZEVPN_SIGNAL_HOLD_NONE;
+	zevpn_signal_found(signal, hold);
 }
 
 static bool serves(struct zevpn_serves *s, struct zevpn_serves_facts facts, int64_t at,
@@ -221,11 +228,13 @@ enum {
 	LINK,
 	PARTNER,
 	OTHER_HOLD,
+	HAD_LINK,
 	FACTS,
 	/* time: a second, to the time that was named, a second behind it */
 	SECOND = FACTS,
 	DUE,
-	/* a new zebra finds a member that is held, or none */
+	/* a new zebra holds the port for the start, finds a member that is held, or none */
+	FOUND_START,
 	FOUND_HELD,
 	FOUND_FREE,
 	ALONE_ACTS,
@@ -241,8 +250,10 @@ static const char *const alone_names[ALONE_ACTS] = {
 	"link",
 	"partner",
 	"another hold",
+	"a hold took a link",
 	"a second",
 	"the time is due",
+	"held for the start",
 	"found held",
 	"found free",
 };
@@ -283,6 +294,7 @@ static struct zevpn_signal_facts facts_of(const bool *f)
 		.all_closed = f[VLANS_SEEN] && !f[ANY_OPEN],
 		.lacp = f[LACP],
 		.link = f[LINK],
+		.had_link = f[HAD_LINK],
 		.partner = f[PARTNER],
 	};
 }
@@ -307,7 +319,7 @@ static void alone_step(struct alone *a)
 
 	if (!sign)
 		a->given_up = a->low = false;
-	a->low = !f[LACP] && (a->low || (sign && f[LINK]));
+	a->low = !f[LACP] && (a->low || (sign && (f[LINK] || f[HAD_LINK])));
 	waits = sign && f[LACP] && !a->given_up && f[LINK] && !f[PARTNER];
 	if (!waits)
 		a->silent_from = 0;
@@ -374,9 +386,12 @@ static bool alone_act(struct alone *a, int act)
 			return false;
 		now = MAX(now, a->look_at);
 	} else {
-		found(&a->signal, act == FOUND_HELD);
+		found(&a->signal, act == FOUND_START  ? ZEVPN_SIGNAL_HOLD_START
+				  : act == FOUND_HELD ? ZEVPN_SIGNAL_HOLD_FOUND
+						      : ZEVPN_SIGNAL_HOLD_NONE);
 		a->silent_from = 0;
-		a->given_up = a->sign = act == FOUND_HELD;
+		a->sign = act != FOUND_FREE;
+		a->given_up = act == FOUND_HELD;
 		a->low = false;
 		a->serves = (struct zevpn_serves){};
 		a->rises_from = 0;
@@ -538,6 +553,7 @@ static void tell(struct world *w, struct member *m, struct zebra_admin_event ev)
 				.type = ZEBRA_ADMIN_EV_READING,
 				.reading = { .ok = true,
 					     .up = m->up,
+					     .carrier = m->up && !w->cut,
 					     .mark = m->mark,
 					     .placed = true,
 					     .loss = m->loss },
@@ -549,6 +565,8 @@ static void tell(struct world *w, struct member *m, struct zebra_admin_event ev)
 				say("up in spite of the operator");
 			if (m->in && (other_hold(w) || (sign_wanted(w) && w->signal.down)))
 				say("up in spite of a hold");
+			if (m->in && sign_wanted(w) && !w->lacp && m->adm.had_link)
+				say("the host sees a link that the sign is to take from him");
 			if (m->in && !w->judged)
 				say("up before the segment is judged");
 			if (m->loss != ZEBRA_ADMIN_LOSS_SEEN &&
@@ -592,6 +610,16 @@ static bool link_there(const struct world *w)
 	return !w->cut && ((w->m[0].in && w->m[0].up) || (w->m[1].in && w->m[1].up));
 }
 
+/* A hold took a link that was there */
+static bool had_link(const struct world *w)
+{
+	bool had = false;
+
+	for (int i = 0; i < 2; i++)
+		had |= w->m[i].in && !w->m[i].up && w->m[i].adm.had_link;
+	return had;
+}
+
 /* All reasons of the segment for one that is new to them */
 static void tell_all(struct world *w, struct member *m)
 {
@@ -624,6 +652,7 @@ static void look(struct world *w)
 		.all_closed = w->vlans_seen && !w->any_open,
 		.lacp = w->lacp,
 		.link = link_there(w),
+		.had_link = had_link(w),
 		.partner = w->host_lacp && link_there(w),
 	};
 	struct zevpn_signal_wish wish;
@@ -640,12 +669,13 @@ static void look(struct world *w)
 	for (int i = 0; i < 2; i++) {
 		if (!w->m[i].in)
 			continue;
+		/* the sign first: with the last reason that ends the link goes up */
+		if (w->told_down != wish.down)
+			want(w, &w->m[i], ZEBRA_ADMIN_SIGNAL, wish.down);
 		if (w->told_uplinks != w->uplinks_down)
 			want(w, &w->m[i], ZEBRA_ADMIN_UPLINKS, w->uplinks_down);
 		if (w->told_uncovered != w->uncovered)
 			want(w, &w->m[i], ZEBRA_ADMIN_UNCOVERED, w->uncovered);
-		if (w->told_down != wish.down)
-			want(w, &w->m[i], ZEBRA_ADMIN_SIGNAL, wish.down);
 	}
 	w->told_uplinks = w->uplinks_down;
 	w->told_uncovered = w->uncovered;
@@ -676,7 +706,7 @@ static void judged(struct world *w)
 	for (int i = 0; i < 2; i++)
 		held |= w->port && w->m[i].in && w->m[i].adm.held && !w->m[i].up;
 	if (w->port)
-		found(&w->signal, held);
+		found(&w->signal, held ? ZEVPN_SIGNAL_HOLD_FOUND : ZEVPN_SIGNAL_HOLD_NONE);
 	w->sign = held;
 	w->judged = true;
 	/* the word of before was another zebra's */
@@ -1070,7 +1100,7 @@ static bool by_hand(void)
 	ok &= !w.down && !w.out_of_sync;
 
 	/* a new zebra finds a hold. It has heard nobody, then it has seen no VLAN */
-	found(&s, true);
+	found(&s, ZEVPN_SIGNAL_HOLD_FOUND);
 	f.any_open = f.all_closed = false;
 	f.there = ZEVPN_SIGNAL_THERE_UNKNOWN;
 	ok &= step(&s, f, 20000).down;
@@ -1078,7 +1108,20 @@ static bool by_hand(void)
 	ok &= step(&s, f, 20001).down;
 	/* the operator does not want one node for the whole port any more */
 	f.whole_here = false;
-	return ok && !step(&s, f, 20002).down;
+	ok &= !step(&s, f, 20002).down;
+
+	/* held for the start: with LACP the links come up with the sign, else they stay down */
+	f.whole_here = true;
+	found(&s, ZEVPN_SIGNAL_HOLD_START);
+	w = step(&s, f, 30000);
+	ok &= w.known && w.out_of_sync && !w.down;
+	f.lacp = false;
+	ok &= !step(&s, f, 30001).down;
+	f.had_link = true;
+	w = step(&s, f, 30002);
+	ok &= w.known && !w.out_of_sync && w.down;
+	f.any_open = true;
+	return ok && !step(&s, f, 30003).down;
 }
 
 /* ---- */
@@ -1106,6 +1149,9 @@ static const struct {
 	[FAULT_UP_AGAIN_WHEN_SILENT] = { "a partner sets the links up", 1 },
 	[FAULT_DOWN_FOR_GOOD] = { "the links stay down when the node serves", 3 },
 	[FAULT_FOUND_IS_FORGOTTEN] = { "a new zebra forgets that the links were held", 1 },
+	[FAULT_THE_START_IS_FORGOTTEN] = { "a port held for the start has no sign", 1 },
+	[FAULT_HAD_LINK_IS_FORGOTTEN] = { "a link that was taken down comes up beside the sign",
+					  2 },
 	[FAULT_NOT_KNOWN_IS_NO] = { "what is not known ends the sign", 3 },
 	[FAULT_NOT_KNOWN_IS_YES] = { "what is not known gives a sign", 1 },
 	[FAULT_NOT_KNOWN_IS_NOT_SAID] = { "nobody says that something is not known", 1 },

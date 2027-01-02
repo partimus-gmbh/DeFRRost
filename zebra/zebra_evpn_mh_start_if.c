@@ -17,6 +17,7 @@
 #include "zebra/rib.h"
 #include "zebra/zebra_admin_if.h"
 #include "zebra/zebra_evpn_mh.h"
+#include "zebra/zebra_evpn_mh_signal_if.h"
 #include "zebra/zebra_evpn_mh_start.h"
 #include "zebra/zebra_evpn_mh_start_if.h"
 #include "zebra/zebra_router.h"
@@ -144,6 +145,9 @@ static bool start_do(enum zevpn_start_op op)
 			if (es->start_ports == mhs.start.ports)
 				break;
 			es->start_ports = mhs.start.ports;
+			/* a link that is let go has to have its sign before that */
+			if (!mhs.answer.hold)
+				zebra_evpn_es_signal_run(es);
 			zebra_evpn_port_links_hold(es->zif);
 			break;
 		case ZEVPN_START_ASK_RELEASED:
