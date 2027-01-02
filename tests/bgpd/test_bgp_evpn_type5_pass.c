@@ -304,7 +304,7 @@ static const char *route_wrong(const struct bgp *tenant, const struct found *r, 
 	if (tenant == red && now.map == MAP_METRIC)
 		metric = now.map_metric;
 	else if (tenant == red && now.map == MAP_NEXTHOP)
-		metric = r->source->extra ? r->source->extra->igpmetric : 0;
+		metric = bgp_path_igp_metric(r->source);
 	if (r->attr->med != metric)
 		return "another metric";
 	if (gateway_due && f == 0 && r->source->attr->nexthop.s_addr)
@@ -699,18 +699,29 @@ static void other_path_changes(void)
 	announce(second, P_ONE, 25);
 }
 
-/* as evaluate_paths() acts on another metric of the next hop */
+/*
+ * As evaluate_paths() acts on another metric of the next hop. The stand-in for
+ * next-hop tracking gives no path an entry: this one is of the path alone.
+ */
 static void path_metric(void)
 {
-	struct bgp_path_info_extra *extra;
+	struct bgp_nexthop_cache *bnc;
 	struct bgp_path_info *pi;
+	struct prefix p;
 
 	for (unsigned int f = 0; f < N_FAMILIES; f++) {
 		pi = path_of(first, P_ONE, f);
 		if (!pi)
 			continue;
-		extra = bgp_path_info_extra_get(pi);
-		extra->igpmetric = extra->igpmetric == 7 ? 9 : 7;
+		if (!pi->nexthop) {
+			p = prefix_of(P_ONE, f);
+			bnc = bnc_new(&red->nexthop_cache_table[afis[f]], &p, 0, 0, false, false);
+			bnc->bgp = red;
+			SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+			bnc->nexthop_num = 1;
+			path_nh_map(pi, bnc, true);
+		}
+		pi->nexthop->metric = pi->nexthop->metric == 7 ? 9 : 7;
 		bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
 		bgp_process(red, pi->net, pi, afis[f], SAFI_UNICAST);
 	}

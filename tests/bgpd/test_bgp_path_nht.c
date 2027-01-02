@@ -198,33 +198,21 @@ static const struct {
 } steps[] = {
 	{ 0, 0, false, {}, 0, false },
 	{ 0, 0, true, {}, 0, false },
-	{ 0,
-	  K,
-	  false,
-	  { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE, BGP_PNHT_DO_METRIC },
-	  4,
-	  true },
-	{ 0,
-	  K,
-	  true,
-	  { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE, BGP_PNHT_DO_METRIC },
-	  4,
-	  true },
-	{ K, K, false, { BGP_PNHT_DO_ASK, BGP_PNHT_DO_METRIC }, 2, false },
-	{ K, K, true, { BGP_PNHT_DO_METRIC }, 1, false },
+	{ 0, K, false, { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE }, 3, true },
+	{ 0, K, true, { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE }, 3, true },
+	{ K, K, false, { BGP_PNHT_DO_ASK }, 1, false },
+	{ K, K, true, {}, 0, false },
 	{ K,
 	  L,
 	  false,
-	  { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE, BGP_PNHT_DO_RELEASE,
-	    BGP_PNHT_DO_METRIC },
-	  5,
+	  { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE, BGP_PNHT_DO_RELEASE },
+	  4,
 	  true },
 	{ K,
 	  L,
 	  true,
-	  { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE, BGP_PNHT_DO_RELEASE,
-	    BGP_PNHT_DO_METRIC },
-	  5,
+	  { BGP_PNHT_DO_FIND, BGP_PNHT_DO_ASK, BGP_PNHT_DO_MOVE, BGP_PNHT_DO_RELEASE },
+	  4,
 	  true },
 	{ K, 0, false, { BGP_PNHT_DO_MOVE, BGP_PNHT_DO_RELEASE }, 2, true },
 	{ K, 0, true, { BGP_PNHT_DO_MOVE, BGP_PNHT_DO_RELEASE }, 2, true },
@@ -274,7 +262,6 @@ static int unregisters_of_a_move(const enum bgp_path_nht_do *actions, unsigned i
 			if (--holders[0] == 0)
 				sent++;
 			break;
-		case BGP_PNHT_DO_METRIC:
 		case BGP_PNHT_DO_NOTHING:
 			break;
 		}

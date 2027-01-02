@@ -4838,7 +4838,7 @@ static void next_hop_answered_away_case(void)
 		  !!CHECK_FLAG(pi->flags, BGP_PATH_IGP_CHANGED), false);
 	next_hop_answer(bnc, 30, BGP_NEXTHOP_METRIC_CHANGED);
 	red_receive("10.25.1.0/24", NULL, NULL);
-	probe_due("after it", "the path's metric", pi->extra ? pi->extra->igpmetric : 0, 30);
+	probe_due("after it", "the path's metric", bgp_path_igp_metric(pi), 30);
 	probe_due("after it", "a change of the metric to announce",
 		  !!CHECK_FLAG(pi->flags, BGP_PATH_IGP_CHANGED), true);
 	probe_due("after it", "the copy's MED", copy_med(pi), 30);
@@ -4860,7 +4860,7 @@ static void next_hop_answered_away_case(void)
 	red_withdraw("10.25.2.0/24");
 	next_hop_answer(bnc, 40, BGP_NEXTHOP_METRIC_CHANGED);
 	probe_due("after it", "the same path", red_receive("10.25.2.0/24", com, NULL) == pi, true);
-	probe_due("after it", "the path's metric", pi->extra ? pi->extra->igpmetric : 0, 40);
+	probe_due("after it", "the path's metric", bgp_path_igp_metric(pi), 40);
 	probe_due("after it", "the copy's MED", copy_med(pi), 40);
 	probe_end_case("a path back from its withdrawal", "before its reap, a new metric");
 
@@ -6203,13 +6203,8 @@ static void export_selection_upa_case(void)
 	red_end();
 }
 
-/*
- * The pass of a selection writes no IGP metric, an input of the selection:
- * the copy stays on the next hop entry it is on. The entry has another
- * metric than its path here, by hand, as a registration that moved the copy
- * would write it to the path.
- */
-static void export_selection_metric_case(void)
+/* The pass of a selection moves no copy: it stays on the next hop entry it is on. */
+static void export_selection_entry_case(void)
 {
 	struct bgp_nexthop_cache *bnc;
 	struct bgp_path_info *pi;
@@ -6223,21 +6218,20 @@ static void export_selection_metric_case(void)
 	bnc = pi->nexthop;
 	next_hop_answer(bnc, 10, BGP_NEXTHOP_METRIC_CHANGED);
 	run_queues();
-	bnc->metric = 30;
 
 	probe_call("RED's network withdrawn, the neighbor's path selected");
 	probe_due("before it", "the path selected", is_selected(pi), false);
-	probe_due("before it", "the path's metric", pi->extra ? pi->extra->igpmetric : 0, 10);
+	probe_due("before it", "the path's metric", bgp_path_igp_metric(pi), 10);
 	probe_due("before it", "the copy on the path's next hop entry",
 		  the_copy(pi) && the_copy(pi)->nexthop == bnc, true);
 	red_unicast_commit("");
 	run_selections();
 	probe_due("after it", "the path selected", is_selected(pi), true);
 	probe_due("after it", "the bandwidth of its copy", copy_bandwidth(pi), ONE_PATH_BW);
-	probe_due("after it", "the path's metric", pi->extra ? pi->extra->igpmetric : 0, 10);
+	probe_due("after it", "the path's metric", bgp_path_igp_metric(pi), 10);
 	probe_due("after it", "the copy on the path's next hop entry",
 		  the_copy(pi) && the_copy(pi)->nexthop == bnc, true);
-	probe_end_case("the selection of an exported prefix", "the metric and the entry kept");
+	probe_end_case("the selection of an exported prefix", "the entry kept");
 
 	red_withdraw("10.26.6.0/24");
 	run_queues();
@@ -8723,7 +8717,7 @@ int main(void)
 	neighbors_there(true);
 	export_selection_cleared_case();
 	export_selection_upa_case();
-	export_selection_metric_case();
+	export_selection_entry_case();
 	copy_audit("the selection of an exported prefix");
 
 	import_kept_case();

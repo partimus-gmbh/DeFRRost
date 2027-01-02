@@ -387,8 +387,10 @@ the added list, also when the deleted list matches some of them.
 
 ``frr-bgp-route-map:aigp-metric``
    Set the BGP attribute AIGP to a specific value. If ``igp-metric`` is
-   specified, then the value is taken from the IGP protocol, otherwise an
-   arbitrary value. A value of 0 is valid: the route carries the AIGP attribute
+   specified, then the value is the IGP metric to the next hop of the route,
+   otherwise an arbitrary value. A route without a next hop to ask for has its
+   MED taken: one that this router redistributes, and every route in the policy
+   that receives it, which runs before the next hop is known. A value of 0 is valid: the route carries the AIGP attribute
    with a metric of 0, which is compared in the best path selection.
 
    If the value is prefixed with ``+``, it is added to the AIGP metric of the

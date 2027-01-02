@@ -1242,18 +1242,47 @@ static void l3vni_there(const char *vrf, vrf_id_t vrf_id, uint32_t l3vni, bool t
 	settle();
 }
 
+/*
+ * zebra answers the question of the received routes with another metric. The
+ * stand-in for next-hop tracking gives them no entry: they get one here.
+ */
+static void next_hop_answered(uint32_t metric)
+{
+	struct bgp_nexthop_cache *bnc = NULL;
+	struct bgp_path_info *pi;
+	struct prefix p;
+
+	given("the next hop", str2prefix("192.0.2.77/32", &p));
+	for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++) {
+		pi = received(type);
+		if (!pi)
+			continue;
+		if (!pi->nexthop) {
+			bnc = bnc_find(&base->nexthop_cache_table[AFI_IP], &p, 0, 0, false);
+			if (!bnc)
+				bnc = bnc_new(&base->nexthop_cache_table[AFI_IP], &p, 0, 0, false,
+					      false);
+			bnc->bgp = base;
+			path_nh_map(pi, bnc, true);
+		}
+		bnc = pi->nexthop;
+	}
+	if (!bnc)
+		return;
+	SET_FLAG(bnc->flags, BGP_NEXTHOP_VALID);
+	bnc->nexthop_num = 1;
+	bnc->metric = metric;
+	bnc->change_flags = BGP_NEXTHOP_METRIC_CHANGED;
+	evaluate_paths(bnc);
+}
+
 static void happens(enum fact event)
 {
 	now[event] = !now[event];
 	switch (event) {
 	case METRIC:
-		for (uint8_t type = BGP_EVPN_AD_ROUTE; type <= BGP_EVPN_IP_PREFIX_ROUTE; type++) {
-			struct bgp_path_info *pi = received(type);
-
-			if (pi)
-				bgp_path_info_extra_get(pi)->igpmetric = now[METRIC] ? 20 : 10;
-		}
-		/* a metric alone reaches no copy: an update brings it along */
+		next_hop_answered(now[METRIC] ? 20 : 10);
+		/* and an update */
 		now[COLOR] = !now[COLOR];
 		fallthrough;
 	case COLOR:
@@ -1357,15 +1386,13 @@ static bool long_lived(const struct bgp_path_info *pi)
 static bool copy_follows(const struct bgp_path_info *copy, const struct bgp_path_info *route,
 			 enum place place)
 {
-	const uint32_t metric = route->extra ? route->extra->igpmetric : 0;
-
 	if (!CHECK_FLAG(copy->flags, BGP_PATH_VALID))
 		return false;
 	if (place != TENANT && place != SHARED && copy->attr != route->attr)
 		return false;
 	if (place == SEGMENT_TABLE)
 		return true;
-	return (copy->extra ? copy->extra->igpmetric : 0) == metric &&
+	return bgp_path_igp_metric(copy) == bgp_path_igp_metric(route) &&
 	       (copy->extra ? copy->extra->labels : NULL) ==
 		       (route->extra ? route->extra->labels : NULL) &&
 	       color_of(copy) == color_of(route) && long_lived(copy) == long_lived(route);

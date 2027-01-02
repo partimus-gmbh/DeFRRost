@@ -407,11 +407,26 @@ unsigned int bgp_path_dest_selections_pending(void)
 	return bgp_path_selections_pending;
 }
 
+/* The events that have destinations wait, one inside the other (bgp_path_dest_selections_hold()). */
+static unsigned int bgp_path_selections_held;
+
 void bgp_path_dest_selections_check(void)
 {
 #ifdef DEV_BUILD
-	assert(!bgp_path_selections_pending);
+	assert(bgp_path_selections_held || !bgp_path_selections_pending);
 #endif
+}
+
+void bgp_path_dest_selections_hold(void)
+{
+	bgp_path_selections_held++;
+}
+
+void bgp_path_dest_selections_release(void)
+{
+	assert(bgp_path_selections_held);
+	bgp_path_selections_held--;
+	bgp_path_dest_selections_check();
 }
 
 struct bgp *bgp_dest_bgp(struct bgp_dest *dest)
@@ -436,6 +451,13 @@ void bgp_path_dest_mark(struct bgp_dest *dest, struct bgp_path_info *pi)
 	if (CHECK_FLAG(table->bgp->flags, BGP_FLAG_DELETE_IN_PROGRESS))
 		return;
 	bgp_process(table->bgp, dest, pi, table->afi, table->safi);
+}
+
+void bgp_path_info_igp_changed(struct bgp_path_info *pi)
+{
+	bgp_path_info_unsorted(pi->net, pi);
+	bgp_path_info_set_flag(pi->net, pi, BGP_PATH_IGP_CHANGED);
+	bgp_path_dest_mark(pi->net, pi);
 }
 
 /* A change of the route that pi carries: its uptime, the flag, the selection. */

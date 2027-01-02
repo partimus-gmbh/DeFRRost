@@ -2423,10 +2423,8 @@ static void bgp_evpn_es_hosts_mark(struct bgp_evpn_es *es)
 		if (!pi->copies)
 			continue;
 		frr_each (bgp_copy_links, &pi->copies->links, link) {
-			if (!bgp_evpn_is_bd_copy(link->copy))
-				continue;
-			bgp_path_info_unsorted(link->copy->net, link->copy);
-			bgp_path_info_set_flag(link->copy->net, link->copy, BGP_PATH_IGP_CHANGED);
+			if (bgp_evpn_is_bd_copy(link->copy))
+				bgp_path_info_igp_changed(link->copy);
 		}
 	}
 	for (ALL_LIST_ELEMENTS_RO(es->macip_evi_path_list, node, es_info))
@@ -2434,34 +2432,59 @@ static void bgp_evpn_es_hosts_mark(struct bgp_evpn_es *es)
 			bgp_path_info_set_flag(es_info->pi->net, es_info->pi, BGP_PATH_IGP_CHANGED);
 }
 
-static struct bgp_path_info *bgp_evpn_waiting_bd_copy(const struct bgp_path_info *pi)
+/* The segment whose table has pi, a copy of an ES route, or NULL */
+static struct bgp_evpn_es *bgp_evpn_path_segment(const struct bgp_path_info *pi)
+{
+	const struct prefix_evpn *evp = (const struct prefix_evpn *)bgp_dest_get_prefix(pi->net);
+
+	return pi->extra->vrfleak->link.kind == BGP_COPY_ES_IMPORT
+		       ? bgp_evpn_es_find(&evp->prefix.es_addr.esi)
+		       : NULL;
+}
+
+static struct bgp_path_info *bgp_evpn_waiting_copy(const struct bgp_path_info *route)
 {
 	struct bgp_copy_link *link;
 
-	if (pi->copies)
-		frr_each (bgp_copy_links, &pi->copies->links, link)
-			if (bgp_evpn_is_bd_copy(link->copy) &&
-			    CHECK_FLAG(link->copy->net->flags, BGP_NODE_SELECT_PENDING))
+	if (route->copies)
+		frr_each (bgp_copy_links, &route->copies->links, link)
+			if (CHECK_FLAG(link->copy->net->flags, BGP_NODE_SELECT_PENDING) &&
+			    (bgp_evpn_path_bd(link->copy) || bgp_evpn_path_segment(link->copy)))
 				return link->copy;
 	return NULL;
 }
 
 /*
- * The hosts of the peers on es, in the bridge domains. A selection can take
- * paths of its destination away, so the copies are looked at anew behind each:
- * it clears one wait, also when graceful restart defers it. es has a received
- * path all the while and stays.
+ * A selection can take paths of its destination away, so the copies are looked
+ * at anew behind each: it clears one wait, also when graceful restart defers it.
+ */
+void bgp_evpn_waiting_copies_select(const struct bgp_path_info *route)
+{
+	struct bgp_path_info *copy;
+	struct evpn_bd *bd;
+
+	while ((copy = bgp_evpn_waiting_copy(route))) {
+		bd = bgp_evpn_path_bd(copy);
+		if (bd)
+			evpn_route_select_install(bgp_dest_bgp(copy->net), bd, copy->net, copy);
+		else
+			bgp_evpn_es_route_select_install(bgp_dest_bgp(copy->net),
+							 bgp_evpn_path_segment(copy), copy->net,
+							 copy);
+	}
+}
+
+/*
+ * The hosts of the peers on es, in the bridge domains. es has a received path
+ * all the while and stays.
  */
 static void bgp_evpn_es_peer_hosts_select(struct bgp_evpn_es *es)
 {
 	struct bgp_path_es_info *es_info;
-	struct bgp_path_info *copy;
 	struct listnode *node;
 
 	for (ALL_LIST_ELEMENTS_RO(es->macip_global_path_list, node, es_info))
-		while ((copy = bgp_evpn_waiting_bd_copy(es_info->pi)))
-			evpn_route_select_install(bgp_dest_bgp(copy->net), bgp_evpn_path_bd(copy),
-						  copy->net, copy);
+		bgp_evpn_waiting_copies_select(es_info->pi);
 }
 
 /*

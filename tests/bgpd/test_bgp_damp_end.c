@@ -517,9 +517,15 @@ static void later_case(const void *arg)
 	if (bdi->penalty < l->penalty - 10 || bdi->penalty > l->penalty + 10)
 		due("after the move", "the penalty", bdi->penalty, l->penalty);
 
+	/* an answer of its next hop went past the path meanwhile */
+	bgp_path_select_flags_unset(pi, BGP_PATH_IGP_CHANGED);
 	for (seconds = 0; CHECK_FLAG(pi->flags, BGP_PATH_DAMPED) && seconds < 7200;
 	     seconds += DELTA_REUSE)
 		turn(own, pi);
+	/* one that was withdrawn stays history */
+	if (seconds && l->announced)
+		due("when it is let go", "a change of its way to tell",
+		    !!CHECK_FLAG(pi->flags, BGP_PATH_IGP_CHANGED), 1);
 	/* a turn of the timer, and the steps of the lists */
 	if (seconds + 30 < l->seconds || seconds > l->seconds + 30)
 		due("after the move", "the seconds until it is let go", seconds, l->seconds);

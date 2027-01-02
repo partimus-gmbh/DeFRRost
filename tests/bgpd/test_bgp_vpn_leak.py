@@ -184,7 +184,7 @@ for case in [
     "the selected path of a session that is down, without retention",
     "the selected path of a session that is down, retained",
     "a UPA path, selected",
-    "the selection of an exported prefix, the metric and the entry kept",
+    "the selection of an exported prefix, the entry kept",
     "the copy record, the selection of an exported prefix",
     "an import that stays wanted, another route target beside",
     "an import that stays wanted, the counters: one wanted no more",

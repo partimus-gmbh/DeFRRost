@@ -25,6 +25,7 @@
 #include "bgpd/bgp_ecommunity.h"
 #include "bgpd/bgp_mplsvpn.h"
 #include "bgpd/bgp_mplsvpn_snmp.h"
+#include "bgpd/bgp_nht.h"
 
 #define BGP_mplsvpn_notif_enable_true 1
 #define BGP_mplsvpn_notif_enable_false 2
@@ -1560,7 +1561,7 @@ static uint8_t *mplsL3vpnRteTable(struct variable *v, oid name[],
 	 * dest's prefix or a path, and the path holds the dest
 	 */
 	struct bgp_dest *dest BGP_DEST_AUTOUNLOCK = NULL;
-	struct bgp_path_info *pi, *bpi_ultimate;
+	struct bgp_path_info *pi;
 	const struct prefix *p;
 	uint16_t policy = 0;
 
@@ -1575,8 +1576,6 @@ static uint8_t *mplsL3vpnRteTable(struct variable *v, oid name[],
 
 	if (!pi)
 		return NULL;
-
-	bpi_ultimate = bgp_get_imported_bpi_ultimate(pi);
 
 	p = bgp_dest_get_prefix(dest);
 
@@ -1691,10 +1690,7 @@ static uint8_t *mplsL3vpnRteTable(struct variable *v, oid name[],
 	case MPLSL3VPNVRFRTEINETCIDRNEXTHOPAS:
 		return SNMP_INTEGER(pi->peer ? pi->peer->as : 0);
 	case MPLSL3VPNVRFRTEINETCIDRMETRIC1:
-		if (bpi_ultimate->extra)
-			return SNMP_INTEGER(bpi_ultimate->extra->igpmetric);
-		else
-			return SNMP_INTEGER(0);
+		return SNMP_INTEGER(bgp_path_igp_metric(pi));
 	case MPLSL3VPNVRFRTEINETCIDRMETRIC2:
 		return SNMP_INTEGER(-1);
 	case MPLSL3VPNVRFRTEINETCIDRMETRIC3:

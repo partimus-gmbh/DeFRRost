@@ -4071,24 +4071,6 @@ static void evpn_copy_labels_set(struct bgp_dest *dest, struct bgp_path_info *co
 	bgp_path_labels_set(dest, copy, evpn_route_labels(route));
 }
 
-/*
- * The selection reads the metric to the next hop at the path it compares, and
- * a copy has no next hop of its own: it has the metric of its route.
- */
-static uint32_t evpn_path_metric(const struct bgp_path_info *pi)
-{
-	return pi->extra ? pi->extra->igpmetric : 0;
-}
-
-static void evpn_copy_metric_take(struct bgp_dest *dest, struct bgp_path_info *copy,
-				  const struct bgp_path_info *route)
-{
-	if (evpn_path_metric(copy) == evpn_path_metric(route))
-		return;
-	bgp_path_info_extra_get(copy)->igpmetric = evpn_path_metric(route);
-	bgp_path_info_set_flag(dest, copy, BGP_PATH_IGP_CHANGED);
-}
-
 /* attr_new is interned, and the reference becomes the new path's */
 static struct bgp_path_info *bgp_create_evpn_bgp_path_info(struct bgp_path_info *parent_pi,
 							   struct bgp_dest *dest,
@@ -4107,8 +4089,6 @@ static struct bgp_path_info *bgp_create_evpn_bgp_path_info(struct bgp_path_info 
 				sizeof(struct bgp_path_info_extra_vrfleak));
 	/* the reference holds the parent's table and instance */
 	bgp_path_info_leak_parent_set(pi, parent_pi, BGP_COPY_EVPN_IMPORT, 0);
-	if (parent_pi->extra)
-		pi->extra->igpmetric = parent_pi->extra->igpmetric;
 
 	if (BGP_PATH_INFO_NUM_LABELS(parent_pi))
 		pi->extra->labels = bgp_labels_intern(parent_pi->extra->labels);
@@ -4380,9 +4360,7 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 
 	pi = evpn_vrf_copy_find(dest, parent_pi, &state);
 	same = state == EVPN_VRF_COPY_LIVE && pi->attr == attr_new &&
-	       evpn_copy_labels_same(pi, parent_pi) && bgp_path_info_extra_same(pi, parent_pi) &&
-	       /* the tracking of a GW IP writes the metric to that, at the route */
-	       (gateway_ip || evpn_path_metric(pi) == evpn_path_metric(parent_pi));
+	       evpn_copy_labels_same(pi, parent_pi) && bgp_path_info_extra_same(pi, parent_pi);
 	action = evpn_vrf_copy_action(state, true, same);
 
 	if (action == EVPN_VRF_COPY_NOTHING) {
@@ -4427,7 +4405,6 @@ void evpn_vrf_copy_write(struct bgp *bgp_vrf, const struct prefix_evpn *evp,
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		evpn_copy_labels_set(dest, pi, parent_pi);
 		bgp_path_info_extra_propagate(pi, parent_pi);
-		evpn_copy_metric_take(dest, pi, parent_pi);
 	}
 
 	/*
@@ -4565,9 +4542,7 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 		 */
 		if (!CHECK_FLAG(pi->flags, BGP_PATH_REMOVED) &&
 		    attrhash_cmp(pi->attr, parent_pi->attr) &&
-		    evpn_copy_labels_same(pi, parent_pi) &&
-		    bgp_path_info_extra_same(pi, parent_pi) &&
-		    evpn_path_metric(pi) == evpn_path_metric(parent_pi))
+		    evpn_copy_labels_same(pi, parent_pi) && bgp_path_info_extra_same(pi, parent_pi))
 			return 0;
 		/* What the copy takes from the route has changed. */
 		/* Add (or update) attribute to hash. */
@@ -4612,7 +4587,6 @@ static int install_evpn_route_entry_in_vni_common(struct bgp *bgp, struct evpn_b
 		bgp_path_attr_set(dest, pi, attr_new, BGP_PATH_ATTR_SET_ROUTE);
 		evpn_copy_labels_set(dest, pi, parent_pi);
 		bgp_path_info_extra_propagate(pi, parent_pi);
-		evpn_copy_metric_take(dest, pi, parent_pi);
 	}
 
 	bgp_dest_set_defer_flag(dest, false);
