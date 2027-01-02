@@ -1132,9 +1132,10 @@ def _bgp_paths(router, vrf, prefix):
     }
 
 
-def _expect_bgp_paths(router, vrf, prefix, count):
-    "prefix in vrf has count paths in bgpd, all multipaths where more than one."
-    expected = {"paths": count, "multipath": count}
+def _expect_bgp_paths(router, vrf, prefix, count, multipath=None):
+    """prefix in vrf has count paths in bgpd, all multipaths where more than one, or
+    as many as multipath says."""
+    expected = {"paths": count, "multipath": count if multipath is None else multipath}
     if count == 1:
 
         def test_func():
@@ -1292,18 +1293,18 @@ def _sorted_nexthops(router, vrf, prefix):
     return _without_vrf(nexthops)
 
 
-def test_multipath_with_a_copy_through_the_source_vrf():
+def test_own_path_beside_a_copy_through_the_source_vrf():
     """t3 imports the downstream VNI route of each family from EVPN as well:
-    its own path (VNI 3002 on vxlan48) and the copy from hub through hub's
-    VRF device are multipaths, and zebra installs both next hops, whichever
-    path is the best one."""
+    its own path (VNI 3002 on vxlan48) is the best one and carries the traffic
+    alone, beside the equal copy from hub through hub's VRF device. Without
+    the own path the copy carries it."""
     tgen = _skip_on_failure()
     r1 = tgen.gears["r1"]
     _t3_imports_tenant(True)
     for prefixes in FAMILIES.values():
         prefix = prefixes["dvni"]
-        _expect_bgp_paths(r1, "t3", prefix, 2)
-        expected = _without_vrf(_zebra_form("source-instance") + _zebra_form("direct"))
+        _expect_bgp_paths(r1, "t3", prefix, 2, multipath=0)
+        expected = _without_vrf(_zebra_form("direct"))
         test_func = partial(_sorted_nexthops, r1, "t3", prefix)
         _, result = topotest.run_and_expect(test_func, expected, count=60, wait=1)
         assert result == expected, "r1: zebra route %s in t3: %s, expected %s" % (
@@ -1315,7 +1316,7 @@ def test_multipath_with_a_copy_through_the_source_vrf():
     for prefixes in FAMILIES.values():
         _expect_bgp_paths(r1, "t3", prefixes["dvni"], 1)
     _expect_leaked("t3", "source-instance")
-    bgp_copies.check("test_multipath_with_a_copy_through_the_source_vrf")
+    bgp_copies.check("test_own_path_beside_a_copy_through_the_source_vrf")
 
 
 def test_gateway_ip_withdraw_announce():

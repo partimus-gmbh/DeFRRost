@@ -956,6 +956,37 @@ static struct bgp_path_info *bgp_path_info_parent(const struct bgp_path_info *pa
 }
 
 /*
+ * path is a copy that leaked into its table from another instance of this
+ * router: what it was imported from is what that instance exported. A route
+ * of a neighbor that was imported from EVPN or from the VPN is a route of the
+ * table's own instance.
+ */
+static bool bgp_path_info_leaked(const struct bgp_path_info *path)
+{
+	const struct bgp_path_info *parent = bgp_path_info_parent(path);
+
+	return parent && is_pi_family_vpn(parent) && parent->extra && parent->extra->vrfleak &&
+	       parent->extra->vrfleak->bgp_orig;
+}
+
+/*
+ * Whether path, which the comparison finds equal to the best path, shares the
+ * load with it. A leaked copy does not where the best path is the instance's
+ * own: two tenants that import from each other would each send a part of their
+ * packets to the other one, which sends them back. The other way round the own
+ * route stays beside a leaked best path.
+ *
+ * This is no step of the comparison: a copy that lost to every own route there
+ * would change which path is announced, and two leaves that announce the
+ * routes of each other again then never settle.
+ */
+static bool bgp_path_info_shares_load(const struct bgp_path_info *path,
+				      const struct bgp_path_info *best)
+{
+	return !bgp_path_info_leaked(path) || bgp_path_info_leaked(best);
+}
+
+/*
  * Two paths by where they are and what they are there: below 0 when a comes
  * first, 0 only for the same path. what names the difference.
  *
@@ -4280,6 +4311,13 @@ void bgp_best_selection(struct bgp *bgp, struct bgp_dest *dest,
 			reason = dest->reason;
 			bgp_path_info_cmp(bgp, pi, new_select, &paths_eq, mpath_cfg, debug,
 					  pfx_buf, afi, safi, &reason);
+
+			if (paths_eq && !bgp_path_info_shares_load(pi, new_select)) {
+				if (debug)
+					zlog_debug("(%s:%u:%u)%pBD: %s is equivalent to the bestpath and leaked from another VRF, the bestpath is not: no multipath",
+						   dv.name, dv.id, dv.table_id, dest, path_buf);
+				paths_eq = 0;
+			}
 
 			if (!paths_eq && first_reason) {
 				dest->reason = reason;
