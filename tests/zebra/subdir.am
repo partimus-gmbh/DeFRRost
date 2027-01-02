@@ -1411,7 +1411,8 @@ check_PROGRAMS += tests/zebra/test_zebra_services_deliveries
 endif
 tests_zebra_test_zebra_services_deliveries_CFLAGS = $(TESTS_CFLAGS)
 tests_zebra_test_zebra_services_deliveries_CPPFLAGS = $(TESTS_CPPFLAGS)
-tests_zebra_test_zebra_services_deliveries_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=qcalloc
+tests_zebra_test_zebra_services_deliveries_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=qcalloc \
+	-Wl,--wrap=strcmp -Wl,--wrap=if_lookup_by_index_per_ns
 tests_zebra_test_zebra_services_deliveries_LDADD = \
 	$(filter-out zebra/main.$(OBJEXT) zebra/zebra_services.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
 	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
