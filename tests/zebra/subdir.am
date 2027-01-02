@@ -1305,6 +1305,29 @@ EXTRA_DIST += \
 	tests/zebra/test_zebra_evpn_look.py \
 	# end
 
+# what zebra looks at when the VRFs of many tenants go and come, and what it tells bgpd then
+if ZEBRA
+check_PROGRAMS += tests/zebra/test_zebra_evpn_tenants
+endif
+tests_zebra_test_zebra_evpn_tenants_CFLAGS = $(TESTS_CFLAGS)
+tests_zebra_test_zebra_evpn_tenants_CPPFLAGS = $(TESTS_CPPFLAGS)
+tests_zebra_test_zebra_evpn_tenants_LDFLAGS = $(AM_LDFLAGS) -Wl,--wrap=zserv_send_message \
+	-Wl,--wrap=dplane_fdb_read -Wl,--wrap=dplane_neigh_read \
+	-Wl,--wrap=dplane_ctx_get_evpn_replay_read -Wl,--wrap=zebra_nhg_svd_changed \
+	-Wl,--wrap=zevpn_l3_decide -Wl,--wrap=typed_rb_next -Wl,--wrap=strcmp \
+	-Wl,--wrap=zevpn_touched -Wl,--wrap=zevpn_look_due
+tests_zebra_test_zebra_evpn_tenants_LDADD = \
+	$(filter-out zebra/main.$(OBJEXT),$(am_zebra_zebra_OBJECTS)) \
+	$(nodist_zebra_zebra_OBJECTS) $(zebra_zebra_LDADD) -ldl
+tests_zebra_test_zebra_evpn_tenants_SOURCES = \
+	tests/zebra/test_zebra_evpn_tenants.c \
+	tests/zebra/test_zebra_evpn_bgpd.c \
+	tests/zebra/test_zebra_evpn_bgpd.h \
+	# end
+EXTRA_DIST += \
+	tests/zebra/test_zebra_evpn_tenants.py \
+	# end
+
 if ZEBRA
 check_PROGRAMS += tests/zebra/test_zebra_evpn_next_hop
 endif

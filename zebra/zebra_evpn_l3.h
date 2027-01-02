@@ -42,11 +42,18 @@ extern struct vrf *zevpn_vrf_usable(const char *name);
  */
 struct zevpn_l3_run {
 	struct zevpn_l3_plan plan;
+	/* the run is about this VRF alone, NULL: about every instance */
+	const struct vrf *vrf;
 };
 
-/* held, asked: the EVPN VRF selected and the one the declaration asks for, NULL for none */
+/*
+ * held, asked: the EVPN VRF selected and the one the declaration asks for, NULL
+ * for none. vrf: a VRF that came up or goes down while nothing else changed, the
+ * run is over the instance that has it and the one whose entry names it. No other
+ * can differ from what the run before left. NULL: over all.
+ */
 extern void zevpn_l3_run_plan(struct zevpn_l3_run *run, struct zebra_vrf *held,
-			      struct zebra_vrf *asked);
+			      struct zebra_vrf *asked, const struct vrf *vrf);
 extern void zevpn_l3_run_ends(struct zevpn_l3_run *run);
 /* the set takes the entries' values too, also where the plan has no action; run ends */
 extern void zevpn_l3_run_starts(struct zevpn_l3_run *run);
