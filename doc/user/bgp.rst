@@ -1342,6 +1342,10 @@ OSPFv3 supports IPv6.
    - The names of ``policy`` and ``suppress-policy`` if configured
    - Aggregated attributes (community, extended community, large community, AS path)
 
+   With ``aggregate ... as-set`` and more than 255 ASes outside of the common
+   part of the paths, the AS path has more than one set, for a segment holds at
+   most 255, and the best path selection counts each set as one hop.
+
    Example output::
 
       Aggregate: 192.168.0.0/24
@@ -1498,7 +1502,9 @@ the prefixes of other sites back with the AS of this fabric in them, and no othe
 may have it::
 
    /configure policy as-number-list "FABRIC" as-number [ 65000 ]
+   /configure policy community-list "OTHER-SITES" community 64501:80
    /configure policy policy-statement "LOOPS" entry "sites" from community list "OTHER-SITES"
+   /configure policy policy-statement "LOOPS" entry "sites" from community match any-member
    /configure policy policy-statement "LOOPS" entry "sites" action type accept
    /configure policy policy-statement "LOOPS" entry "sites" action allow-own-as occurrences 1
    /configure policy policy-statement "LOOPS" entry "sites" action allow-own-as as-number-list "FABRIC"

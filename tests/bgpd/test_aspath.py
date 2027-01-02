@@ -65,6 +65,7 @@ for i in range(5):
 for _ in range(12):
     TestAspath.okfail("aggregate of a set:")
 TestAspath.okfail("aggregate in any order:")
+TestAspath.okfail("aggregate of many ASes:")
 TestAspath.okfail("aggregate of long paths:")
 for i in range(5):
     TestAspath.okfail("reconcile test %d" % i)

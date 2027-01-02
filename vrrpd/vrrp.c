@@ -241,8 +241,7 @@ static int vrrp_bind_to_primary_connected(struct vrrp_router *r)
 		return -1;
 	frr_each (if_connected, ifp->connected, c)
 		if (c->address->family == r->family) {
-			if (r->family == AF_INET6
-			    && IN6_IS_ADDR_LINKLOCAL(&c->address->u.prefix6))
+			if (r->family == AF_INET6 && IN6_IS_ADDR_LINKLOCAL(&c->address->u.prefix6))
 				break;
 			else if (r->family == AF_INET)
 				break;

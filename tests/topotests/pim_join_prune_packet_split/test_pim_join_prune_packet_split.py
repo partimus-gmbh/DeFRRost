@@ -34,29 +34,28 @@ from lib.topogen import Topogen, get_topogen
 
 pytestmark = [pytest.mark.ospfd, pytest.mark.pimd]
 
+
 def r3_generate_static_joins(tgen):
     #
     # Configure 2000 IGMP static joins
     #
     igmp_static_joins_cmd = "interface r3-eth0\n"
 
-    net_start = 0x0A000000 # 10.0.0.0
+    net_start = 0x0A000000  # 10.0.0.0
     for network in range(0, 2000):
-        current_subnet = (math.trunc(network / 254) << 8)
+        current_subnet = math.trunc(network / 254) << 8
         current_address = (network % 254) + 1
-        source_string = "{}".format(ipaddress.IPv4Address(net_start + current_subnet + current_address))
+        source_string = "{}".format(
+            ipaddress.IPv4Address(net_start + current_subnet + current_address)
+        )
 
         igmp_static_joins_cmd += f" ip igmp join 232.0.1.1 {source_string}\n"
 
     tgen.gears["r3"].vtysh_multicmd(igmp_static_joins_cmd, pretty_output=False)
 
 
-
 def setup_module(mod):
-    topodef = {
-        "s1": ("r1", "r2"),
-        "s2": ("r1", "r3")
-    }
+    topodef = {"s1": ("r1", "r2"), "s2": ("r1", "r3")}
 
     tgen = Topogen(topodef, mod.__name__)
     tgen.start_topology()
@@ -79,18 +78,13 @@ def teardown_module():
 def expect_ospf_neighbor(router, neighbor):
     tgen = get_topogen()
 
-    expected = {
-        "neighbors": {
-            neighbor: [{
-                "converged": "Full"
-            }]
-        }
-    }
+    expected = {"neighbors": {neighbor: [{"converged": "Full"}]}}
     test_func = partial(
         topotest.router_json_cmp,
         tgen.gears[router],
         "show ip ospf neighbor json",
-        expected)
+        expected,
+    )
     _, result = topotest.run_and_expect(test_func, None, count=60, wait=1)
     assert result is None, f"Router {router} failed to converge"
 
@@ -109,10 +103,8 @@ def expect_pim_state(router, state):
     tgen = get_topogen()
 
     test_func = partial(
-        topotest.router_json_cmp,
-        tgen.gears[router],
-        "show ip pim state json",
-        state)
+        topotest.router_json_cmp, tgen.gears[router], "show ip pim state json", state
+    )
     _, result = topotest.run_and_expect(test_func, None, count=120, wait=1)
     assert result is None, f"PIM {router} failed to converge"
 
@@ -122,20 +114,16 @@ def test_pim_join_prune_packet_split():
     if tgen.routers_have_failure():
         pytest.skip(tgen.errors)
 
-    r1_expected_state = {
-        "232.0.1.1": {
-        }
-    }
-    r2_expected_state = {
-        "232.0.1.1": {
-        }
-    }
+    r1_expected_state = {"232.0.1.1": {}}
+    r2_expected_state = {"232.0.1.1": {}}
 
-    net_start = 0x0A000000 # 10.0.0.0
+    net_start = 0x0A000000  # 10.0.0.0
     for network in range(0, 2000):
-        current_subnet = (math.trunc(network / 254) << 8)
+        current_subnet = math.trunc(network / 254) << 8
         current_address = (network % 254) + 1
-        source_string = "{}".format(ipaddress.IPv4Address(net_start + current_subnet + current_address))
+        source_string = "{}".format(
+            ipaddress.IPv4Address(net_start + current_subnet + current_address)
+        )
 
         r1_expected_state["232.0.1.1"][source_string] = {
             "r1-eth0": {

@@ -1221,8 +1221,8 @@ enum dplane_macvlan_act {
 
 struct dplane_macvlan_ask {
 	enum dplane_macvlan_act act;
-	uint32_t number;   /* of the request, it comes back with the answer */
-	ifindex_t ifindex; /* for the log alone, the kernel is told the name */
+	uint32_t number;     /* of the request, it comes back with the answer */
+	ifindex_t ifindex;   /* for the log alone, the kernel is told the name */
 	char name[IFNAMSIZ]; /* the whole one. Where another device has it none is made */
 	/* what is to be made */
 	struct ethaddr mac;
