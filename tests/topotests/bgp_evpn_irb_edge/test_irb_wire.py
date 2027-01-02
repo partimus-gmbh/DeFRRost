@@ -59,12 +59,21 @@ sys.path.append(CWD)
 # pylint: disable=C0413
 from lib.topogen import get_topogen
 
-from irb_edge_common import check_vteps, config, eui64_ll, expect, unique_mac
+from irb_edge_common import (
+    LEAF_LO,
+    check_vteps,
+    config,
+    eui64_ll,
+    expect,
+    unique_mac,
+)
 from irb_wire_common import (
     ASN,
     LEAVES,
     apply,
     check_rd,
+    check_rd_is,
+    check_session,
     check_state,
     dataplane,
     rd_of,
@@ -185,11 +194,6 @@ def evpn_af(leaf, *lines):
     config(get_topogen().gears[leaf], "\n".join(head + list(lines)) + "\n")
 
 
-def check_rd_is(leaf, vni, rd):
-    got = rd_of(leaf, vni)
-    return None if got == rd else "%s vni %d: RD %s, expected %s" % (leaf, vni, got, rd)
-
-
 def test_rd_change():
     """A configured RD on VNI 100 of leaf1 makes bgpd re-originate the
     routes of the VNI from its VNI table (not from zebra) under the new
@@ -213,3 +217,29 @@ def test_rd_change():
         evpn_af("leaf1", *lines)
         expect(check_rd_is, "leaf1", 100, rd)
         check_state("enable")
+
+
+NEW_RID = "10.10.10.11"
+
+
+def test_router_id_change_with_evpn_off():
+    """A configured VNI keeps no RD of an old router ID. With vni 100
+    configured (no RD) on leaf1, advertise-all-vni goes off, the router ID
+    changes to 10.10.10.11 and advertise-all-vni comes back on: the RDs of
+    both MAC-VRFs are type 1 of the new router ID (RFC 7432 7.9), and
+    leaf1 sends exactly its routes under them. The same way back to the old
+    router ID, then the VNI's configuration goes."""
+    tgen = _tgen()
+    leaf1 = tgen.gears["leaf1"]
+    evpn_af("leaf1", "vni 100", "exit-vni")
+    for rid in (NEW_RID, LEAF_LO["leaf1"]):
+        evpn_af("leaf1", "no advertise-all-vni")
+        config(
+            leaf1, "configure terminal\nrouter bgp %d\n bgp router-id %s\n" % (ASN, rid)
+        )
+        evpn_af("leaf1", "advertise-all-vni")
+        expect(check_session, "leaf1", count=60)
+        check_state("enable")
+        expect(check_rd, "leaf1", rid=rid)
+    evpn_af("leaf1", "no vni 100")
+    check_state("enable")

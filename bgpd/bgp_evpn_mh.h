@@ -436,6 +436,7 @@ extern void bgp_evpn_mh_zebra_replay_es(struct bgp *bgp);
 extern void bgp_evpn_mh_zebra_mark_stale(void);
 extern void bgp_evpn_mh_zebra_sweep_stale(struct bgp *bgp);
 extern void bgp_evpn_mh_zebra_replay_vrf(struct bgp *bgp_vrf);
+extern void bgp_evpn_es_handle_router_id_update(struct bgp *bgp, bool withdraw);
 extern void bgp_evpn_es_cleanup_routes(struct bgp *bgp);
 extern void bgp_evpn_es_instance_del_cleanup(struct bgp *bgp);
 void bgp_evpn_vni_es_init(struct bgpevpn *vpn);
