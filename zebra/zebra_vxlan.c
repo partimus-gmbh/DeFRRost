@@ -6382,21 +6382,11 @@ bool is_vrf_l3vni_svd_backed(vrf_id_t vrf_id)
 
 /************************** vxlan SG cache management ************************/
 /* Inform PIM about the mcast group */
-static int zebra_vxlan_sg_send(struct zebra_vrf *zvrf,
-		struct prefix_sg *sg,
-		char *sg_str, uint16_t cmd)
+static void zebra_vxlan_sg_send(struct zserv *client, const struct zebra_vxlan_sg *vxlan_sg,
+				uint16_t cmd)
 {
-	struct zserv *client = NULL;
-	struct stream *s = NULL;
-
-	client = zserv_find_client(ZEBRA_ROUTE_PIM, 0);
-	if (!client)
-		return 0;
-
-	if (!CHECK_FLAG(zvrf->flags, ZEBRA_PIM_SEND_VXLAN_SG))
-		return 0;
-
-	s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
+	const struct prefix_sg *sg = &vxlan_sg->sg;
+	struct stream *s = stream_new(ZEBRA_SMALL_PACKET_SIZE);
 
 	zclient_create_header(s, cmd, VRF_DEFAULT);
 	stream_putl(s, IPV4_MAX_BYTELEN);
@@ -6410,19 +6400,27 @@ static int zebra_vxlan_sg_send(struct zebra_vrf *zvrf,
 	stream_putw_at(s, 0, stream_get_endp(s));
 
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug(
-			"Send %s %s to %s",
-			(cmd == ZEBRA_VXLAN_SG_ADD) ? "add" : "del", sg_str,
-			zebra_route_string(client->proto));
+		zlog_debug("Send %s %s to %s", (cmd == ZEBRA_VXLAN_SG_ADD) ? "add" : "del",
+			   vxlan_sg->sg_str, zebra_route_string(client->proto));
 
 	if (cmd == ZEBRA_VXLAN_SG_ADD)
 		client->vxlan_sg_add_cnt++;
 	else
 		client->vxlan_sg_del_cnt++;
 
-	frrtrace(2, frr_zebra, zebra_vxlan_sg_send, sg_str, cmd);
+	frrtrace(2, frr_zebra, zebra_vxlan_sg_send, vxlan_sg->sg_str, cmd);
 
-	return zserv_send_message(client, s);
+	zserv_send_message(client, s);
+}
+
+/* The group came or went: each session that asked for the groups is told. */
+static void zebra_vxlan_sg_tell(const struct zebra_vxlan_sg *vxlan_sg, uint16_t cmd)
+{
+	struct zserv *client;
+
+	frr_each (zserv_client_list, &zrouter.client_list, client)
+		if (client->vxlan_sg_asked)
+			zebra_vxlan_sg_send(client, vxlan_sg, cmd);
 }
 
 static unsigned int zebra_vxlan_sg_hash_key_make(const void *p)
@@ -6507,8 +6505,7 @@ static struct zebra_vxlan_sg *zebra_vxlan_sg_add(struct zebra_vrf *zvrf,
 
 	vxlan_sg = zebra_vxlan_sg_new(zvrf, sg);
 
-	zebra_vxlan_sg_send(zvrf, sg, vxlan_sg->sg_str,
-			ZEBRA_VXLAN_SG_ADD);
+	zebra_vxlan_sg_tell(vxlan_sg, ZEBRA_VXLAN_SG_ADD);
 
 	return vxlan_sg;
 }
@@ -6529,8 +6526,7 @@ static void zebra_vxlan_sg_del(struct zebra_vxlan_sg *vxlan_sg)
 		zebra_vxlan_sg_do_deref(zvrf, &sip, vxlan_sg->sg.grp.ipaddr_v4);
 	}
 
-	zebra_vxlan_sg_send(zvrf, &vxlan_sg->sg, vxlan_sg->sg_str,
-			    ZEBRA_VXLAN_SG_DEL);
+	zebra_vxlan_sg_tell(vxlan_sg, ZEBRA_VXLAN_SG_DEL);
 
 	hash_release(vxlan_sg->zvrf->vxlan_sg_table, vxlan_sg);
 
@@ -6648,28 +6644,22 @@ static void zebra_vxlan_cleanup_sg_table(struct zebra_vrf *zvrf)
 
 static void zebra_vxlan_sg_replay_send(struct hash_bucket *bucket, void *arg)
 {
-	struct zebra_vxlan_sg *vxlan_sg = (struct zebra_vxlan_sg *)bucket->data;
-
-	zebra_vxlan_sg_send(vxlan_sg->zvrf, &vxlan_sg->sg,
-			vxlan_sg->sg_str, ZEBRA_VXLAN_SG_ADD);
+	zebra_vxlan_sg_send(arg, bucket->data, ZEBRA_VXLAN_SG_ADD);
 }
 
-/* Handle message from client to replay vxlan SG entries */
+/*
+ * A session asks for the groups: it is told all there are, and every change
+ * until it ends. They are in the default VRF, whatever VRF EVPN runs in.
+ */
 void zebra_vxlan_sg_replay(ZAPI_HANDLER_ARGS)
 {
+	struct zebra_vrf *def = zebra_vrf_lookup_by_id(VRF_DEFAULT);
+
 	if (IS_ZEBRA_DEBUG_VXLAN)
-		zlog_debug("VxLAN SG updates to PIM, start");
+		zlog_debug("VxLAN SG updates to %s, start", zebra_route_string(client->proto));
 
-	SET_FLAG(zvrf->flags, ZEBRA_PIM_SEND_VXLAN_SG);
-
-	if (!zebra_evpn_on_vrf(zvrf)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VxLAN SG replay request on unexpected vrf %d",
-				   zvrf->vrf->vrf_id);
-		return;
-	}
-
-	hash_iterate(zvrf->vxlan_sg_table, zebra_vxlan_sg_replay_send, NULL);
+	client->vxlan_sg_asked = true;
+	hash_iterate(def->vxlan_sg_table, zebra_vxlan_sg_replay_send, client);
 }
 
 
@@ -6760,21 +6750,6 @@ static int zebra_evpn_bgp_cfg_clean_up(struct zserv *client)
 	return 0;
 }
 
-static int zebra_evpn_pim_cfg_clean_up(struct zserv *client)
-{
-	struct zebra_vrf *zvrf = zebra_vrf_get_evpn();
-
-	if (!zvrf)
-		zvrf = zebra_vrf_lookup_by_id(VRF_DEFAULT);
-	if (zvrf && CHECK_FLAG(zvrf->flags, ZEBRA_PIM_SEND_VXLAN_SG)) {
-		if (IS_ZEBRA_DEBUG_VXLAN)
-			zlog_debug("VxLAN SG updates to PIM, stop");
-		UNSET_FLAG(zvrf->flags, ZEBRA_PIM_SEND_VXLAN_SG);
-	}
-
-	return 0;
-}
-
 static int zebra_evpn_cfg_clean_up(struct zserv *client)
 {
 	if (client->proto == ZEBRA_ROUTE_BGP) {
@@ -6831,9 +6806,6 @@ static int zebra_evpn_cfg_clean_up(struct zserv *client)
 		if (IS_ZEBRA_DEBUG_EVPN_MH_ES)
 			zlog_debug("EVPN-GR: retaining remote ES VTEPs across bgp disconnect");
 	}
-
-	if (client->proto == ZEBRA_ROUTE_PIM)
-		return zebra_evpn_pim_cfg_clean_up(client);
 
 	return 0;
 }

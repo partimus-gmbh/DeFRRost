@@ -523,6 +523,7 @@ tests/zebra/test_zebra_vrf_inventory.c
 tests/zebra/test_zebra_vrf_settings.c
 tests/zebra/test_zebra_vrf_told.c
 tests/zebra/test_zebra_vrrp_inst.c
+tests/zebra/test_zebra_vxlan_sg.c
 vrrpd/vrrp_backend.h
 vrrpd/vrrp_cli.c
 vrrpd/vrrp_services.c
