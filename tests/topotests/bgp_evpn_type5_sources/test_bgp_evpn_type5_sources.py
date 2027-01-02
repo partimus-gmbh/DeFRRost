@@ -18,6 +18,7 @@ A route is no source while
 - an aggregate suppresses it (summary-only, with and without
   matching-med-only, and suppress-route-map), however that came about,
 - route flap dampening suppresses it,
+- it is not valid, as its next hop is not reachable or a network is not in the RIB,
 - it announces its prefix as unreachable.
 """
 
@@ -39,6 +40,7 @@ from sources_lib import (
     GATEWAY,
     IP_PREFIX,
     TENANT,
+    V6,
     aggregate,
     aggregate_xpath,
     announce,
@@ -368,6 +370,69 @@ def test_announced_as_unreachable(tgen, family, unreachable_prefixes):
     not_exported(tgen, first, "which is unreachable")
     announce(tgen.gears["c1"], first)
     exported(tgen, first)
+
+
+@pytest.fixture
+def far_subnet(tgen):
+    """A function that takes the subnet of the next hop that c1 gives the routes of FAR
+    up or down at r1. It is down at first. r1 sends IPv6 packets to the global next hop,
+    the link-local one beside it is that of c1."""
+    r1 = tgen.gears["r1"]
+    leaf = "prefer-global-next-hop"
+    merge(r1, V6.unicast, TENANT, {leaf: True})
+
+    def take(up):
+        r1.cmd_raises("ip link set far0 " + ("up" if up else "down"))
+        if up:
+            # the kernel drops it with the link
+            r1.cmd_raises("ip -6 address replace fd00:99::1/64 dev far0 nodad")
+
+    r1.cmd_raises("ip link add far0 master %s type dummy" % TENANT)
+    r1.cmd_raises("ip address add 10.99.0.1/24 dev far0")
+    yield take
+    r1.cmd_raises("ip link del far0")
+    edit_ok(r1, "remove", vrf_xpath(TENANT, V6.unicast + "/" + leaf))
+
+
+def test_next_hop_not_reachable(tgen, family, far_subnet):
+    """The next hop of a route is not reachable, then it is, then it is not: the route
+    goes out while r1 can send to it, and only then."""
+    _, first, _ = block(family)
+    announce(tgen.gears["c1"], first, "FAR")
+    source_is(tgen, first, metric=30, valid=False)
+    not_exported(tgen, first, "whose next hop was never reachable")
+    far_subnet(True)
+    source_is(tgen, first, valid=True)
+    exported(tgen, first, 30)
+    far = "10.99.0.9" if family.name == "ipv4" else "fd00:99::9"
+    assert gateways(tgen.gears["r1"], first) in ([None], [far])
+    far_subnet(False)
+    source_is(tgen, first, valid=False)
+    not_exported(tgen, first, "whose next hop is not reachable any more")
+    far_subnet(True)
+    exported(tgen, first, 30)
+    withdraw(tgen.gears["c1"], first)
+    source_is_gone(tgen, first)
+    not_exported(tgen, first, "which has no source")
+
+
+def test_network_not_in_the_rib(tgen, family):
+    "A network of r1 goes out while the RIB has a route for it, and only then."
+    _, first, _ = block(family)
+    r1 = tgen.gears["r1"]
+    way = "ip -%s route %%s blackhole %s table 100" % (family.name[-1], first)
+    path = family.unicast + "/network[prefix='%s']" % first
+    merge(r1, family.unicast, TENANT, {"network": [{"prefix": first}]})
+    source_is(tgen, first, valid=False)
+    not_exported(tgen, first, "which is not in the RIB")
+    r1.cmd_raises(way % "add")
+    source_is(tgen, first, valid=True)
+    exported(tgen, first, 0)
+    r1.cmd_raises(way % "del")
+    source_is(tgen, first, valid=False)
+    not_exported(tgen, first, "which has left the RIB")
+    edit_ok(r1, "remove", vrf_xpath(TENANT, path))
+    source_is_gone(tgen, first)
 
 
 @pytest.fixture
