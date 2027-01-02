@@ -29,6 +29,8 @@
 #include "zebra/zapi_msg.h"
 #include "zebra/rib.h"
 #include "zebra/zebra_vxlan.h"
+#include "zebra/zebra_vxlan_if.h"
+#include "zebra/zebra_dvni_src.h"
 #include "zebra/zebra_vxlan_private.h"
 #include "zebra/zebra_evpn_mh.h"
 #include "zebra/zebra_trace.h"
@@ -2040,9 +2042,9 @@ void zebra_nhg_increment_ref(struct nhg_hash_entry *nhe)
 		nhg_connected_tree_increment_ref(&nhe->nhg_depends);
 }
 
-static struct nexthop *nexthop_set_resolved(afi_t afi, const struct nexthop *newhop,
-					    struct nexthop *nexthop,
-					    struct zebra_sr_policy *policy, uint32_t flags)
+struct nexthop *nexthop_set_resolved(afi_t afi, const struct nexthop *newhop,
+				     struct nexthop *nexthop, struct zebra_sr_policy *policy,
+				     uint32_t flags)
 {
 	struct nexthop *resolved_hop;
 	uint8_t num_labels = 0;
@@ -2191,6 +2193,13 @@ static struct nexthop *nexthop_set_resolved(afi_t afi, const struct nexthop *new
 		SET_FLAG(resolved_hop->flags, NEXTHOP_FLAG_EVPN);
 	}
 
+	/*
+	 * A downstream VNI nexthop's tunnel goes with its label: the nexthop
+	 * resolved through it leaves from the same source, and is the same
+	 * nexthop, so it finds newhop's group.
+	 */
+	nexthop_copy_evpn_resolution(resolved_hop, newhop);
+
 	resolved_hop->rparent = nexthop;
 	_nexthop_add(&nexthop->resolved, resolved_hop);
 
@@ -2249,145 +2258,127 @@ static bool nexthop_evpn_label_vni(const struct nexthop *nexthop, vni_t *vni)
 	return *vni != 0;
 }
 
-/*
- * Point the nexthop at this VRF's single-VXLAN device.
- * That device lives in the default VRF. The route VNI stays in the label.
- *
- * This is the same assignment the destination-VRF path has always made.
- */
-static bool nexthop_use_vrf_svd(struct nexthop *nexthop, vrf_id_t vrf_id)
+void zebra_nhg_svd_changed(const struct interface *ifp)
 {
-	if (!is_vrf_l3vni_svd_backed(vrf_id))
-		return false;
+	if (IS_ZEBRA_DEBUG_NHG)
+		zlog_debug("%s: single VXLAN device %s or its L3VNIs changed, BGP routes resolve again",
+			   __func__, ifp->name);
 
-	nexthop->ifindex = get_l3vni_vxlan_ifindex(vrf_id);
-	nexthop->vrf_id = 0;
+	/*
+	 * Downstream VNI nexthops come from bgpd alone. A route re-resolves
+	 * on a copy of its group and takes the group its nexthops resolve to
+	 * now (nexthop_active_update()), so no group keeps state for this.
+	 */
+	rib_update(RIB_UPDATE_OTHER, ZEBRA_ROUTE_BGP);
+}
 
-	return true;
+/* The family of the remote VTEP of an EVPN nexthop, AF_UNSPEC without one */
+static int nexthop_evpn_remote_family(const struct nexthop *nexthop)
+{
+	switch (nexthop->type) {
+	case NEXTHOP_TYPE_IPV4:
+	case NEXTHOP_TYPE_IPV4_IFINDEX:
+		return AF_INET;
+	case NEXTHOP_TYPE_IPV6:
+	case NEXTHOP_TYPE_IPV6_IFINDEX:
+		return IS_MAPPED_IPV6(&nexthop->gate.ipv6) ? AF_INET : AF_INET6;
+	case NEXTHOP_TYPE_IFINDEX:
+	case NEXTHOP_TYPE_BLACKHOLE:
+		break;
+	}
+	return AF_UNSPEC;
+}
+
+/* The single VXLAN device of a working, SVD-backed L3VNI, or NULL */
+static struct interface *l3vni_svd(const struct zebra_l3vni *zl3vni)
+{
+	if (!zl3vni || !zl3vni_oper_up(zl3vni) || !IS_ZL3VNI_SVD_BACKED(zl3vni))
+		return NULL;
+	return zl3vni->vxlan_if;
+}
+
+/* A device the search offers, with the family of its local address */
+static struct interface *dvni_offer(struct interface *ifp, struct dvni_src_candidate *candidate)
+{
+	struct zebra_vxlan_endpoint endpoint = {};
+
+	candidate->offered = ifp != NULL;
+	candidate->local_family = AF_UNSPEC;
+	if (ifp && zebra_vxlan_if_endpoint(ifp, &endpoint))
+		candidate->local_family = ipaddr_family(&endpoint.source);
+	return ifp;
 }
 
 /*
- * The nexthop was already moved onto a single-VXLAN device.
- * Keep that device. A later lookup no longer has the source VRF,
- * because the first lookup stored the device's VRF on the nexthop.
- */
-static bool nexthop_keep_svd_if(const struct nexthop *nexthop)
-{
-	struct interface *ifp;
-	struct zebra_if *zif;
-
-	if (!nexthop->ifindex)
-		return false;
-
-	ifp = if_lookup_by_index(nexthop->ifindex, nexthop->vrf_id);
-	if (!ifp || !ifp->info || !if_is_operative(ifp))
-		return false;
-
-	zif = ifp->info;
-	if (zif->zif_type != ZEBRA_IF_VXLAN || !IS_ZEBRA_VXLAN_IF_SVD(zif))
-		return false;
-
-	return true;
-}
-
-/*
- * Downstream VNI and single-VXLAN device check.
+ * The VXLAN device and the tunnel source of a downstream VNI nexthop.
  *
  * A labeled EVPN nexthop needs a working single-VXLAN device. The label
- * itself stays the tenant VNI.
+ * itself stays the tenant VNI. The search offers, in this order:
+ *  1. the device of the L3VNI of the route's VRF;
+ *  2. the device of the L3VNI whose VNI is the route's, if configured here;
+ *  3. the device of the L3VNI of the VRF bgpd named for the nexthop (the
+ *     instance it was leaked from), if that L3VNI is not the route's VNI.
+ * Which one is used, and that none offered leaves the nexthop inactive, is
+ * dvni_src_decide()'s. Every fact is read as it is now: the named VRF is
+ * the nexthop's request (named_vrf_id), never the device an earlier
+ * resolution set. The source VRF SVI is never used: traffic sent that way
+ * is encapsulated with the source VRF's own L3VNI, and the remote VTEP
+ * drops it.
  *
- * A destination VRF that already has a working L3VNI is unchanged. The
- * nexthop uses that VRF's SVD device in the default VRF, as before.
- *
- * Otherwise choose a device in this order:
- *  1. The route VNI is configured on this switch.
- *  2. The VRF the route was leaked from has a working L3VNI, and that
- *     L3VNI is not the route VNI.
- *  3. The nexthop already points at a working single-VXLAN device.
- *
- * If none of these is available, the nexthop stays inactive. The source
- * VRF SVI is not a safe fallback: traffic sent that way is encapsulated
- * with the source VRF's own L3VNI, and the remote VTEP drops it.
+ * The source comes from the device's endpoint (zebra_vxlan_if_endpoint()),
+ * the only place it is read from. Sets the device, the source and its
+ * status on the nexthop, returns whether the nexthop is active.
  */
-static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id,
-				      struct nexthop *nexthop)
+static bool nexthop_set_evpn_dvni_svd(vrf_id_t re_vrf_id, struct nexthop *nexthop)
 {
-	struct zebra_l3vni *label_zl3vni;
+	struct dvni_src_facts facts = {};
+	struct dvni_src_outcome outcome;
+	struct dvni_src_device device = {};
+	struct zebra_vxlan_endpoint endpoint = {};
+	struct interface *offered[DVNI_DEVICE_NAMED_VRF_L3VNI + 1] = {};
+	struct interface *ifp;
+	vrf_id_t named = nexthop->named_vrf_id;
 	vni_t nh_vni = 0;
-	vni_t src_vni;
-	vrf_id_t src_vrf_id;
-	bool have_vni;
+	vni_t named_vni;
+	bool have_vni = nexthop_evpn_label_vni(nexthop, &nh_vni);
 
+	offered[DVNI_DEVICE_VRF_L3VNI] = dvni_offer(l3vni_svd(zl3vni_from_vrf(re_vrf_id)),
+						    &facts.vrf_l3vni);
+	offered[DVNI_DEVICE_LABEL_L3VNI] =
+		dvni_offer(have_vni ? l3vni_svd(zl3vni_lookup(nh_vni)) : NULL, &facts.label_l3vni);
 	/*
-	 * Destination VRF already has a working L3VNI. Leave this path
-	 * as it was: SVD ifindex, nexthop VRF 0.
+	 * A leaked route whose VNI is the named VRF's L3VNI is unlabeled by
+	 * bgpd and never comes here.
 	 */
-	if (nexthop_use_vrf_svd(nexthop, re_vrf_id)) {
-		if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-			zlog_debug("nexthop %pNHv using SVD", nexthop);
+	named_vni = named != re_vrf_id ? get_l3vni_vni(named) : 0;
+	offered[DVNI_DEVICE_NAMED_VRF_L3VNI] =
+		dvni_offer(named_vni && (!have_vni || nh_vni != named_vni)
+				   ? l3vni_svd(zl3vni_from_vrf(named))
+				   : NULL,
+			   &facts.named_vrf_l3vni);
+	facts.remote_family = nexthop_evpn_remote_family(nexthop);
 
-		return true;
+	outcome = dvni_src_decide(&facts);
+
+	ifp = outcome.active ? offered[outcome.device] : NULL;
+	if (ifp) {
+		device.ifindex = ifp->ifindex;
+		device.vrf_id = ifp->vrf->vrf_id;
+		if (zebra_vxlan_if_endpoint(ifp, &endpoint))
+			device.source = endpoint.source;
 	}
-
-	have_vni = nexthop_evpn_label_vni(nexthop, &nh_vni);
-
-	/*
-	 * The route VNI is configured here. Use the SVD device that
-	 * belongs to that local L3VNI.
-	 */
-	if (have_vni) {
-		label_zl3vni = zl3vni_lookup(nh_vni);
-		if (label_zl3vni && is_l3vni_oper_up(label_zl3vni) &&
-		    IS_ZL3VNI_SVD_BACKED(label_zl3vni)) {
-			nexthop->ifindex = label_zl3vni->vxlan_if->ifindex;
-			nexthop->vrf_id = 0;
-
-			if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-				zlog_debug("nexthop %pNHv using SVD (l3vni %u)", nexthop, nh_vni);
-
-			return true;
-		}
-	}
-
-	/*
-	 * On the first lookup, nexthop->vrf_id is still the VRF that
-	 * imported the EVPN route. Its L3VNI can lend the shared VXLAN
-	 * device. Do this only when the route VNI is different from
-	 * that L3VNI. A leaked route whose VNI is the source L3VNI is
-	 * unlabeled by bgpd and never reaches this function.
-	 */
-	src_vrf_id = nexthop->vrf_id;
-	if (src_vrf_id != re_vrf_id) {
-		src_vni = get_l3vni_vni(src_vrf_id);
-		if (src_vni != 0 && (!have_vni || nh_vni != src_vni) &&
-		    nexthop_use_vrf_svd(nexthop, src_vrf_id)) {
-			if (IS_ZEBRA_DEBUG_NHG_DETAIL) {
-				struct vrf *vrf = vrf_lookup_by_id(src_vrf_id);
-
-				zlog_debug("nexthop %pNHv using SVD from source VRF %s(%u) L3VNI %u",
-					   nexthop, VRF_LOGNAME(vrf), src_vrf_id, src_vni);
-			}
-
-			return true;
-		}
-	}
-
-	/* A later lookup can keep the device chosen above. */
-	if (nexthop_keep_svd_if(nexthop)) {
-		if (IS_ZEBRA_DEBUG_NHG_DETAIL)
-			zlog_debug("nexthop %pNHv keeping SVD interface", nexthop);
-
-		return true;
-	}
+	dvni_src_apply(nexthop, &outcome, ifp ? &device : NULL);
 
 	if (IS_ZEBRA_DEBUG_NHG_DETAIL) {
-		struct vrf *vrf = vrf_lookup_by_id(re_vrf_id);
+		struct vrf *vrf = vrf_lookup_by_id(named);
 
-		zlog_debug("nexthop %pNHv D-VNI but route VRF %s(%u) has no usable SVD", nexthop,
-			   VRF_LOGNAME(vrf), re_vrf_id);
+		zlog_debug("nexthop %pNHv named VRF %s(%u) D-VNI device %s, %s, tunnel source %s",
+			   nexthop, VRF_LOGNAME(vrf), named, ifp ? ifp->name : "none",
+			   outcome.active ? "active" : "inactive",
+			   nexthop_tunnel_src_status2str(outcome.status));
 	}
 
-	return false;
+	return ifp != NULL;
 }
 
 /*
@@ -2641,6 +2632,8 @@ static int nexthop_active(struct nexthop *nexthop, struct nhg_hash_entry *nhe,
 	if ((nexthop->type == NEXTHOP_TYPE_IPV4)
 	    || (nexthop->type == NEXTHOP_TYPE_IPV6))
 		nexthop->ifindex = 0;
+	memset(&nexthop->tunnel_src, 0, sizeof(nexthop->tunnel_src));
+	nexthop->tunnel_src_status = NEXTHOP_TUNNEL_SRC_NONE;
 
 	UNSET_FLAG(nexthop->flags, NEXTHOP_FLAG_RECURSIVE);
 	nexthops_free(nexthop->resolved);
@@ -3203,30 +3196,16 @@ done:
 	return valid;
 }
 
-/* Checks if the first nexthop is EVPN. If not, early return.
- *
- * This is used to determine if there is a mismatch between l3VNI
- * of the route's vrf and the nexthops in use's VNI labels.
- *
- * If there is a mismatch, we keep the labels as these MUST be DVNI nexthops.
- *
- * IF there is no mismatch, we remove the labels and handle the routes as
- * we have traditionally with evpn.
- */
-static bool nexthop_list_set_evpn_dvni(struct route_entry *re,
-				       struct nexthop_group *nhg)
+enum nhg_evpn_labels nexthop_list_set_evpn_dvni(struct nexthop_group *nhg, vni_t re_vrf_vni)
 {
 	struct nexthop *nexthop;
-	vni_t re_vrf_vni;
 	vni_t nh_vni;
 	bool use_dvni = false;
 
 	nexthop = nhg->nexthop;
 
-	if (!nexthop->nh_label || nexthop->nh_label_type != ZEBRA_LSP_EVPN)
-		return false;
-
-	re_vrf_vni = get_l3vni_vni(re->vrf_id);
+	if (!nexthop || !nexthop->nh_label || nexthop->nh_label_type != ZEBRA_LSP_EVPN)
+		return NHG_EVPN_LABELS_NONE;
 
 	for (; nexthop; nexthop = nexthop->next) {
 		if (!nexthop->nh_label ||
@@ -3239,13 +3218,53 @@ static bool nexthop_list_set_evpn_dvni(struct route_entry *re,
 			use_dvni = true;
 	}
 
-	/* Using traditional way, no VNI encap - remove labels */
-	if (!use_dvni) {
-		for (nexthop = nhg->nexthop; nexthop; nexthop = nexthop->next)
-			nexthop_del_labels(nexthop);
-	}
+	if (use_dvni)
+		return NHG_EVPN_LABELS_DVNI;
 
-	return use_dvni;
+	/* Using traditional way, no VNI encap - remove labels */
+	for (nexthop = nhg->nexthop; nexthop; nexthop = nexthop->next)
+		nexthop_del_labels(nexthop);
+
+	return NHG_EVPN_LABELS_REMOVED;
+}
+
+/*
+ * A downstream VNI nexthop's tunnel source or its status changed in this
+ * evaluation: one line. A nexthop that has a source from its first
+ * evaluation on says nothing.
+ */
+static void nexthop_tunnel_src_changed(const struct route_node *rn, const struct route_entry *re,
+				       const struct nexthop *nexthop,
+				       enum nexthop_tunnel_src_status prev_status,
+				       const struct ipaddr *prev_src)
+{
+	enum nexthop_tunnel_src_status status = nexthop->tunnel_src_status;
+	struct vrf *vrf;
+
+	if (status == prev_status && ipaddr_is_same(&nexthop->tunnel_src, prev_src))
+		return;
+	if (status == NEXTHOP_TUNNEL_SRC_NONE ||
+	    (prev_status == NEXTHOP_TUNNEL_SRC_NONE && status == NEXTHOP_TUNNEL_SRC_SET))
+		return;
+
+	vrf = vrf_lookup_by_id(re->vrf_id);
+	switch (status) {
+	case NEXTHOP_TUNNEL_SRC_SET:
+		zlog_info("%pRN vrf %s: EVPN nexthop %pNHv sends from tunnel source %pIA", rn,
+			  VRF_LOGNAME(vrf), nexthop, &nexthop->tunnel_src);
+		break;
+	case NEXTHOP_TUNNEL_SRC_NO_LOCAL_ADDRESS:
+	case NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH:
+		zlog_info("%pRN vrf %s: EVPN nexthop %pNHv sends without a tunnel source: %s", rn,
+			  VRF_LOGNAME(vrf), nexthop, nexthop_tunnel_src_status2text(status));
+		break;
+	case NEXTHOP_TUNNEL_SRC_NO_DEVICE:
+		zlog_warn("%pRN vrf %s: EVPN nexthop %pNHv is inactive: %s", rn, VRF_LOGNAME(vrf),
+			  nexthop, nexthop_tunnel_src_status2text(status));
+		break;
+	case NEXTHOP_TUNNEL_SRC_NONE:
+		break;
+	}
 }
 
 /*
@@ -3257,13 +3276,15 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 					   struct nhg_hash_entry *nhe,
 					   bool is_backup)
 {
+	enum nhg_evpn_labels evpn_labels;
 	union g_addr prev_src;
+	struct ipaddr prev_tunnel_src;
+	enum nexthop_tunnel_src_status prev_tunnel_src_status;
 	unsigned int prev_active, new_active;
 	ifindex_t prev_index;
 	uint32_t counter = 0;
 	struct nexthop *nexthop;
 	struct nexthop_group *nhg = &nhe->nhg;
-	bool vni_removed = false;
 
 	nexthop = nhg->nexthop;
 
@@ -3271,7 +3292,7 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 	re->nexthop_mtu = 0;
 
 	/* Handler for dvni evpn nexthops. Has to be done at nhg level */
-	vni_removed = !nexthop_list_set_evpn_dvni(re, nhg);
+	evpn_labels = nexthop_list_set_evpn_dvni(nhg, get_l3vni_vni(re->vrf_id));
 
 	/* Process nexthops one-by-one */
 	for ( ; nexthop; nexthop = nexthop->next) {
@@ -3282,6 +3303,8 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 		prev_src = nexthop->rmap_src;
 		prev_active = CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_ACTIVE);
 		prev_index = nexthop->ifindex;
+		prev_tunnel_src = nexthop->tunnel_src;
+		prev_tunnel_src_status = nexthop->tunnel_src_status;
 
 		/* Include the containing nhe for primary nexthops: if there's
 		 * recursive resolution, we capture the backup info also.
@@ -3309,18 +3332,19 @@ static uint32_t nexthop_list_active_update(struct route_node *rn,
 		if (new_active)
 			counter++;
 
+		nexthop_tunnel_src_changed(rn, re, nexthop, prev_tunnel_src_status,
+					   &prev_tunnel_src);
+
 		/* Check for changes to the nexthop - set ROUTE_ENTRY_CHANGED */
-		if (prev_active != new_active ||
-		    prev_index != nexthop->ifindex ||
-		    ((nexthop->type >= NEXTHOP_TYPE_IFINDEX &&
-		      nexthop->type < NEXTHOP_TYPE_IPV6) &&
+		if (prev_active != new_active || prev_index != nexthop->ifindex ||
+		    prev_tunnel_src_status != nexthop->tunnel_src_status ||
+		    !ipaddr_is_same(&prev_tunnel_src, &nexthop->tunnel_src) ||
+		    ((nexthop->type >= NEXTHOP_TYPE_IFINDEX && nexthop->type < NEXTHOP_TYPE_IPV6) &&
 		     prev_src.ipv4.s_addr != nexthop->rmap_src.ipv4.s_addr) ||
-		    ((nexthop->type >= NEXTHOP_TYPE_IPV6 &&
-		      nexthop->type < NEXTHOP_TYPE_BLACKHOLE) &&
-		     !(IPV6_ADDR_SAME(&prev_src.ipv6,
-				      &nexthop->rmap_src.ipv6))) ||
+		    ((nexthop->type >= NEXTHOP_TYPE_IPV6 && nexthop->type < NEXTHOP_TYPE_BLACKHOLE) &&
+		     !(IPV6_ADDR_SAME(&prev_src.ipv6, &nexthop->rmap_src.ipv6))) ||
 		    CHECK_FLAG(re->status, ROUTE_ENTRY_LABELS_CHANGED) ||
-		    vni_removed)
+		    evpn_labels == NHG_EVPN_LABELS_REMOVED)
 			SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 	}
 
@@ -3594,6 +3618,7 @@ int nexthop_active_update(struct route_node *rn, struct route_entry *re,
 {
 	struct nhg_hash_entry *curr_nhe, *remove;
 	uint32_t curr_active = 0, backup_active = 0;
+	uint32_t prev_mtu = re->nexthop_mtu;
 
 	if (PROTO_OWNED(re->nhe) ||
 	    CHECK_FLAG(re->nhe->flags, NEXTHOP_GROUP_RECEIVED_FROM_EXTERNAL))
@@ -3637,6 +3662,16 @@ int nexthop_active_update(struct route_node *rn, struct route_entry *re,
 			   backup_active);
 
 backups_done:
+
+	/*
+	 * The route changed when the group as resolved now is not the one it
+	 * holds, whatever part of it the loops above do not compare (the
+	 * nexthops a gateway resolves to and their tunnel source), or when the
+	 * MTU those bring changed. What the kernel has of the route stays as
+	 * it is otherwise.
+	 */
+	if (!zebra_nhg_hash_equal(curr_nhe, re->nhe) || re->nexthop_mtu != prev_mtu)
+		SET_FLAG(re->status, ROUTE_ENTRY_CHANGED);
 
 	/*
 	 * Ref or create an nhe that matches the current state of the

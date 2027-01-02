@@ -418,6 +418,50 @@ extern void zebra_nhg_mark_keep(void);
 /* Nexthop resolution processing */
 struct route_entry; /* Forward ref to avoid circular includes */
 extern void nexthop_vrf_update(struct route_node *rn, struct route_entry *re, vrf_id_t vrf_id);
+
+/* What nexthop_list_set_evpn_dvni() found and did */
+enum nhg_evpn_labels {
+	/* the first nexthop carries no EVPN label: not an EVPN list, untouched */
+	NHG_EVPN_LABELS_NONE,
+	/*
+	 * a label differs from the L3VNI of the route's VRF: downstream VNI
+	 * nexthops, which keep their labels, untouched
+	 */
+	NHG_EVPN_LABELS_DVNI,
+	/*
+	 * every label is the L3VNI of the route's VRF: the labels are removed,
+	 * the route goes as an ordinary EVPN route, so it changed
+	 */
+	NHG_EVPN_LABELS_REMOVED,
+};
+
+/*
+ * The EVPN labels of a route's nexthops, of which the first decides
+ * whether they are any: the VNIs to send with when one differs from
+ * re_vrf_vni, the L3VNI of the route's VRF (0 without one); else removed.
+ */
+extern enum nhg_evpn_labels nexthop_list_set_evpn_dvni(struct nexthop_group *nhg, vni_t re_vrf_vni);
+
+/*
+ * An SVD-backed L3VNI came up or went down, which offers its single VXLAN
+ * device to downstream VNI nexthops or takes it back, or a single VXLAN
+ * device changed its endpoint (zebra_vxlan_if_endpoint()), the tunnel
+ * source of the nexthops that leave through it: downstream VNI nexthops
+ * choose their device and tunnel source again. A device that comes, goes
+ * or changes its state does so through the L3VNIs it carries.
+ */
+extern void zebra_nhg_svd_changed(const struct interface *ifp);
+
+struct zebra_sr_policy;
+
+/*
+ * Resolve nexthop through newhop, a nexthop of the route its gateway
+ * matched: the nexthop built for it leaves as newhop does and is added to
+ * nexthop->resolved. With an SR policy its labels are the policy's.
+ */
+extern struct nexthop *nexthop_set_resolved(afi_t afi, const struct nexthop *newhop,
+					    struct nexthop *nexthop,
+					    struct zebra_sr_policy *policy, uint32_t flags);
 extern int nexthop_active_update(struct route_node *rn, struct route_entry *re,
 				 struct route_entry *old_re);
 

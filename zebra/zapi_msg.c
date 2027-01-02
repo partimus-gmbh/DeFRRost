@@ -1799,6 +1799,7 @@ static struct nexthop *nexthop_from_zapi(const struct zapi_nexthop *api_nh,
 		if (CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN)) {
 			SET_FLAG(nexthop->flags, NEXTHOP_FLAG_EVPN);
 			nexthop->rmac = api_nh->rmac;
+			nexthop->named_vrf_id = api_nh->vrf_id;
 		}
 		break;
 	case NEXTHOP_TYPE_IPV6:
@@ -1828,6 +1829,7 @@ static struct nexthop *nexthop_from_zapi(const struct zapi_nexthop *api_nh,
 		if (CHECK_FLAG(api_nh->flags, ZAPI_NEXTHOP_FLAG_EVPN)) {
 			SET_FLAG(nexthop->flags, NEXTHOP_FLAG_EVPN);
 			nexthop->rmac = api_nh->rmac;
+			nexthop->named_vrf_id = api_nh->vrf_id;
 		}
 		break;
 	case NEXTHOP_TYPE_BLACKHOLE:

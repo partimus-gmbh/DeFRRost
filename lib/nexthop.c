@@ -161,6 +161,23 @@ static int _nexthop_rmap_source_cmp(const struct nexthop *nh1,
 	return nexthop_g_addr_cmp(nh1->type, &nh1->rmap_src, &nh2->rmap_src);
 }
 
+/* The tunnel source is part of the encapsulation, compared with the labels */
+static int _nexthop_tunnel_src_cmp(const struct nexthop *nh1, const struct nexthop *nh2)
+{
+	if (nh1->tunnel_src_status != nh2->tunnel_src_status)
+		return nh1->tunnel_src_status < nh2->tunnel_src_status ? -1 : 1;
+
+	return ipaddr_cmp(&nh1->tunnel_src, &nh2->tunnel_src);
+}
+
+/* The VRF the owner named: a nexthop resolves from it, so it is identity */
+static int _nexthop_named_vrf_cmp(const struct nexthop *nh1, const struct nexthop *nh2)
+{
+	if (nh1->named_vrf_id == nh2->named_vrf_id)
+		return 0;
+	return nh1->named_vrf_id < nh2->named_vrf_id ? -1 : 1;
+}
+
 static int _nexthop_cmp_no_labels(const struct nexthop *next1,
 				  const struct nexthop *next2, bool use_weight, bool use_ifindex)
 {
@@ -295,6 +312,14 @@ static int nexthop_cmp_internal(const struct nexthop *next1,
 	if (ret != 0)
 		return ret;
 
+	ret = _nexthop_tunnel_src_cmp(next1, next2);
+	if (ret != 0)
+		return ret;
+
+	ret = _nexthop_named_vrf_cmp(next1, next2);
+	if (ret != 0)
+		return ret;
+
 	ret = _nexthop_srv6_cmp(next1, next2);
 
 	return ret;
@@ -389,6 +414,14 @@ int nexthop_cmp_basic(const struct nexthop *nh1,
 	if (ret != 0)
 		goto done;
 
+	ret = _nexthop_tunnel_src_cmp(nh1, nh2);
+	if (ret != 0)
+		return ret;
+
+	ret = _nexthop_named_vrf_cmp(nh1, nh2);
+	if (ret != 0)
+		return ret;
+
 	nhl1 = nh1->nh_label;
 	nhl2 = nh2->nh_label;
 
@@ -413,6 +446,40 @@ int nexthop_cmp_basic(const struct nexthop *nh1,
 
 done:
 	return ret;
+}
+
+const char *nexthop_tunnel_src_status2str(enum nexthop_tunnel_src_status status)
+{
+	switch (status) {
+	case NEXTHOP_TUNNEL_SRC_NONE:
+		return "none";
+	case NEXTHOP_TUNNEL_SRC_SET:
+		return "set";
+	case NEXTHOP_TUNNEL_SRC_NO_LOCAL_ADDRESS:
+		return "no-local-address";
+	case NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH:
+		return "family-mismatch";
+	case NEXTHOP_TUNNEL_SRC_NO_DEVICE:
+		return "no-device";
+	}
+	return "unknown";
+}
+
+const char *nexthop_tunnel_src_status2text(enum nexthop_tunnel_src_status status)
+{
+	switch (status) {
+	case NEXTHOP_TUNNEL_SRC_NONE:
+		return "not resolved";
+	case NEXTHOP_TUNNEL_SRC_SET:
+		return "the VXLAN device's local address";
+	case NEXTHOP_TUNNEL_SRC_NO_LOCAL_ADDRESS:
+		return "the VXLAN device has no local address";
+	case NEXTHOP_TUNNEL_SRC_FAMILY_MISMATCH:
+		return "the VXLAN device's local address is not of the remote VTEP's family";
+	case NEXTHOP_TUNNEL_SRC_NO_DEVICE:
+		return "no VXLAN device can send it";
+	}
+	return "unknown";
 }
 
 /*
@@ -893,6 +960,13 @@ uint32_t nexthop_hash(const struct nexthop *nexthop)
 		key = jhash(ls->label, sizeof(ls->label[0]) * ls->num_labels, key);
 	}
 
+	if (nexthop->tunnel_src_status != NEXTHOP_TUNNEL_SRC_NONE)
+		key = jhash_2words(nexthop->tunnel_src_status, ipaddr_hash(&nexthop->tunnel_src),
+				   key);
+
+	if (nexthop->named_vrf_id != VRF_DEFAULT)
+		key = jhash_1word(nexthop->named_vrf_id, key);
+
 	/* Include backup nexthops, if present */
 	if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_HAS_BACKUP)) {
 		int backups = nexthop->backup_num;
@@ -935,6 +1009,13 @@ uint32_t nexthop_hash(const struct nexthop *nexthop)
 	return key;
 }
 
+void nexthop_copy_evpn_resolution(struct nexthop *copy, const struct nexthop *nexthop)
+{
+	copy->tunnel_src = nexthop->tunnel_src;
+	copy->tunnel_src_status = nexthop->tunnel_src_status;
+	copy->named_vrf_id = nexthop->named_vrf_id;
+}
+
 void nexthop_copy_no_recurse(struct nexthop *copy,
 			     const struct nexthop *nexthop,
 			     struct nexthop *rparent)
@@ -958,6 +1039,7 @@ void nexthop_copy_no_recurse(struct nexthop *copy,
 	memcpy(&copy->src, &nexthop->src, sizeof(nexthop->src));
 	memcpy(&copy->rmap_src, &nexthop->rmap_src, sizeof(nexthop->rmap_src));
 	memcpy(&copy->rmac, &nexthop->rmac, sizeof(nexthop->rmac));
+	nexthop_copy_evpn_resolution(copy, nexthop);
 	copy->rparent = rparent;
 	if (nexthop->nh_label)
 		nexthop_add_labels(copy, nexthop->nh_label_type,
@@ -1426,6 +1508,19 @@ void nexthop_json_helper(json_object *json_nexthop, const struct nexthop *nextho
 		json_object_object_add(json_nexthop, "labels", json_labels);
 	}
 
+	if (CHECK_FLAG(nexthop->flags, NEXTHOP_FLAG_EVPN) &&
+	    nexthop->named_vrf_id != nexthop->vrf_id)
+		json_object_string_add(json_nexthop, "namedVrf",
+				       vrf_id_to_name(nexthop->named_vrf_id));
+
+	if (nexthop->tunnel_src_status != NEXTHOP_TUNNEL_SRC_NONE) {
+		if (nexthop->tunnel_src_status == NEXTHOP_TUNNEL_SRC_SET)
+			json_object_string_addf(json_nexthop, "tunnelSource", "%pIA",
+						&nexthop->tunnel_src);
+		json_object_string_add(json_nexthop, "tunnelSourceStatus",
+				       nexthop_tunnel_src_status2str(nexthop->tunnel_src_status));
+	}
+
 	if (nexthop->weight)
 		json_object_int_add(json_nexthop, "weight", nexthop->weight);
 
@@ -1507,6 +1602,15 @@ void nexthop_json_helper(json_object *json_nexthop, const struct nexthop *nextho
 		json_object_int_add(json_nexthop, "resolvedPrefixLen",
 				    nexthop->res_info->pfxlen);
 	}
+}
+
+void nexthop_tunnel_src_vty(struct vty *vty, const struct nexthop *nexthop)
+{
+	if (nexthop->tunnel_src_status == NEXTHOP_TUNNEL_SRC_SET)
+		vty_out(vty, ", tunnel source %pIA", &nexthop->tunnel_src);
+	else if (nexthop->tunnel_src_status != NEXTHOP_TUNNEL_SRC_NONE)
+		vty_out(vty, ", no tunnel source (%s)",
+			nexthop_tunnel_src_status2text(nexthop->tunnel_src_status));
 }
 
 /*
@@ -1617,6 +1721,8 @@ void nexthop_vty_helper(struct vty *vty, const struct nexthop *nexthop,
 				       nexthop->nh_label->label, buf,
 				       sizeof(buf), nexthop->nh_label_type, 1));
 	}
+
+	nexthop_tunnel_src_vty(vty, nexthop);
 
 	if (nexthop->nh_srv6) {
 		seg6local_context2str(buf, sizeof(buf),
