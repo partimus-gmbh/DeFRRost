@@ -597,11 +597,9 @@ def test_bgp_explicit_ll_nht_no_orphan_on_peer_delete():
     """
     Delete an explicit LL neighbor and verify no orphan BNC remains.
 
-    Without the conf_if guard in bgp_unlink_nexthop_by_peer() and
-    bgp_delete_connected_nexthop(), the cleanup looks up the BNC
-    using scope_id (non-zero after TCP) while the BNC was created
-    with ifindex 0, causing the lookup to miss and leaving an
-    orphan BNC behind.
+    The scope_id of its address is set after TCP only, so the BNC was
+    created with ifindex 0. A cleanup that looks for the BNC by the present
+    address misses it: the neighbor has to let go of the one it holds.
     """
     tgen = get_topogen()
 

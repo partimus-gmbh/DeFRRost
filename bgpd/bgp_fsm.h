@@ -104,7 +104,9 @@ enum bgp_fsm_state_progress {
 /* Prototypes. */
 
 /*
- * Update FSM for peer based on whether we have valid nexthops or not.
+ * Tell a connection of the neighbor peer, its own or its incoming one, that
+ * the next hop is up or lost. State and socket are the connection's, the
+ * settings the neighbor's.
  */
 extern void bgp_fsm_nht_update(struct peer_connection *connection,
 			       struct peer *peer, bool has_valid_nexthops);
@@ -180,7 +182,13 @@ const char *print_peer_gr_mode(enum peer_mode pr_mode);
 const char *print_peer_gr_cmd(enum peer_gr_command pr_gr_cmd);
 const char *print_global_gr_mode(enum global_mode gl_mode);
 const char *print_global_gr_cmd(enum global_gr_command gl_gr_cmd);
-int bgp_peer_connection_reg_with_nht(struct peer_connection *connection);
+/*
+ * The neighbor asks for the next hop at its present address, by its present
+ * rule: after it the neighbor holds the entry of that question, or none
+ * without an address. ev says why it asks (START, ATTACHED or TAKEOVER). True
+ * when a start goes on. Nothing for the peer of an incoming connection.
+ */
+bool bgp_peer_nht_sync(struct peer *peer, enum bgp_peer_nht_event ev);
 void bgp_gr_check_path_select(struct bgp *bgp, afi_t afi, safi_t safi);
 void bgp_gr_waits_ask(struct bgp *bgp);
 void bgp_gr_end_of_rib_received(struct peer *peer, afi_t afi, safi_t safi);

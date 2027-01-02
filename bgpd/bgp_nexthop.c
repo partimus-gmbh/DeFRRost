@@ -75,6 +75,7 @@ struct bgp_nexthop_cache *bnc_new(struct bgp_nexthop_cache_head *tree, struct pr
 	bnc->is_evpn_gwip_nexthop = evpn_gwip;
 	bnc->tree = tree;
 	LIST_INIT(&(bnc->paths));
+	LIST_INIT(&bnc->peers);
 	bgp_nexthop_cache_add(tree, bnc);
 
 	return bnc;
@@ -119,6 +120,8 @@ static void bgp_nexthop_cache_reset(struct bgp_nexthop_cache_head *tree)
 
 			path_nh_map(path, bnc, false);
 		}
+		while (!LIST_EMPTY(&bnc->peers))
+			peer_nh_map(LIST_FIRST(&bnc->peers), NULL);
 
 		bnc_free(bnc);
 	}
@@ -1078,12 +1081,10 @@ static void bgp_show_nexthop(struct vty *vty, struct bgp *bgp, struct bgp_nextho
 	char key[PREFIX2STR_BUFFER + IFNAMSIZ + 64];
 	time_t tbuf;
 	char timebuf[32];
-	struct peer *peer;
+	const struct peer *peer = LIST_FIRST(&bnc->peers);
 	json_object *json_last_update = NULL;
 	json_object *json_nexthop = NULL;
 	char time_buf[64];
-
-	peer = (struct peer *)bnc->nht_info;
 
 	if (uj)
 		json_nexthop = json_object_new_object();
@@ -1475,15 +1476,10 @@ char *bgp_nexthop_dump_bnc_flags(struct bgp_nexthop_cache *bnc, char *buf,
 		   CHECK_FLAG(bnc->flags, BGP_NEXTHOP_VALID) ? "Valid " : "",
 		   CHECK_FLAG(bnc->flags, BGP_NEXTHOP_REGISTERED) ? "Reg " : "",
 		   CHECK_FLAG(bnc->flags, BGP_NEXTHOP_CONNECTED) ? "Conn " : "",
-		   CHECK_FLAG(bnc->flags, BGP_NEXTHOP_PEER_NOTIFIED) ? "Notify "
-								     : "",
+		   CHECK_FLAG(bnc->flags, BGP_NEXTHOP_ANSWERED) ? "Answered " : "",
 		   CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE) ? "Static " : "",
-		   CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE_EXACT_MATCH)
-			   ? "Static Exact "
-			   : "",
-		   CHECK_FLAG(bnc->flags, BGP_NEXTHOP_LABELED_VALID)
-			   ? "Label Valid "
-			   : "");
+		   CHECK_FLAG(bnc->flags, BGP_STATIC_ROUTE_EXACT_MATCH) ? "Static Exact " : "",
+		   CHECK_FLAG(bnc->flags, BGP_NEXTHOP_LABELED_VALID) ? "Label Valid " : "");
 
 	return buf;
 }

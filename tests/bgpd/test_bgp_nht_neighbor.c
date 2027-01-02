@@ -1,0 +1,807 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Copyright (c) 2026 Robin Christ for partimus GmbH
+ */
+
+/*
+ * What a neighbor of bgpd is told about the next hop it is reached
+ * through: by which rule it is tracked beside other users of the address,
+ * when it asks again, and which changes reach its connections.
+ *
+ * The process is a model bgpd (test_bgp_model_process.h) without a session
+ * and without zebra. In zebra's place a table says how an address is
+ * reached, and a registration is answered by its own question, in the
+ * order they came: a connected route has to be one. A start goes through
+ * the state machine up to the attempt to connect, which is counted and
+ * refused, so a neighbor that dialed waits in Active for its connect
+ * timer. No timer fires here: a neighbor that dials was told to, or
+ * started by the case.
+ * An established session, and one that is about to be, is only the state
+ * of the connection. What the state machine is told is recorded, and in
+ * these cases its events are not run.
+ *
+ * Not seen here: zebra's own resolution, sockets, what a neighbor's
+ * session does after a loss.
+ */
+
+#include <zebra.h>
+
+#include "frrevent.h"
+#include "if.h"
+#include "network.h"
+#include "printfrr.h"
+#include "sockunion.h"
+#include "vrf.h"
+#include "workqueue.h"
+#include "zclient.h"
+
+#include "bgpd/bgpd.h"
+#include "bgpd/bgp_attr.h"
+#include "bgpd/bgp_fsm.h"
+#include "bgpd/bgp_nexthop.h"
+#include "bgpd/bgp_nht.h"
+#include "bgpd/bgp_rd.h"
+#include "bgpd/bgp_route.h"
+#include "bgpd/bgp_zebra.h"
+
+#include "tests/bgpd/test_bgp_model_process.h"
+#include "tests/bgpd/test_bgp_nht_neighbor.h"
+
+#define RED_ID 42
+
+/* the neighbors of RED: one whose rule a case sets, the others single-hop */
+#define NEIGHBOR "192.0.2.2"
+#define EXTERNAL "192.0.2.3"
+#define INTERNAL "192.0.2.4"
+#define LEARNED	 "192.0.2.5"
+
+#define MULTIHOP  ",\"ebgp-multihop\":5"
+#define UNCHECKED ",\"connected-check\":false"
+#define NO_CHECK  "\"ebgp-next-hop-connected-check\":false,"
+
+static int failed;
+static const char *title;
+static bool bad;
+
+static struct bgp *red;
+
+static void begin(const char *name)
+{
+	title = name;
+	bad = false;
+}
+
+static void end(void)
+{
+	printf("%s: %s\n", title, bad ? "failed" : "OK");
+	fflush(stdout);
+	if (bad)
+		failed = 1;
+}
+
+static void check(const char *what, bool holds)
+{
+	if (holds)
+		return;
+	printf("  not as due: %s\n", what);
+	bad = true;
+}
+
+/* ------------------------------------------------------------------ */
+/* zebra                                                              */
+/* ------------------------------------------------------------------ */
+
+enum reach { NO_ROUTE, CONNECTED_ROUTE, OTHER_ROUTE, BLACKHOLE_ROUTE };
+
+struct question {
+	struct prefix prefix;
+	bool connected;
+	/* an answer is due */
+	bool due;
+};
+
+static struct question questions[16];
+static unsigned int nquestions;
+
+/* how the addresses are reached, those not named by a connected route */
+static struct {
+	struct prefix prefix;
+	enum reach reach;
+} routes[4];
+static unsigned int nroutes;
+
+static struct question *question_find(const struct prefix *p, bool connected)
+{
+	for (unsigned int i = 0; i < nquestions; i++)
+		if (prefix_same(&questions[i].prefix, p) && questions[i].connected == connected)
+			return &questions[i];
+	return NULL;
+}
+
+enum zclient_send_status __wrap_zclient_send_rnh_id(struct zclient *zclient, int command,
+						    const struct prefix *p, safi_t safi,
+						    bool connected, bool resolve_via_default,
+						    vrf_id_t vrf_id, uint64_t id)
+{
+	struct question *q = question_find(p, connected);
+
+	if (vrf_id != RED_ID)
+		return ZCLIENT_SEND_SUCCESS;
+	if (command == ZEBRA_NEXTHOP_UNREGISTER) {
+		if (q)
+			*q = questions[--nquestions];
+		return ZCLIENT_SEND_SUCCESS;
+	}
+	if (!q) {
+		assert(nquestions < array_size(questions));
+		q = &questions[nquestions++];
+		prefix_copy(&q->prefix, p);
+		q->connected = connected;
+	}
+	q->due = true;
+	return ZCLIENT_SEND_SUCCESS;
+}
+
+int __wrap_bgp_zebra_num_connects(void)
+{
+	return 1;
+}
+
+static bool asked(const char *address, bool connected)
+{
+	struct prefix p;
+
+	assert(str2prefix(address, &p));
+	return question_find(&p, connected) != NULL;
+}
+
+static enum reach reach_of(const struct prefix *p)
+{
+	for (unsigned int i = 0; i < nroutes; i++)
+		if (prefix_same(&routes[i].prefix, p))
+			return routes[i].reach;
+	return CONNECTED_ROUTE;
+}
+
+static void answered(const struct question *q)
+{
+	struct zapi_nht_answer header = { .producer = ZAPI_NHT_PRODUCER_RIB };
+	struct zapi_route nhr = { .safi = SAFI_UNICAST };
+	enum reach reach = reach_of(&q->prefix);
+	struct prefix match = q->prefix;
+
+	header.id = red->zassoc.id;
+	if (q->connected)
+		header.flags = ZAPI_NHT_CONNECTED;
+	nhr.prefix = match;
+	if (reach != NO_ROUTE && (!q->connected || reach == CONNECTED_ROUTE)) {
+		nhr.type = reach == CONNECTED_ROUTE ? ZEBRA_ROUTE_CONNECT : ZEBRA_ROUTE_OSPF;
+		nhr.nexthop_num = 1;
+		nhr.nexthops[0].vrf_id = red->vrf_id;
+		if (reach == BLACKHOLE_ROUTE) {
+			nhr.nexthops[0].type = NEXTHOP_TYPE_BLACKHOLE;
+		} else {
+			nhr.nexthops[0].type = NEXTHOP_TYPE_IFINDEX;
+			nhr.nexthops[0].ifindex = 5;
+		}
+	}
+	bgp_nexthop_update(vrf_lookup_by_id(red->vrf_id), &match, &nhr, &header);
+}
+
+/* zebra answers what is due */
+static void zebra_answers(void)
+{
+	struct question q;
+
+	for (unsigned int i = 0; i < nquestions; i++) {
+		if (!questions[i].due)
+			continue;
+		questions[i].due = false;
+		q = questions[i];
+		answered(&q);
+		/* an answer can add and remove questions */
+		i = -1;
+	}
+}
+
+/* the way to address is another, and all who ask about it hear of it */
+static void reached_by(const char *address, enum reach reach)
+{
+	struct prefix p;
+	unsigned int i;
+
+	assert(str2prefix(address, &p));
+	for (i = 0; i < nroutes; i++)
+		if (prefix_same(&routes[i].prefix, &p))
+			break;
+	if (i == nroutes) {
+		assert(nroutes < array_size(routes));
+		prefix_copy(&routes[nroutes++].prefix, &p);
+	}
+	routes[i].reach = reach;
+	for (i = 0; i < nquestions; i++)
+		if (prefix_same(&questions[i].prefix, &p))
+			questions[i].due = true;
+	zebra_answers();
+}
+
+/* ------------------------------------------------------------------ */
+/* what the connections are told, and what they do                    */
+/* ------------------------------------------------------------------ */
+
+static struct {
+	const struct peer_connection *connection;
+	bool up;
+} told[16];
+static unsigned int ntold;
+
+void __wrap_bgp_fsm_nht_update(struct peer_connection *connection, struct peer *peer,
+			       bool has_valid_nexthops)
+{
+	assert(ntold < array_size(told));
+	told[ntold].connection = connection;
+	told[ntold].up = has_valid_nexthops;
+	ntold++;
+	__real_bgp_fsm_nht_update(connection, peer, has_valid_nexthops);
+}
+
+/* how often the connection was told that its next hop is up, or lost */
+static unsigned int told_of(const struct peer *peer, bool up)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < ntold; i++)
+		n += told[i].connection == peer->connection && told[i].up == up;
+	return n;
+}
+
+static const struct peer_connection *dialed_by[16];
+static unsigned int ndialed;
+
+enum connect_result __wrap_bgp_connect(struct peer_connection *connection)
+{
+	assert(ndialed < array_size(dialed_by));
+	dialed_by[ndialed++] = connection;
+	return connect_error;
+}
+
+static unsigned int dials(const struct peer *peer)
+{
+	unsigned int n = 0;
+
+	for (unsigned int i = 0; i < ndialed; i++)
+		n += dialed_by[i] == peer->connection;
+	return n;
+}
+
+bool __wrap_bgp_zebra_request_label_range(uint32_t base, uint32_t chunk_size, bool label_auto)
+{
+	return true;
+}
+
+/* a VRF copy is as valid as its next hop only while the VRF's device is up */
+struct interface *__wrap_if_get_vrf_loopback(vrf_id_t vrf_id)
+{
+	static struct interface device = { .name = "vrf-dev", .ifindex = 100, .flags = IFF_UP };
+
+	return vrf_id == RED_ID ? &device : __real_if_get_vrf_loopback(vrf_id);
+}
+
+static void mark_reached(struct event *event)
+{
+	*(bool *)EVENT_ARG(event) = true;
+}
+
+/* the event loop, until the events queued now and those they queue have run */
+static void events_run(void)
+{
+	struct event event;
+	bool reached;
+
+	for (int round = 0; round < 6; round++) {
+		reached = false;
+		event_add_event(bm->master, mark_reached, &reached, 0, NULL);
+		while (!reached) {
+			assert(event_fetch(bm->master, &event));
+			event_call(&event);
+		}
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* the tree                                                           */
+/* ------------------------------------------------------------------ */
+
+#define FAMILY	   ",\"address-family\":{\"ipv4-unicast\":{\"admin-state\":\"enable\"}}}"
+#define VPN_FAMILY ",\"address-family\":{\"ipv4-vpn\":{\"admin-state\":\"enable\"}}}"
+#define EXPORTS                                                                                   \
+	"\"vpn-leaking\":{\"export-route-distinguisher\":{\"as2\":{\"administrator\":65001,"      \
+	"\"assigned-number\":7}},\"export-route-target\":{\"as2\":[{\"global-admin\":65001,"      \
+	"\"local-admin\":9}]},\"export-label\":100,\"export-to-vpn\":true}"
+
+/* RED: leaves of its BGP, and of NEIGHBOR */
+#define RED_TENANT                                                                                \
+	",{\"name\":\"RED\",\"type\":\"tenant\",\"linux-vrf\":\"RED\",\"frr-bgp:bgp\":{"          \
+	"\"autonomous-system\":65001,\"ebgp-requires-policy\":false,%s\"neighbor\":["             \
+	"{\"address\":\"" NEIGHBOR "\",\"remote-as\":65002%s" FAMILY ","                          \
+	"{\"address\":\"" EXTERNAL "\",\"remote-as\":65003" FAMILY ","                            \
+	"{\"address\":\"" INTERNAL "\",\"remote-as\":65001" FAMILY ","                            \
+	"{\"address\":\"" LEARNED "\",\"remote-as\":\"auto\"" FAMILY "],"                         \
+	"\"address-family\":{\"ipv4-unicast\":{" EXPORTS "}}}}"
+
+#define VIEW                                                                                      \
+	",\"frr-bgp:bgp\":{\"view\":[{\"name\":\"V\",\"autonomous-system\":65001,\"neighbor\":["  \
+	"{\"address\":\"198.51.100.9\",\"remote-as\":65009" FAMILY "]}]}"
+
+#define TREE                                                                                      \
+	"{\"frr-vrf:vrf\":[{\"name\":\"default\",\"type\":\"shared\",\"frr-bgp:bgp\":{"           \
+	"\"autonomous-system\":65001,\"neighbor\":[{\"address\":\"198.51.100.2\","                \
+	"\"remote-as\":65001" VPN_FAMILY "]}}%s]%s}"
+
+static void committed(const char *tenant, const char *view)
+{
+	static char text[4096];
+	bool taken;
+
+	snprintfrr(text, sizeof(text), TREE, tenant, view);
+	taken = model_committed(text);
+	if (!taken)
+		printf("the commit refused: %s\n", model_refusal());
+	assert(taken);
+}
+
+/* what a commit queued has run, and the cases start the neighbors themselves */
+static void start_timers_off(void)
+{
+	struct listnode *node, *inner;
+	struct bgp *bgp;
+	struct peer *peer;
+
+	events_run();
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp))
+		for (ALL_LIST_ELEMENTS_RO(bgp->peer, inner, peer))
+			event_cancel(&peer->connection->t_start);
+}
+
+static void configured(const char *leaves, const char *neighbor_leaves)
+{
+	static char tenant[3072];
+
+	snprintfrr(tenant, sizeof(tenant), RED_TENANT, leaves, neighbor_leaves);
+	committed(tenant, "");
+	start_timers_off();
+}
+
+/* RED anew: what a case left goes with the instance */
+static void fixture(const char *neighbor_leaves)
+{
+	committed("", "");
+	assert(!bgp_lookup_by_name("RED"));
+	nquestions = 0;
+	nroutes = 0;
+	configured("", neighbor_leaves);
+	red = bgp_lookup_by_name("RED");
+	assert(red && red->vrf_id == RED_ID);
+	ntold = 0;
+	ndialed = 0;
+}
+
+static struct peer *neighbor_in(struct bgp *bgp, const char *address)
+{
+	union sockunion su;
+	struct peer *peer;
+
+	assert(str2sockunion(address, &su) == 0);
+	peer = peer_lookup(bgp, &su);
+	assert(peer);
+	return peer;
+}
+
+static struct peer *neighbor(const char *address)
+{
+	return neighbor_in(red, address);
+}
+
+/* a start as the start timer makes it, without zebra's answer */
+static void start_begins(struct peer *peer)
+{
+	peer->connection->status = Idle;
+	bgp_event_update(peer->connection, BGP_Start);
+}
+
+/* a start, what zebra says to it, and all that follows at once */
+static void starts(struct peer *peer)
+{
+	start_begins(peer);
+	events_run();
+	zebra_answers();
+	events_run();
+}
+
+/* the session is up, by its state only */
+static void session_up(struct peer *peer)
+{
+	event_cancel(&peer->connection->t_connect);
+	peer->connection->status = Established;
+	ntold = 0;
+}
+
+/* a new or changed route of peer through hop, and zebra's answers */
+static void route(struct peer *peer, const char *prefix, const char *hop, uint32_t med)
+{
+	struct bgp_attr_section section;
+	struct attr attr;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	bgp_attr_default_set(&attr, peer->bgp, BGP_ORIGIN_IGP);
+	assert(inet_pton(AF_INET, hop, &attr.nexthop) == 1);
+	bgp_attr_set(&attr, BGP_ATTR_NEXT_HOP);
+	/* the default attributes have the length of an IPv6 next hop */
+	attr.mp_nexthop_len = 0;
+	attr.med = med;
+	bgp_attr_set(&attr, BGP_ATTR_MULTI_EXIT_DISC);
+	/* as bgp_nlri_parse() does around the parser of the family */
+	bgp_attr_section_begin(&section, &attr);
+	bgp_update(peer, &p, 0, &attr, AFI_IP, SAFI_UNICAST, ZEBRA_ROUTE_BGP, BGP_ROUTE_NORMAL,
+		   NULL, NULL, 0, 0, NULL, NULL);
+	bgp_attr_section_end(&section, &attr);
+	bgp_attr_unintern_sub(&attr);
+	zebra_answers();
+}
+
+/* the first path of a prefix in RED */
+static struct bgp_path_info *path(const char *prefix)
+{
+	struct bgp_path_info *pi;
+	struct bgp_dest *dest;
+	struct prefix p;
+
+	assert(str2prefix(prefix, &p));
+	dest = bgp_node_lookup(red->rib[AFI_IP][SAFI_UNICAST], &p);
+	if (!dest)
+		return NULL;
+	pi = bgp_dest_get_bgp_path_info(dest);
+	bgp_dest_unlock_node(dest);
+	return pi;
+}
+
+/* ------------------------------------------------------------------ */
+/* two users of one address                                           */
+/* ------------------------------------------------------------------ */
+
+#define PREFIX "172.16.1.0/24"
+
+static void copy_case(void)
+{
+	struct event ev = { .master = bm->master, .yield = ULONG_MAX };
+	struct bgp_path_info *source, *copy = NULL;
+	struct bgp *def;
+	struct listnode *node;
+	struct bgp *bgp;
+	struct bgp_dest *dest;
+	struct peer *single;
+	struct prefix_rd rd;
+	struct prefix p;
+
+	begin("a VPN copy and its source, a single-hop neighbor's route");
+	fixture("");
+	single = neighbor(EXTERNAL);
+	session_up(single);
+	route(single, PREFIX, EXTERNAL, 1);
+	source = path(PREFIX);
+	assert(source);
+	def = bgp_get_default();
+	assert(def);
+	monotime(&ev.real);
+	for (ALL_LIST_ELEMENTS_RO(bm->bgp, node, bgp)) {
+		ev.arg = bgp->process_queue;
+		while (bgp->process_queue && !work_queue_empty(bgp->process_queue))
+			work_queue_run(&ev);
+	}
+	assert(str2prefix(PREFIX, &p) && str2prefix_rd("65001:7", &rd));
+	dest = bgp_safi_node_lookup(def->rib[AFI_IP][SAFI_MPLS_VPN], SAFI_MPLS_VPN, &p, &rd);
+	if (dest) {
+		copy = bgp_dest_get_bgp_path_info(dest);
+		bgp_dest_unlock_node(dest);
+	}
+	check("the copy is there", copy != NULL);
+	check("both follow one entry", copy && source->nexthop && copy->nexthop == source->nexthop);
+	check("that asks for a connected route only",
+	      asked(EXTERNAL, true) && !asked(EXTERNAL, false));
+	end();
+}
+
+/* ------------------------------------------------------------------ */
+/* the neighbor's rule changes                                        */
+/* ------------------------------------------------------------------ */
+
+static void unchecked_case(void)
+{
+	struct peer *peer;
+
+	begin("the connected check ends for a neighbor on a connected route");
+	fixture("");
+	peer = neighbor(NEIGHBOR);
+	starts(peer);
+	check("the neighbor dials", dials(peer) == 1);
+	configured("", UNCHECKED);
+	check("the neighbor is the same", neighbor(NEIGHBOR) == peer);
+	ndialed = 0;
+	starts(peer);
+	check("it asks for any route", asked(NEIGHBOR, false) && !asked(NEIGHBOR, true));
+	check("the start after it dials", dials(peer) > 0);
+	end();
+}
+
+static void learned_case(as_t as, bool connected, const char *name)
+{
+	struct peer *peer;
+
+	begin(name);
+	fixture("");
+	peer = neighbor(LEARNED);
+	starts(peer);
+	check("the neighbor asks for a connected route before its AS is known",
+	      asked(LEARNED, true));
+	session_up(peer);
+	peer_remote_as_learn(peer, as);
+	zebra_answers();
+	check("it asks by the rule of its AS",
+	      asked(LEARNED, connected) && !asked(LEARNED, !connected));
+	check("the neighbor lost no next hop", told_of(peer, false) == 0);
+	end();
+}
+
+/* ------------------------------------------------------------------ */
+/* which changes are told                                             */
+/* ------------------------------------------------------------------ */
+
+static void blackhole_start_case(void)
+{
+	struct peer *peer;
+
+	begin("a neighbor behind a blackhole");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	reached_by(NEIGHBOR, BLACKHOLE_ROUTE);
+	starts(peer);
+	check("the first start does not dial", dials(peer) == 0);
+	starts(peer);
+	check("the next one does not either", dials(peer) == 0);
+	ndialed = 0;
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	events_run();
+	check("it dials when the route has a next hop", dials(peer) == 1);
+	end();
+}
+
+static void blackhole_turn_case(void)
+{
+	struct peer *peer;
+
+	begin("the route to a neighbor turns into a blackhole and back");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	starts(peer);
+	session_up(peer);
+	reached_by(NEIGHBOR, BLACKHOLE_ROUTE);
+	check("the blackhole is told as a loss", told_of(peer, false) == 1);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	check("the next hop is told as up again", told_of(peer, true) == 1);
+	end();
+}
+
+static void repeated_loss_case(void)
+{
+	struct peer *peer;
+
+	begin("the same loss answered twice");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	starts(peer);
+	session_up(peer);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	check("the loss is told", told_of(peer, false) == 1);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	check("the repetition is not", told_of(peer, false) == 1);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	check("the return is", told_of(peer, true) == 1);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	check("its repetition is not", told_of(peer, true) == 1);
+	end();
+}
+
+/* ------------------------------------------------------------------ */
+/* an incoming connection                                             */
+/* ------------------------------------------------------------------ */
+
+/* the peer of an accepted connection, as bgp_accept() makes it, no socket */
+static struct peer *accepted(struct peer *peer, enum bgp_fsm_status status)
+{
+	union sockunion su = peer->connection->su;
+	struct peer *incoming;
+
+	incoming = peer_create(&su, NULL, red, peer->as, peer->as_type, NULL, false, NULL,
+			       CONNECTION_INCOMING);
+	peer_xfer_config(incoming, peer);
+	incoming->doppelganger = peer;
+	peer->doppelganger = incoming;
+	event_cancel(&incoming->connection->t_start);
+	incoming->connection->status = status;
+	zebra_answers();
+	return incoming;
+}
+
+static void incoming_loss_case(void)
+{
+	struct peer *peer, *incoming;
+
+	begin("a loss while an incoming connection opens");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	starts(peer);
+	incoming = accepted(peer, OpenConfirm);
+	ntold = 0;
+	reached_by(NEIGHBOR, NO_ROUTE);
+	check("the neighbor's own connection is told", told_of(peer, false) == 1);
+	check("the incoming one is told", told_of(incoming, false) == 1);
+	ntold = 0;
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+	check("the return is told to the neighbor's own", told_of(peer, true) == 1);
+	check("and not to the incoming one", told_of(incoming, true) == 0);
+	end();
+}
+
+static void incoming_ends_case(void)
+{
+	struct peer *peer, *incoming;
+
+	begin("an incoming connection before the first start ends");
+	fixture("");
+	peer = neighbor(NEIGHBOR);
+	incoming = accepted(peer, Active);
+	peer_delete(incoming);
+	check("nobody asks about the address", !asked(NEIGHBOR, true) && !asked(NEIGHBOR, false));
+	peer_delete(peer);
+	check("nor after the neighbor is deleted",
+	      !asked(NEIGHBOR, true) && !asked(NEIGHBOR, false));
+	end();
+}
+
+/* ------------------------------------------------------------------ */
+/* a start in progress                                                */
+/* ------------------------------------------------------------------ */
+
+static void answer_read(struct event *event)
+{
+	char c;
+
+	assert(read(EVENT_FD(event), &c, 1) == 1);
+	reached_by(NEIGHBOR, OTHER_ROUTE);
+}
+
+static void start_timer_out(struct event *event)
+{
+	start_begins(EVENT_ARG(event));
+}
+
+static void lost_answer_case(void)
+{
+	struct peer *peer;
+	int fds[2];
+
+	begin("the next hop comes back in the round of the loop that starts");
+	fixture(MULTIHOP);
+	peer = neighbor(NEIGHBOR);
+	reached_by(NEIGHBOR, NO_ROUTE);
+	starts(peer);
+	check("the neighbor waits", dials(peer) == 0 && peer->connection->status == Active);
+	event_cancel(&peer->connection->t_connect);
+
+	/* the start and zebra's message are ready in one round, the start first */
+	assert(pipe(fds) == 0);
+	assert(write(fds[1], "x", 1) == 1);
+	event_add_read(bm->master, answer_read, NULL, fds[0], NULL);
+	event_add_event(bm->master, start_timer_out, peer, 0, NULL);
+	events_run();
+	check("zebra's message was read", reach_of(&questions[0].prefix) == OTHER_ROUTE);
+	check("the neighbor dials", dials(peer) == 1);
+	close(fds[0]);
+	close(fds[1]);
+	end();
+}
+
+/*
+ * A link-local next hop is known from its interface, first when the neighbor
+ * asks and then by the interface's events.
+ */
+static void link_local_case(void)
+{
+	static char device[IFNAMSIZ] = "swp7";
+	union sockunion before, su;
+	struct interface *ifp;
+	struct peer *peer;
+
+	begin("a link-local neighbor asks before its interface is there");
+	fixture("");
+	peer = neighbor(NEIGHBOR);
+	before = peer->connection->su;
+	assert(str2sockunion("fe80::7", &su) == 0);
+	su.sin6.sin6_scope_id = 77;
+	peer->conf_if = device;
+	peer->connection->su = su;
+	bgp_peer_nht_sync(peer, BGP_PEER_NHT_START);
+	session_up(peer);
+	events_run();
+	check("zebra is not asked", nquestions == 0);
+	check("nothing is told while nothing is known", ntold == 0);
+	ifp = if_get_by_name(device, RED_ID, "RED");
+	if_set_index(ifp, 77);
+	SET_FLAG(ifp->flags, IFF_UP | IFF_RUNNING);
+	bgp_nht_ifp_up(ifp);
+	bgp_nht_ifp_up(ifp);
+	check("the interface is told once as up", told_of(peer, true) == 1);
+	bgp_nht_ifp_down(ifp);
+	bgp_nht_ifp_down(ifp);
+	check("and once as lost", told_of(peer, false) == 1);
+	bgp_nht_peer_release(peer);
+	peer->conf_if = NULL;
+	peer->connection->su = before;
+	if_set_index(ifp, IFINDEX_INTERNAL);
+	if_delete(&ifp);
+	end();
+}
+
+/* ------------------------------------------------------------------ */
+/* a view                                                             */
+/* ------------------------------------------------------------------ */
+
+static void view_case(void)
+{
+	struct peer *peer;
+
+	begin("a neighbor of a view");
+	fixture("");
+	committed("", VIEW);
+	start_timers_off();
+	peer = neighbor_in(bgp_lookup_by_name("V"), "198.51.100.9");
+	ndialed = 0;
+	start_begins(peer);
+	check("its start dials without an answer", dials(peer) == 1);
+	events_run();
+	end();
+}
+
+int main(void)
+{
+	int sv[2];
+
+	model_process_startup();
+	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	set_nonblocking(sv[0]);
+	set_nonblocking(sv[1]);
+	bgp_zclient = zclient_new(bm->master, &zclient_options_default, NULL, 0);
+	bgp_zclient->sock = sv[0];
+	vrf_get(RED_ID, "RED");
+
+	copy_case();
+	unchecked_case();
+	learned_case(65009, true, "a neighbor with automatic AS that is external");
+	blackhole_start_case();
+	blackhole_turn_case();
+	repeated_loss_case();
+	incoming_loss_case();
+	incoming_ends_case();
+	lost_answer_case();
+	link_local_case();
+	view_case();
+
+	/* bgp_zebra_destroy() stops the connection and closes its socket */
+	model_process_shutdown();
+	close(sv[1]);
+	return failed;
+}
